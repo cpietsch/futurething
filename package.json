@@ -6,12 +6,12 @@
   "type": "module",
   "engines": { "node": ">=22.21" },
   "scripts": {
-    "start": "NODE_USE_ENV_PROXY=1 node server/index.js",
-    "dev": "NODE_USE_ENV_PROXY=1 node --watch server/index.js",
+    "start": "NODE_USE_ENV_PROXY=1 node --env-file-if-exists=.env server/index.js",
+    "dev": "NODE_USE_ENV_PROXY=1 node --env-file-if-exists=.env --watch server/index.js",
     "mock": "FS_MOCK=1 node server/index.js",
     "test": "node --test test/*.test.js",
     "e2e": "FS_MOCK=1 node test/e2e/run.mjs",
-    "e2e:live": "NODE_USE_ENV_PROXY=1 node test/e2e/run.mjs --live"
+    "e2e:live": "NODE_USE_ENV_PROXY=1 node --env-file-if-exists=.env test/e2e/run.mjs --live"
   },
   "dependencies": {
     "three": "0.187.0",

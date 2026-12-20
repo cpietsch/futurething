@@ -17,7 +17,7 @@ Environment:
 
 | Variable | Meaning |
 | --- | --- |
-| `FIREWORKS_API_KEY` | Fireworks key. In this sandbox a proxy injects it; the default header value is a placeholder. |
+| `FIREWORKS_API_KEY` | Fireworks key (set in `.env` or the shell; loaded automatically by `npm start`, `npm run dev`, `npm run e2e:live`). |
 | `NODE_USE_ENV_PROXY=1` | Required for Node's `fetch` to go through the HTTPS proxy. The npm scripts set it; without it Fireworks answers 401. |
 | `FS_MODEL_FAST` | Model for proposals (default `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast`; falls back to `accounts/fireworks/models/deepseek-v4p1-flash`). |
 | `FS_MODEL_SMART` | Model for framing, critique and summaries (default `accounts/fireworks/routers/kimi-k3p1-pro-ultrafast`, a preview; falls back to DeepSeek ultra-fast, then `accounts/fireworks/models/glm-5p3`). |
