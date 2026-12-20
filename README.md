@@ -1,6 +1,82 @@
 # FutureThing
 
-FutureThing turns one sentence into a shared map of an open question: a quiet chat on the left, a living map of claims on the right (switchable between an airy 3D Helix and a 2D layered Graph, built with Three.js, with four semantic zoom levels) while several agents write to it at once. Three method packs sit on top of one general core — **Futures** (the default, on a time axis), **Decision** (stages: Frame → Options → Consequences → Choice) and **Research** (stages: Question → Hypotheses → Evidence → Tests → Findings). Every causal link names the condition it rests on, so a participant can dispute one link, change one assumption and compare which consequences still follow (see `docs/concept.md` and `docs/README.md`).
+**Type one question. Watch a team of AI agents turn it into a map of the argument that you can dispute, change and compare.**
+
+![The first draft a few seconds after asking “What if every neighbourhood had a library of things by 2040?”: agent lines in the chat on the left, each threaded to the part of the map it added on the right.](docs/images/futurething-draft.png)
+
+The chat is on the left and the map on the right. A thin thread joins each chat line to what it added to the map. Several agents (Scout, Systems, Critic, Scenarios…) write to the map at once. Each one adds claims, and every claim says *why* it follows and *what it rests on*. When you think a link is wrong, you pick the assumption under it, change it, and **Compare** shows which claims still hold. Both versions stay on the map.
+
+FutureThing works for any open question. A **method pack** shapes the map for the kind of question:
+
+| Method | For questions like | The map’s vertical axis |
+| --- | --- | --- |
+| **Futures** (default) | *What could happen if…?* | Time, from Now to a horizon year |
+| **Decision** | *Which of these should we do?* | Frame → Options → Consequences → Choice |
+| **Research** | *Why is this so?* | Question → Hypotheses → Evidence → Tests → Findings |
+
+The ideas behind it are in [`docs/concept.md`](docs/concept.md); [`docs/README.md`](docs/README.md) is the reading guide.
+
+## Try it in a minute
+
+```sh
+npm install
+npm run mock              # offline: a deterministic mock LLM, no API key needed
+```
+
+Open http://localhost:8787 and click one of the starter questions. A first draft appears in about 4 s. Then:
+
+1. Click a gold diamond on the map: an assumption. (Or open **Outline** and click any assumption.) Its card opens on the right.
+2. Click **Compare**, write a different version of the assumption and submit. Compare sorts the claims that depend on it into *still holds*, *needs review* and *no longer follows*. The agents’ hand-back in the chat often offers a ready-made Compare button too.
+3. Press **V** to switch between the 3D Helix and the flat Graph, and **1**–**4** to change how much detail the map shows.
+
+The **?** button at the top of the chat runs a five-step tour of the interface.
+
+## Words you will see
+
+| Word | Meaning |
+| --- | --- |
+| **Idea** | The question or idea you typed: the root of the map. |
+| **Claim** | Something an agent says could follow (in Futures: a consequence, scenario, wildcard…; in Decision: an option or risk; in Research: a hypothesis or finding). |
+| **Link** | An arrow between two items. A causal link (*may lead to*, *requires*, *amplifies*…) is rejected unless it names a reason (`because`) and the assumptions or evidence it rests on. |
+| **Assumption** | A condition a link rests on, drawn as a gold diamond. Changing one is how you test the argument. |
+| **Signal** | An observation from the present (blue square). Its source is *unverified*, *attached* or *checked*. |
+| **Strand** | The two halves of the helix: present-day material (signals, assumptions) and imagined material (claims, judgements). Method packs give the strands their own names. |
+| **Perspective / agent** | A role played by a model: Scout finds signals, Systems traces consequences, Critic finds hidden premises, Scenarios drafts contrasting worlds, and so on. Decision and Research add their own (Options, Advocate, Recommender; Hypotheses, Methodologist, Analyst). |
+| **Round** | One request and the agent runs it starts, ending in a short hand-back message. The `R1`, `R2`… brackets on the map’s left margin summarise each round. |
+| **Contested** | Someone objected to the item or link (red). Objections are kept, never deleted. |
+| **Preferred** | Starred by a person (gold). Agents cannot prefer or decide. |
+| **Compare** | Change one assumption and sort what depends on it into *still holds*, *needs review* and *no longer follows*. Afterwards, keep the original, the variant or both. |
+| **Semantic zoom** | Four levels, *Overview*, *Structure*, *Claims* and *Detail*, that fold or unfold the map by meaning, not only by scale. `+3` pills are folded clusters. |
+| **Helix / Graph** | The same map drawn as an airy 3D double helix or as a flat layered graph. |
+| **Pause** | Stops every agent at once. Agents never overwrite an edit a person made. |
+
+## How it works
+
+Everything that changes the map is an **op** (`add_node`, `add_edge`, `object`, `branch`…). Ops go through one validating store and are appended to a log, so a session can always be replayed.
+
+```
+ browser                               server (one session per ?s=<id>)
+ ───────                               ─────────────────────────────────
+ chat.js ──chat message──► ws.js ═══► index.js ──► orchestrator.js   picks the method's perspectives,
+                           (/ws, or SSE                 │             runs them in parallel, then the Critic
+                            on Vercel)                  ▼
+                                                   agents.js ◄──── llm.js   streams one JSON object per line
+                                                        │                   (mock-llm.js when FS_MOCK=1)
+                                                        ▼  each line becomes an op
+                                                   graph.js + graph-ops.js  (GraphStore: validate, apply,
+                                                        │                    give it a seq number)
+                                                        ├──► persist.js   appends to data/<id>.jsonl
+                                                        ▼
+ store.js ◄═══ ws.js ◄═══ op envelopes, batched every 16 ms, to every open browser
+    │
+    ├──► graph.js (+ graph/*, view/zoom.js)   the Three.js map
+    ├──► chat.js + threads.js                 the chat column and its threads to the map
+    └──► inspector.js, compare-view.js, outline.js
+```
+
+`shared/protocol.js` defines every message, op and node type on both sides. `shared/methods/*` holds the method packs, which are data: axis, type names, perspectives, actions and what counts as a first draft.
+
+**Where to start reading:** `shared/protocol.js` (the vocabulary) → `server/orchestrator.js` (what happens after you press Send) → `server/graph-ops.js` (the rules every change must pass) → `public/app.js` (how the browser is wired). The map renderer (`public/graph.js`, `public/graph/*`) can be treated as a black box behind its public API.
 
 ## Run it
 
@@ -9,7 +85,7 @@ npm install
 npm start                 # http://localhost:8787, real models through Fireworks
 FS_MOCK=1 npm start       # or: npm run mock — offline, deterministic mock LLM
 npm test                  # unit + integration tests (mock)
-npm run e2e               # Chromium end to end on the mock, screenshots in test-results/
+npm run e2e               # Chromium end to end on the mock, screenshots in test-results/ (needs Playwright, see below)
 npm run e2e:live          # the same against Fireworks
 ```
 
@@ -25,6 +101,8 @@ Environment:
 | `FS_MOCK=1` | Use the mock LLM. |
 | `PORT` | HTTP port (default 8787). `FS_DATA_DIR` moves the session files (default `data/`). `FS_IDLE_SESSION_MS` drops idle sessions from memory (default 30 min, restored from disk on return). |
 
+The e2e runner loads `playwright`, which is not a dependency of this repo. Install it once (`npm i --no-save playwright && npx playwright install chromium`) or point `NODE_PATH` at an existing install.
+
 A session lives at `/?s=<id>` (with optional `&view=graph|helix` and `&method=decision|research`) and is saved to `data/<id>.jsonl`; reloading or sharing the link reopens it.
 
 ## Deploy to Vercel
@@ -38,7 +116,7 @@ In Vercel **Settings → Environment Variables**, set:
 
 On Vercel the browser automatically detects `api/health` (`transport: "sse"`), switches from WebSockets to streaming SSE over `/api/run`, and persists session state in `localStorage` so reloading `/?s=<id>` restores the map and chat.
 
-## Architecture
+## Code map
 
 - `shared/protocol.js` — the contract: node types, verbs, ops, envelopes, chat and WebSocket messages, agent NDJSON lines.
 - `shared/methods/*` — declarative method packs (`futures`, `decision`, `research`), axis mapping (`axisPos`, `axisTicks`, `axisLabel`), display names and declarative first-draft rules (`draftStatus`).
@@ -53,6 +131,7 @@ On Vercel the browser automatically detects `api/health` (`transport: "sse"`), s
 - `public/chat.js`, `threads.js` — conversation column, method picker and the thin threads from chat lines to the map.
 - `public/inspector.js`, `compare-view.js`, `outline.js` — item card with core and method controls, the flat Compare view, the text outline.
 - `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls.
+- `public/ui/wizard.js` — the five-step interface tour behind the **?** button and the welcome panel’s *Take a quick tour*.
 
 ## The first minute
 

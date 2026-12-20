@@ -93,6 +93,12 @@ const CSS = `
 .gx-swatch.is-claim{border-radius:50%;border:1.5px solid ${T.claim};background:${T.surface}}
 .gx-swatch.is-hot{border-radius:50%;border:1.5px solid ${T.hot};background:${T.surface}}
 .gx-swatch.is-gold{border-radius:50%;border:1.5px solid ${T.gold};background:${T.surface}}
+.gx-swatch.is-line{width:16px;height:0;border-top:1.5px solid ${T.soft};opacity:.8}
+.gx-swatch.is-line.is-rests{border-top:1.5px dashed ${T.premise}}
+.gx-swatch.is-line.is-disputed{border-top:1.5px dashed ${T.hot};opacity:1}
+.gx-legend-sep{width:1px;align-self:stretch;background:${T.line}}
+.gx-legend-links{display:contents}
+.gx-legend.is-compact .gx-legend-sep,.gx-legend.is-compact .gx-legend-links{display:none}
 .gx-reduced .gx-label,.gx-reduced .gx-label.on,.gx-reduced .gx-verb,.gx-reduced .gx-card,.gx-reduced .gx-card.on,.gx-reduced .gx-count,.gx-reduced .gx-round,.gx-reduced .gx-note{transition:none}
 .gx-reduced .gx-count.pulse{animation:none}
 .gx-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -117,6 +123,10 @@ const LEGEND = [
   ['is-claim', 'Claim'],
   ['is-hot', 'Contested'],
   ['is-gold', 'Preferred'],
+  null, // links from here on
+  ['is-line', 'Leads to'],
+  ['is-line is-rests', 'Rests on'],
+  ['is-line is-disputed', 'Contested link'],
 ];
 
 export function createLabels(root) {
@@ -154,16 +164,31 @@ export function createLabels(root) {
   const legend = document.createElement('div');
   legend.className = 'gx-legend';
   legend.setAttribute('aria-hidden', 'true');
-  for (const [cls, label] of LEGEND) {
+  let legendTo = legend;
+  for (const entry of LEGEND) {
+    if (!entry) {
+      const sep = document.createElement('span'); sep.className = 'gx-legend-sep'; legend.appendChild(sep);
+      legendTo = document.createElement('span'); legendTo.className = 'gx-legend-links'; legend.appendChild(legendTo);
+      continue;
+    }
+    const [cls, label] = entry;
     const item = document.createElement('span');
     item.className = 'gx-legend-item';
     const sw = document.createElement('span');
     sw.className = `gx-swatch ${cls}`;
     item.append(sw, document.createTextNode(label));
-    legend.appendChild(item);
+    legendTo.appendChild(item);
   }
   root.appendChild(legend);
   root.appendChild(layer);
+  // On a narrow map the link entries drop out so the legend stays one row clear of the axis ruler.
+  // Labels keep clear of its measured box (measured on resize, never per frame).
+  let legendBox = { w: 560, h: 54 };
+  const measureLegend = () => {
+    legend.classList.toggle('is-compact', root.clientWidth > 0 && root.clientWidth < 1000);
+    if (legend.offsetWidth) legendBox = { w: legend.offsetWidth + 26, h: legend.offsetHeight + 26 };
+  };
+  if (typeof ResizeObserver === 'function') { const ro = new ResizeObserver(measureLegend); ro.observe(root); ro.observe(legend); }
 
   const pool = new Map();
   const verbs = new Map();
@@ -272,7 +297,7 @@ export function createLabels(root) {
     const grid = makeGrid();
     if (rulerSpec) grid.add({ x: rulerSpec.x - 6, y: 0, w: size.w, h: size.h });
     // Keep clear of the compact bottom-left legend.
-    grid.add({ x: 0, y: Math.max(0, size.h - 54), w: Math.min(size.w, 560), h: 54 });
+    grid.add({ x: 0, y: Math.max(0, size.h - legendBox.h), w: Math.min(size.w, legendBox.w), h: legendBox.h });
     for (const o of obstacles) grid.add(o);
 
     const shown = new Set();

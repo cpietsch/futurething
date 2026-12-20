@@ -128,7 +128,7 @@ A receptionist brings the same-day link into the chat.
 
 > **Receptionist** Half our over-75s don’t drive, and the bus to town runs twice a day.
 >
-> **Futurescape** The link assumes patients can travel 12 km to the town. What if most over-75s can’t?
+> **FutureThing** The link assumes patients can travel 12 km to the town. What if most over-75s can’t?
 
 The group chooses **Compare**. The original claim stays visible and is marked as contested.
 

@@ -4,7 +4,7 @@ Dec 20, 2026
 
 The research method helps a person or team work out why something is so, or what is true. It keeps competing explanations in play at once, sets the evidence for and against each side by side, works out what else each would imply, proposes tests that could tell them apart and records what the evidence supports so far. Nothing is settled: every finding names the conditions it rests on. Everything in the [concept](../concept.md) applies here: claims that name their conditions, “I don’t think that follows”, Compare and preserved disagreement. This chapter adds what is specific to an open question.
 
-Futurescape cannot run an experiment or interview anyone. Agents propose tests. People run them and bring the results back as evidence.
+FutureThing cannot run an experiment or interview anyone. Agents propose tests. People run them and bring the results back as evidence.
 
 | At a glance | Research |
 | --- | --- |
@@ -126,7 +126,7 @@ A supervisor brings that claim into the chat.
 
 > **Supervisor** Nobody tells HR why they really quit. They say “personal” and go.
 >
-> **Futurescape** That claim assumes exit interviews record the real reason. What if they record a polite one?
+> **FutureThing** That claim assumes exit interviews record the real reason. What if they record a polite one?
 
 The group chooses **Compare**.
 

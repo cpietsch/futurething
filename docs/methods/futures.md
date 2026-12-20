@@ -2,7 +2,7 @@
 
 Dec 20, 2026 · @Christopher Pietsch
 
-Futures foresight is Futurescape’s first method and its default. It asks what could happen if something changed and lays out several possible futures, each under explicit conditions. It makes no forecast. Everything in the [concept](../concept.md) applies here: the seed, the perspectives working in parallel, claims that name their conditions, “I don’t think that follows”, Compare and preserved disagreement. This chapter adds what is specific to futures: the time axis, scenarios, the futures cone, backcasting and the three phases of *Designing Futures*. The original futures concept is kept unchanged in [the archive](../archive/concept-2026-12-20-futures.md).
+Futures foresight is FutureThing’s first method and its default. It asks what could happen if something changed and lays out several possible futures, each under explicit conditions. It makes no forecast. Everything in the [concept](../concept.md) applies here: the seed, the perspectives working in parallel, claims that name their conditions, “I don’t think that follows”, Compare and preserved disagreement. This chapter adds what is specific to futures: the time axis, scenarios, the futures cone, backcasting and the three phases of *Designing Futures*. The original futures concept is kept unchanged in [the archive](../archive/concept-2026-12-20-futures.md).
 
 | At a glance | Futures |
 | --- | --- |
@@ -41,7 +41,7 @@ A participant brings the link between **a library nearby** and **a tool nearby**
 
 > **Participant** Our local branch has a sewing machine. The drill is two buses away.
 >
-> **Futurescape** The link assumes every branch stocks the tools its neighbours need. What if we keep the same stock and let the drill travel?
+> **FutureThing** The link assumes every branch stocks the tools its neighbours need. What if we keep the same stock and let the drill travel?
 
 The participant chooses **Compare**. The map keeps the original claim visible and marks it as contested. The group assumes that a single drill serves several libraries. They keep the inventory fixed and change only the collection rule.
 
@@ -117,7 +117,7 @@ An optional opening inspired by Peter Hayward and Stuart Candy’s Polak Game as
 ### Two ways to generate scenarios
 
 - **2×2 matrix of critical uncertainties.** Propose two questions that matter to the decision, have genuinely uncertain outcomes and can vary independently. Let people edit the endpoints. Try to describe all four combinations before developing any one of them. If a quadrant makes little sense, reconsider the axes.
-- **Four arcs.** When the group is stuck extrapolating a trend, apply [Jim Dator’s alternative futures](https://jfsdigital.org/articles-and-essays/2009-2/vol-14-no-2-november/articles/futuristsalternative-futures-at-the-manoa-school/). Futurescape labels them Growth, Collapse, Discipline and Transformation. For the library, imagine an expanding network, a breakdown in maintenance, strict quotas on scarce tools or a shift from lending tools to guaranteeing repairs. Show these as four parallel stories with no implied axes.
+- **Four arcs.** When the group is stuck extrapolating a trend, apply [Jim Dator’s alternative futures](https://jfsdigital.org/articles-and-essays/2009-2/vol-14-no-2-november/articles/futuristsalternative-futures-at-the-manoa-school/). FutureThing labels them Growth, Collapse, Discipline and Transformation. For the library, imagine an expanding network, a breakdown in maintenance, strict quotas on scarce tools or a shift from lending tools to guaranteeing repairs. Show these as four parallel stories with no implied axes.
 
 A **wildcard** introduces an unlikely event with a large impact into either set. For example, a recall takes every cordless drill out of circulation at once. The group can test which arrangements still work and who absorbs the disruption.
 

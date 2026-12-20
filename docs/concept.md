@@ -1,12 +1,12 @@
-# Futurescape concept: one shared map for an open question
+# FutureThing concept: one shared map for an open question
 
 Dec 20, 2026 · @Christopher Pietsch
 
 *This is the general concept, in two layers: a core that works for any open question, and methods on top. Futures foresight is the default method, described in full in [methods/futures.md](methods/futures.md). The first version of this concept, written for futures only, is kept unchanged in [archive/concept-2026-12-20-futures.md](archive/concept-2026-12-20-futures.md).*
 
-Futurescape turns one sentence into a shared map of an open question. Someone types a question or an idea into the chat on the left. On the right, a map grows from it. Several perspectives, each played by an agent, contribute at once: what is already known, what could follow, what is being assumed and what could go wrong. A line connects each contribution in the conversation to the part of the map it shaped.
+FutureThing turns one sentence into a shared map of an open question. Someone types a question or an idea into the chat on the left. On the right, a map grows from it. Several perspectives, each played by an agent, contribute at once: what is already known, what could follow, what is being assumed and what could go wrong. A line connects each contribution in the conversation to the part of the map it shaped.
 
-The question can come from any field. *What if heat closed our schools for two weeks every summer by 2040?* *Should our three village surgeries merge into one health centre?* *Why do new warehouse staff leave in their first three months?* The first asks what could happen, the second what to do, the third why something is so. Futurescape answers none of them on its own. It lays out the argument so that a group can see it, dispute it and change it.
+The question can come from any field. *What if heat closed our schools for two weeks every summer by 2040?* *Should our three village surgeries merge into one health centre?* *Why do new warehouse staff leave in their first three months?* The first asks what could happen, the second what to do, the third why something is so. FutureThing answers none of them on its own. It lays out the argument so that a group can see it, dispute it and change it.
 
 **The map grows while you watch.** The question appears the instant it is sent. Within about a second the first strand starts to wind down from it, and nodes arrive one by one, each drawing its thread across from the chat. Several agents write at once, so the map fills in from many sides, fast enough that asking “what if?” costs nothing. That speed is what makes people try a second assumption instead of settling for the first.
 
@@ -18,7 +18,7 @@ A facilitator, analyst, designer, researcher or team lead can start alone, open 
 
 ## A core and its methods
 
-Futurescape is built in two layers. The **core** is the same for every question. A **method** gives the map the shape of one way of thinking: what the vertical axis means, what the items are called, which perspectives join and what counts as a first draft.
+FutureThing is built in two layers. The **core** is the same for every question. A **method** gives the map the shape of one way of thinking: what the vertical axis means, what the items are called, which perspectives join and what counts as a first draft.
 
 | Layer | What it holds |
 | --- | --- |
@@ -49,7 +49,7 @@ A parent brings that link into the chat.
 
 > **Parent** The leisure centre is air-conditioned. Couldn’t the youngest classes go there?
 >
-> **Futurescape** The link assumes closed schools offer no childcare. What if a cooled public building takes the youngest pupils?
+> **FutureThing** The link assumes closed schools offer no childcare. What if a cooled public building takes the youngest pupils?
 
 Compare keeps both versions. Under the new assumption, the lost income needs review: it still follows for parents of older pupils. The cost of cooling the leisure centre appears as a new claim. Later, the Scenarios agent crosses two uncertainties for 2040, who pays for cooling and whether the school year moves, and sketches four worlds.
 
@@ -63,7 +63,7 @@ Systems traces a consequence of merging: *More patients get a same-day appointme
 
 > **Receptionist** Half our over-75s don’t drive, and the bus to town runs twice a day.
 >
-> **Futurescape** The link assumes patients can travel to the town. What if most over-75s can’t?
+> **FutureThing** The link assumes patients can travel to the town. What if most over-75s can’t?
 
 Compare shows that better holiday cover still holds, because it has nothing to do with travel. Same-day appointments for over-75s no longer follow. The partners still prefer the merger, and the receptionist’s objection stays attached to their preference. The Advocate then runs a pre-mortem: *It is 2029 and the merger has failed. Why?* The [decision chapter](methods/decision.md) follows this example to a recommendation.
 
@@ -75,7 +75,7 @@ A claim follows from the second piece of evidence: *Pay is not the main reason p
 
 > **Supervisor** Nobody tells HR why they really quit. They say “personal” and go.
 >
-> **Futurescape** That claim assumes exit interviews record the real reason. What if they record a polite one?
+> **FutureThing** That claim assumes exit interviews record the real reason. What if they record a polite one?
 
 Compare shows that the pattern in weeks three to five still holds, because it comes from start and leaving dates, not interviews. The claim about pay no longer follows. The Methodologist proposes a test that could tell the explanations apart: call leavers a month later and ask where they went. A better-paid job nearby supports pay. A job with no night shifts supports shifts. The [research chapter](methods/research.md) follows this example to its first findings.
 
@@ -89,7 +89,7 @@ A session is a series of rounds. A round has a question, a focus on the map and 
 | Decision | **Frame** · **Weigh** · **Choose** |
 | Research | **Question** · **Investigate** · **Conclude** |
 
-Futurescape proposes. It makes no forecast, takes no decision and reaches no finding on anyone’s behalf. A scenario says what could happen under a set of conditions. A recommendation says which option fits the criteria the group set, and when it would stop fitting. A finding says what the evidence on the map supports, and how far.
+FutureThing proposes. It makes no forecast, takes no decision and reaches no finding on anyone’s behalf. A scenario says what could happen under a set of conditions. A recommendation says which option fits the criteria the group set, and when it would stop fitting. A finding says what the evidence on the map supports, and how far.
 
 Two modes set the pace. In **Draft** mode the orchestrator can run several rounds within a chosen limit, which suits one person preparing a map. In **Workshop** mode it waits for the facilitator after every round.
 
@@ -322,7 +322,7 @@ A new method has to pass the same tests as the existing ones. Do agents name the
 
 ## Design precedents
 
-[KnowMapped](https://knowmapped.com/) already brings together source-linked maps, Futures Wheels, AI-drafted maps and live collaboration. [Research on agent-supported foresight](https://arxiv.org/abs/2602.08565) ran Futures Wheels with simulated agents, compared the results with expert and lay sessions, and proposes agents for breadth and people for judgement. Futurescape’s design centres on what happens after someone challenges a link. The map keeps the objection, the alternative and the resulting decision together.
+[KnowMapped](https://knowmapped.com/) already brings together source-linked maps, Futures Wheels, AI-drafted maps and live collaboration. [Research on agent-supported foresight](https://arxiv.org/abs/2602.08565) ran Futures Wheels with simulated agents, compared the results with expert and lay sessions, and proposes agents for breadth and people for judgement. FutureThing’s design centres on what happens after someone challenges a link. The map keeps the objection, the alternative and the resulting decision together.
 
 | Precedent | Design idea to test |
 | --- | --- |
