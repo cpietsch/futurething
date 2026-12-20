@@ -202,8 +202,8 @@ export function fold(places, edges = [], { level = 'structure', pinned, recent }
 // edgeVerbs: 'none' | 'hover' (hovered/selected edges, and rests on/evidence for next to a
 // selected end, as today) | 'always' (every visible edge carries its verb; 'because' on hover).
 const BUDGET = {
-  overview: { maxLabels: 8, textMode: 'short', edgeVerbs: 'none', maxChars: 32 },
-  structure: { maxLabels: 28, textMode: 'short', edgeVerbs: 'hover', maxChars: 90 },
+  overview: { maxLabels: 12, textMode: 'short', edgeVerbs: 'none', maxChars: 32 },
+  structure: { maxLabels: 48, textMode: 'short', edgeVerbs: 'hover', maxChars: 90 },
   claims: { maxLabels: 160, textMode: 'line', edgeVerbs: 'hover', maxChars: 42 },
   detail: { maxLabels: 60, textMode: 'card', edgeVerbs: 'always', maxChars: Infinity },
 };

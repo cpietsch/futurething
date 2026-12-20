@@ -1,5 +1,5 @@
 // Static fixture: the library-of-things map from docs/concept.md, shaped exactly like the
-// protocol's GraphNode / GraphEdge records. Used by public/helix-demo.html and tests.
+// protocol's GraphNode / GraphEdge records. Used by unit tests.
 
 import { AGENTS, DEFAULT_SETTINGS } from '../../shared/protocol.js';
 

@@ -1,5 +1,5 @@
 // Client state. Applies S2C envelopes from the server and notifies subscribers once per microtask.
-// Items are replaced, never mutated, so the helix (and anyone else) can diff by reference.
+// Items are replaced, never mutated, so the graph view (and anyone else) can diff by reference.
 import { DEFAULT_SETTINGS, familyOf } from '/shared/protocol.js';
 import { methodOf } from '/shared/methods/index.js';
 
@@ -320,11 +320,22 @@ export function createStore() {
     return it.text;
   }
 
+  function exportSnapshot() {
+    return {
+      seq: state.seq,
+      settings: { ...state.settings },
+      nodes: [...state.nodes.values()],
+      edges: [...state.edges.values()],
+      branches: [...state.branches.values()],
+      messages: state.messages.filter((m) => !m._local && !m._synthetic),
+    };
+  }
+
   return {
     state, subscribe, notify,
     applyWelcome, applyOps, upsertMessage, addLocalMessage,
     setAgent, setRound, setCompare, setMetrics, setPresence, setConnection, setSettingsLocal, setPendingIdea,
     setSelection, toggleSelection, setFocusMessage,
-    liveGraph, item, kindOf, messageFor, label, familyOf,
+    liveGraph, item, kindOf, messageFor, label, familyOf, exportSnapshot,
   };
 }

@@ -1,13 +1,14 @@
 {
-  "name": "futurescape",
+  "name": "futurething",
   "version": "0.1.0",
   "private": true,
-  "description": "Turn one sentence into a living map of possible futures: a chat on the left, a helix of claims on the right.",
+  "description": "Turn one sentence into a living map of possible futures: a chat on the left, a layered graph of claims on the right.",
   "type": "module",
-  "engines": { "node": ">=22.21" },
+  "engines": { "node": ">=22" },
   "scripts": {
     "start": "NODE_USE_ENV_PROXY=1 node --env-file-if-exists=.env server/index.js",
     "dev": "NODE_USE_ENV_PROXY=1 node --env-file-if-exists=.env --watch server/index.js",
+    "build": "node scripts/build.mjs",
     "mock": "FS_MOCK=1 node server/index.js",
     "test": "node --test test/*.test.js",
     "e2e": "FS_MOCK=1 node test/e2e/run.mjs",

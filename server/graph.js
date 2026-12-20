@@ -149,6 +149,35 @@ export class GraphStore extends EventEmitter {
     return lines.join('\n');
   }
 
+  /** Rebuild a store from a serialised snapshot (used by stateless serverless endpoints). */
+  static fromSnapshot({ session = null, settings = {}, seq = 0, nodes = [], edges = [], branches = [] } = {}) {
+    const store = new GraphStore({ session, settings });
+    store.seq = Number.isInteger(seq) && seq >= 0 ? seq : 0;
+    for (const raw of nodes || []) {
+      if (!raw || typeof raw !== 'object' || !raw.id) continue;
+      const n = structuredClone(raw);
+      delete n._seq;
+      delete n._pending;
+      store.nodes.set(n.id, n);
+    }
+    for (const raw of edges || []) {
+      if (!raw || typeof raw !== 'object' || !raw.id) continue;
+      const e = structuredClone(raw);
+      delete e._seq;
+      if (!Array.isArray(e.assumptions)) e.assumptions = [];
+      if (!Array.isArray(e.evidence)) e.evidence = [];
+      store.edges.set(e.id, e);
+    }
+    for (const raw of branches || []) {
+      if (!raw || typeof raw !== 'object' || !raw.id) continue;
+      const b = structuredClone(raw);
+      b.state = b.state || (b.resolved ? 'resolved' : 'open');
+      if (b.keep === undefined && b.resolved) b.keep = b.resolved;
+      store.branches.set(b.id, b);
+    }
+    return store;
+  }
+
   /** Rebuild a store from logged envelopes, optionally only up to (and including) seq `upTo`. */
   static replay({ session = null, settings = {}, envelopes = [], upTo } = {}) {
     const store = new GraphStore({ session, settings });

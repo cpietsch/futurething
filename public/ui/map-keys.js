@@ -1,4 +1,4 @@
-// Map shortcuts: V switches 3D / 2D, + and − zoom, 0 fits, 1–4 jump to a level.
+// Map shortcuts: V toggles Graph / Helix, + and − zoom, 0 fits, 1–4 jump to a level.
 // Ignored while typing (inputs, text areas, selects, editable text), with ctrl/cmd/alt held
 // (those belong to the browser) and when something else already handled the key.
 
@@ -9,7 +9,7 @@ export function isTyping(target) {
 }
 
 /**
- * @param {{ toggleForm(), zoomBy(f: number), fit(), level(i: number), enabled?: () => boolean, step?: number }} o
+ * @param {{ toggleView?: () => void, zoomBy(f: number), fit(), level(i: number), enabled?: () => boolean, step?: number }} o
  * @returns {() => void} detach
  */
 export function attachMapKeys(o, target = window) {
@@ -20,7 +20,7 @@ export function attachMapKeys(o, target = window) {
     if (o.enabled && !o.enabled()) return;
     const k = ev.key;
     let handled = true;
-    if (k === 'v' || k === 'V') o.toggleForm();
+    if ((k === 'v' || k === 'V') && o.toggleView) o.toggleView();
     else if (k === '+' || k === '=' || ev.code === 'NumpadAdd') o.zoomBy(step);
     else if (k === '-' || k === '_' || k === '−' || ev.code === 'NumpadSubtract') o.zoomBy(1 / step);
     else if (k === '0' || ev.code === 'Numpad0') o.fit();

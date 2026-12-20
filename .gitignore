@@ -1,5 +1,7 @@
 node_modules/
 data/
+dist/
+.vercel/
 .env
 *.log
 test-results/

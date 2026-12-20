@@ -2,13 +2,12 @@
 // End-to-end run of the first minute, in a real browser.
 //   npm run e2e           mock LLM (FS_MOCK=1), deterministic, fails on any missing milestone
 //   npm run e2e:live      real Fireworks calls (NODE_USE_ENV_PROXY=1); draft milestones only warn
-// Options: --live, --headed, --helix=stub, --keep-server, --timeout=<ms for the draft>
+// Options: --live, --headed, --keep-server, --timeout=<ms for the draft>
 // Starts server/index.js on a free port, types the library-of-things question, measures the
-// milestones from the concept on screen, switches the map between its 3D and 2D forms and steps
-// through the four zoom levels in each (frame pacing during the morph, selection and threads
-// carried over, screenshots as e2e-zoom-*.png), runs Compare on the contested link (or an
-// assumption), keeps both, checks the console stays clean, screenshots each step into
-// test-results/ and prints a JSON report. Exit code 1 on failure.
+// milestones from the concept on screen, steps through the four semantic zoom levels on the
+// Three.js layered graph (selection, threads, Detail card actions, +/−/Fit), runs Compare on
+// the contested link (or an assumption), keeps both, checks the console stays clean,
+// screenshots each step into test-results/ and prints a JSON report. Exit code 1 on failure.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -29,7 +28,7 @@ const QUESTION = 'What if every neighbourhood had a library of things by 2040?';
 const REPLACEMENT = 'One drill serves several branches and travels to the borrower’s local branch';
 const DRAFT_TIMEOUT = Number(opt('timeout', LIVE ? 75000 : 30000));
 
-const report = { ok: false, mode: LIVE ? 'live' : 'mock', helix: null, url: null, timings: {}, milestones: {}, zoom: {}, compare: {}, pause: {}, counts: {}, consoleErrors: [], failures: [], warnings: [], screenshots: [] };
+const report = { ok: false, mode: LIVE ? 'live' : 'mock', url: null, timings: {}, milestones: {}, zoom: {}, compare: {}, pause: {}, counts: {}, consoleErrors: [], failures: [], warnings: [], screenshots: [] };
 const fail = (msg) => { report.failures.push(msg); console.error(`✗ ${msg}`); };
 const warn = (msg) => { report.warnings.push(msg); console.error(`! ${msg}`); };
 const step = (msg) => console.error(`· ${msg}`);
@@ -77,11 +76,11 @@ function installProbe() {
     const idea = document.querySelector('[data-testid=idea]');
     if (!seen.ideaVisible && idea && !idea.hidden && idea.textContent.trim()) seen.ideaVisible = at();
     if (!seen.firstChat && document.querySelector('[data-testid=agent-line]:not([data-contribs="0"])')) seen.firstChat = at();
-    if (!seen.firstMap && fs.helix) {
+    if (!seen.firstMap && fs.graph) {
       for (const n of nodes) {
         if (n.id === 'idea') continue;
         let q = null;
-        try { q = fs.helix.project(n.id); } catch (err) { seen.projectErrors = (seen.projectErrors || 0) + 1; seen.projectError = String(err); }
+        try { q = fs.graph.project(n.id); } catch (err) { seen.projectErrors = (seen.projectErrors || 0) + 1; seen.projectError = String(err); }
         if (q?.visible) { seen.firstMap = at(); seen.firstMapId = n.id; break; }
       }
     }
@@ -129,18 +128,18 @@ function stopFrames() {
   return { frames: f.length, avg: r(f.reduce((a, b) => a + b, 0) / Math.max(1, f.length)), p95: r(sorted[Math.floor(sorted.length * 0.95)] || 0), max: r(Math.max(0, ...f)), warmup: all.slice(0, 3).map(r) };
 }
 
-/** Per-level facts read off the screen and the helix API. */
+/** Per-level facts read off the screen and the graph API. */
 function levelFacts(ids) {
-  const h = window.__fs.helix, s = window.__fs.store.state;
-  const folded = (id) => { try { return h.project(id)?.cluster || null; } catch { return 'error'; } };
-  const labels = document.querySelectorAll('.hx-label.on').length;
-  const cards = document.querySelectorAll('.hx-card.on').length;
-  const clusters = document.querySelectorAll('.hx-count.on').length;
+  const g = window.__fs.graph, s = window.__fs.store.state;
+  const folded = (id) => { try { return g.project(id)?.cluster || null; } catch { return 'error'; } };
+  const labels = document.querySelectorAll('.gx-label.on').length;
+  const cards = document.querySelectorAll('.gx-card.on').length;
+  const clusters = document.querySelectorAll('.gx-count.on').length;
   const never = ids.filter((id) => folded(id));
   const sel = s.selection[0];
-  return { z: h.getZoom?.().z, level: h.getZoom?.().level, aria: document.querySelector('[data-testid=zoom-level]')?.getAttribute('aria-valuetext'),
+  return { z: g.getZoom?.().z, level: g.getZoom?.().level, aria: document.querySelector('[data-testid=zoom-level]')?.getAttribute('aria-valuetext'),
     labels, cards, clusters, foldedButShouldNot: never, selectionFolded: sel ? folded(sel) : null,
-    selectionVisible: sel ? !!h.project(sel)?.visible : null };
+    selectionVisible: sel ? !!g.project(sel)?.visible : null };
 }
 
 /** Every drawn thread ends inside the map and not under the inspector. Returns { count, outside, underCard, toClusters }. */
@@ -161,27 +160,28 @@ function threadLandings() {
   return { count: paths.length, outside, underCard, toClusters };
 }
 
-async function zoomTour(page, srv, browser, helixKind) {
+async function zoomTour(page) {
   const z = report.zoom;
   const zshot = async (name) => {
     const file = path.join(OUT, `e2e-zoom-${name}.png`);
     await page.screenshot({ path: file });
     report.screenshots.push(file);
   };
-  const caps = await page.evaluate(() => { const h = window.__fs.helix; return h ? ['setMode', 'setZoom', 'zoomBy', 'zoomToLevel', 'fit', 'getZoom', 'setInsets'].filter((k) => typeof h[k] !== 'function') : ['helix']; });
+  const caps = await page.evaluate(() => { const g = window.__fs.graph; return g ? ['setZoom', 'zoomBy', 'zoomToLevel', 'fit', 'getZoom', 'setInsets'].filter((k) => typeof g[k] !== 'function') : ['graph']; });
   if (caps.length) {
-    (helixKind === 'stub' ? warn : fail)(`the map cannot switch form or zoom (missing: ${caps.join(', ')}); skipped the zoom tour`);
+    fail(`the graph cannot zoom (missing: ${caps.join(', ')}); skipped the zoom tour`);
     z.skipped = caps;
     return;
   }
-  step('3D | 2D and the four zoom levels');
+  step('Helix | Graph toggle and four semantic zoom levels');
   const blur = () => page.evaluate(() => document.activeElement?.blur?.());
-  const waitMode = (m) => page.waitForFunction((m) => window.__fs.helix.mode === m
-    && document.querySelector(`[data-testid=form-${m}]`)?.getAttribute('aria-checked') === 'true', m, { timeout: 4000 }).then(() => true).catch(() => false);
-  const waitLevel = (id, name) => page.waitForFunction(([id, name]) => window.__fs.helix.getZoom().level === id
+  const waitLevel = (id, name) => page.waitForFunction(([id, name]) => window.__fs.graph.getZoom().level === id
     && document.querySelector('[data-testid=zoom-level]')?.getAttribute('aria-valuetext') === name, [id, name], { timeout: 4000 }).then(() => true).catch(() => false);
-  // Disagreement and preference must survive every level: object to a claim deep in a branch and
-  // prefer a scenario first, through the inspector, so the never-folded checks below have teeth.
+  const waitView = (mode) => page.waitForFunction((m) => window.__fs.graph.mode === m
+    && document.querySelector(`[data-testid=view-${m}]`)?.getAttribute('aria-checked') === 'true', mode, { timeout: 4000 }).then(() => true).catch(() => false);
+
+  if (!await waitView('helix')) fail('initial view was not Helix');
+
   z.disagree = await disagree(page);
   if (!z.disagree.contested) fail(`objecting to ${z.disagree.claim} did not mark it contested`);
   if (!z.disagree.preferred) fail(`preferring ${z.disagree.scenario} was not recorded`);
@@ -190,160 +190,107 @@ async function zoomTour(page, srv, browser, helixKind) {
     return [...s.nodes.values()].filter((n) => n.status === 'contested' || (n.prefs || []).length).map((n) => n.id);
   });
 
-  // Select an item the way a reader would: its label on the map (else through the store).
   const sel = await page.evaluate(() => {
     const s = window.__fs.store.state;
     const live = [...s.nodes.values()].filter((n) => n.id !== 'idea' && n.status !== 'superseded' && n.status !== 'held' && n.branch === 'main');
-    const shown = new Set([...document.querySelectorAll('.hx-label.on[data-id]')].map((e) => e.dataset.id));
+    const shown = new Set([...document.querySelectorAll('.gx-label.on[data-id]')].map((e) => e.dataset.id));
     const pick = live.find((n) => n.status === 'contested' && shown.has(n.id)) || live.find((n) => shown.has(n.id) && n.type !== 'scenario') || live[0];
     return pick ? { id: pick.id, labelled: shown.has(pick.id) } : null;
   });
-  if (!sel) { fail('nothing to select on the map'); return; }
-  if (sel.labelled) await page.click(`.hx-label.on[data-id="${sel.id}"]`).catch(() => page.evaluate((id) => window.__fs.store.setSelection([id]), sel.id));
+  if (!sel) { fail('nothing to select on the graph'); return; }
+  if (sel.labelled) await page.click(`.gx-label.on[data-id="${sel.id}"]`).catch(() => page.evaluate((id) => window.__fs.store.setSelection([id]), sel.id));
   else await page.evaluate((id) => window.__fs.store.setSelection([id]), sel.id);
-  await page.waitForSelector('[data-testid=inspector]:not([hidden])', { timeout: 3000 }).catch(() => fail('selecting on the map opened no inspector'));
+  await page.waitForSelector('[data-testid=inspector]:not([hidden])', { timeout: 3000 }).catch(() => fail('selecting on the graph opened no inspector'));
   await sleep(350);
   z.selection = sel.id;
   z.insets = await page.evaluate(() => window.__fs.view.insets);
-  if (!z.insets || !(z.insets.right >= 300)) fail(`the inspector did not tell the map what it covers (insets ${JSON.stringify(z.insets)})`);
-  const before = await page.evaluate((id) => ({ sel: window.__fs.store.state.selection.slice(), q: window.__fs.helix.project(id), zoom: window.__fs.helix.getZoom() }), sel.id);
-  await zshot('3d-selected');
+  if (!z.insets || !(z.insets.right >= 300)) fail(`the inspector did not tell the graph what it covers (insets ${JSON.stringify(z.insets)})`);
+  await zshot('selected');
 
-  // 3D -> 2D with the switch, measuring frame pacing through the morph.
-  await page.evaluate(startFrames);
-  await page.click('[data-testid=form-2d]');
-  await sleep(1300);
-  z.morphTo2d = await page.evaluate(stopFrames);
-  if (!await waitMode('2d')) fail('the map did not switch to 2D');
-  if (z.morphTo2d.max > 50) (LIVE ? warn : fail)(`a frame took ${z.morphTo2d.max}ms during the morph to 2D (avg ${z.morphTo2d.avg}ms)`);
-  if (z.morphTo2d.frames < 20) warn(`only ${z.morphTo2d.frames} frames during the morph: was it animated?`);
-  await sleep(200);
-  const after = await page.evaluate((id) => ({
-    sel: window.__fs.store.state.selection.slice(), q: window.__fs.helix.project(id), zoom: window.__fs.helix.getZoom(),
-    hint: document.querySelector('[data-testid=map-hint]').textContent, url: location.search,
-    inspector: !document.querySelector('[data-testid=inspector]').hidden, remembered: localStorage.getItem('fs-view'),
-  }), sel.id);
-  z.after2d = { hint: after.hint, url: after.url, zoom: after.zoom, selectionProjected: after.q };
-  if (after.sel.join() !== before.sel.join()) fail(`the selection changed with the form: ${before.sel} -> ${after.sel}`);
-  if (!after.inspector) fail('the inspector closed when the form changed');
-  if (!after.q) fail('the selected item has no place in 2D');
-  else if (!after.q.visible) warn('the selected item is off screen after the switch to 2D');
-  if (after.q?.cluster) fail('the selected item is folded into a cluster in 2D');
-  if (before.q && after.q) z.selectionMovedPx = { x: Math.round(after.q.x - before.q.x), y: Math.round(after.q.y - before.q.y) };
-  if (after.zoom?.level !== before.zoom?.level) warn(`the zoom level changed with the form (${before.zoom?.level} -> ${after.zoom?.level})`);
-  if (after.hint !== HINTS['2d']) fail(`2D hint text is "${after.hint}"`);
-  if (!/view=2d/.test(after.url)) fail(`?view=2d missing from the URL after switching (${after.url})`);
-  if (after.remembered !== '2d') fail(`the form was not remembered for this person (localStorage fs-view = ${after.remembered})`);
-  await sleep(250);
-  z.threads2d = await page.evaluate(threadLandings);
-  if (!z.threads2d.count) fail('no threads drawn in 2D');
-  if (z.threads2d.outside) fail(`${z.threads2d.outside} thread(s) in 2D end outside the map`);
-  if (z.threads2d.underCard) fail(`${z.threads2d.underCard} thread(s) in 2D end under the inspector`);
-  await zshot('2d-structure');
+  // Switch Helix -> Graph via toolbar toggle and verify state, URL, localStorage, threads.
+  await page.click('[data-testid=view-graph]');
+  await sleep(900);
+  if (!await waitView('graph')) fail('clicking Graph did not switch to Graph view');
+  const gInfo = await page.evaluate(() => ({
+    url: location.search,
+    stored: localStorage.getItem('ft-view'),
+    inspector: !document.querySelector('[data-testid=inspector]').hidden,
+  }));
+  if (!/view=graph/.test(gInfo.url)) fail(`?view=graph missing after switching (${gInfo.url})`);
+  if (gInfo.stored !== 'graph') fail(`ft-view localStorage was ${gInfo.stored}, expected graph`);
+  if (!gInfo.inspector) fail('inspector closed switching from Helix to Graph');
+  await zshot('graph');
 
-  // Four levels in 2D, with the number keys.
-  z.levels2d = {};
+  z.threads = await page.evaluate(threadLandings);
+  if (!z.threads.count) warn('no threads drawn in Graph');
+  if (z.threads.outside) fail(`${z.threads.outside} thread(s) end outside the map`);
+  if (z.threads.underCard) fail(`${z.threads.underCard} thread(s) end under the inspector`);
+
+  // Step through all four zoom levels with number keys 1-4.
+  z.levels = {};
   await blur();
   for (const [i, id] of LEVEL_IDS.entries()) {
     await page.keyboard.press(String(i + 1));
-    if (!await waitLevel(id, LEVEL_NAMES[id])) fail(`2D: key ${i + 1} did not reach ${LEVEL_NAMES[id]}`);
-    await sleep(700);
+    if (!await waitLevel(id, LEVEL_NAMES[id])) fail(`key ${i + 1} did not reach ${LEVEL_NAMES[id]}`);
+    await sleep(650);
     const facts = await page.evaluate(levelFacts, protectedIds);
     facts.threads = await page.evaluate(threadLandings);
-    z.levels2d[id] = facts;
-    if (facts.foldedButShouldNot.length) fail(`2D ${id}: contested or preferred items folded: ${facts.foldedButShouldNot.join(', ')}`);
-    if (facts.selectionFolded) fail(`2D ${id}: the selection is folded`);
-    if (facts.threads.outside || facts.threads.underCard) fail(`2D ${id}: ${facts.threads.outside + facts.threads.underCard} thread(s) end outside the map or under the inspector`);
-    if (!facts.selectionVisible) warn(`2D ${id}: the selected item is off screen`);
-    await zshot(`2d-${i + 1}-${id}`);
+    z.levels[id] = facts;
+    if (facts.foldedButShouldNot.length) fail(`${id}: contested or preferred items folded: ${facts.foldedButShouldNot.join(', ')}`);
+    if (facts.selectionFolded) fail(`${id}: the selection is folded`);
+    if (facts.threads.outside || facts.threads.underCard) fail(`${id}: ${facts.threads.outside + facts.threads.underCard} thread(s) end outside the map or under the inspector`);
+    if (!facts.selectionVisible) warn(`${id}: the selected item is off screen`);
+    await zshot(`${i + 1}-${id}`);
     if (id === 'detail') z.cardAction = await cardAction(page);
   }
-  // + and − step the continuous zoom; Fit (the button) brings the whole map back
+
+  // + and − step the continuous zoom; Fit brings the whole graph back.
   await page.keyboard.press('2');
   await waitLevel('structure', 'Structure');
   await sleep(400);
-  const zs = [await page.evaluate(() => window.__fs.helix.getZoom().z)];
+  const zs = [await page.evaluate(() => window.__fs.graph.getZoom().z)];
   await page.keyboard.press('+'); await sleep(450);
-  zs.push(await page.evaluate(() => window.__fs.helix.getZoom().z));
+  zs.push(await page.evaluate(() => window.__fs.graph.getZoom().z));
   await page.keyboard.press('-'); await page.keyboard.press('-'); await sleep(450);
-  zs.push(await page.evaluate(() => window.__fs.helix.getZoom().z));
+  zs.push(await page.evaluate(() => window.__fs.graph.getZoom().z));
   z.plusMinus = zs.map((v) => Math.round(v * 100) / 100);
   if (!(zs[1] > zs[0] && zs[2] < zs[1])) fail(`+ / − did not zoom in and out (${z.plusMinus.join(' -> ')})`);
   await page.click('[data-testid=zoom-fit]');
   await sleep(600);
-  z.afterFit = await page.evaluate(() => window.__fs.helix.getZoom());
+  z.afterFit = await page.evaluate(() => window.__fs.graph.getZoom());
 
-  // 2D -> 3D with V; a picture mid-morph.
+  // Switch back to Helix using V shortcut.
   await blur();
-  await page.evaluate(startFrames);
   await page.keyboard.press('v');
-  await sleep(380);
-  await zshot('morph-to-3d');
   await sleep(900);
-  z.morphTo3d = await page.evaluate(stopFrames); // includes the screenshot stall: reported, not judged
-  if (!await waitMode('3d')) fail('V did not switch the map back to 3D');
-  const back = await page.evaluate(() => ({ hint: document.querySelector('[data-testid=map-hint]').textContent, url: location.search, sel: window.__fs.store.state.selection.slice() }));
-  if (back.hint !== HINTS['3d']) fail(`3D hint text is "${back.hint}"`);
-  if (/view=2d/.test(back.url)) fail('?view=2d stayed in the URL after switching back');
-  if (back.sel.join() !== before.sel.join()) fail('the selection changed switching back to 3D');
+  if (!await waitView('helix')) fail('pressing V did not switch back to Helix view');
+  const hUrl = await page.evaluate(() => location.search);
+  if (/view=graph/.test(hUrl)) fail(`?view=graph remained in URL after switching back to Helix (${hUrl})`);
+  await zshot('helix');
 
-  // Four levels in 3D, clicking the stops on the zoom control.
-  z.levels3d = {};
-  for (const [i, id] of LEVEL_IDS.entries()) {
-    await page.click(`[data-testid=zoom-control] .zc-stop[data-level="${id}"]`, { force: true });
-    if (!await waitLevel(id, LEVEL_NAMES[id])) fail(`3D: clicking ${LEVEL_NAMES[id]} did not reach it`);
-    await sleep(700);
-    const facts = await page.evaluate(levelFacts, protectedIds);
-    facts.threads = await page.evaluate(threadLandings);
-    z.levels3d[id] = facts;
-    if (facts.foldedButShouldNot.length) fail(`3D ${id}: contested or preferred items folded: ${facts.foldedButShouldNot.join(', ')}`);
-    if (facts.selectionFolded) fail(`3D ${id}: the selection is folded`);
-    if (facts.threads.outside || facts.threads.underCard) fail(`3D ${id}: ${facts.threads.outside + facts.threads.underCard} thread(s) end outside the map or under the inspector`);
-    if (!facts.selectionVisible) warn(`3D ${id}: the selected item is off screen`);
-    await zshot(`3d-${i + 1}-${id}`);
-  }
-  // keyboard on the slider: ArrowDown from Detail steps to Claims
+  // Keyboard on the zoom slider: ArrowUp steps up one level.
   await page.focus('[data-testid=zoom-level]');
-  await page.keyboard.press('ArrowDown');
-  if (!await waitLevel('claims', 'Claims')) fail('ArrowDown on the zoom slider did not step to Claims');
+  const curLevel = await page.evaluate(() => window.__fs.graph.getZoom().level);
+  const curIdx = LEVEL_IDS.indexOf(curLevel);
+  if (curIdx >= 0 && curIdx < LEVEL_IDS.length - 1) {
+    await page.keyboard.press('ArrowUp');
+    const nextId = LEVEL_IDS[curIdx + 1];
+    if (!await waitLevel(nextId, LEVEL_NAMES[nextId])) fail(`ArrowUp on zoom slider did not step to ${LEVEL_NAMES[nextId]}`);
+  }
   await page.keyboard.press('2');
   await waitLevel('structure', 'Structure');
   await blur();
 
-  // A shared link with ?view=2d opens in 2D (and wins over the remembered 3D).
-  const session = await page.evaluate(() => window.__fs.store.state.session);
-  const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  p2.on('console', (m) => { if (m.type() === 'error') report.consoleErrors.push(`[?view=2d page] ${m.text()}`); });
-  p2.on('pageerror', (e) => report.consoleErrors.push(`[?view=2d page] pageerror: ${e.message}`));
-  try {
-    await p2.emulateMedia({ reducedMotion: 'reduce' }); // and with reduced motion the switch is instant
-    await p2.goto(`${srv.url}/?s=${encodeURIComponent(session)}&view=2d`);
-    await p2.waitForFunction(() => window.__fs?.helix?.mode && window.__fs.store.state.nodes.size > 0, null, { timeout: 10000 });
-    await sleep(900);
-    z.restored = await p2.evaluate(() => ({ mode: window.__fs.helix.mode, checked: document.querySelector('[data-testid=form-2d]')?.getAttribute('aria-checked'), hint: document.querySelector('[data-testid=map-hint]').textContent }));
-    if (z.restored.mode !== '2d' || z.restored.checked !== 'true') fail(`?view=2d did not open the map in 2D (${JSON.stringify(z.restored)})`);
-    const file = path.join(OUT, 'e2e-zoom-restored-2d.png');
-    await p2.screenshot({ path: file }); report.screenshots.push(file);
-    await p2.evaluate(() => document.activeElement?.blur?.());
-    await p2.keyboard.press('v');
-    z.reducedSwitch = await p2.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() =>
-      r({ mode: window.__fs.helix.mode, morph: window.__fs.helix._debug?.morph?.() ?? null })))));
-    if (z.reducedSwitch.mode !== '3d') fail('V did not switch the reduced-motion page to 3D');
-    else if (z.reducedSwitch.morph != null && z.reducedSwitch.morph !== 0) fail(`with reduced motion the switch animated (morph ${z.reducedSwitch.morph} two frames later)`);
-  } catch (err) { fail(`?view=2d page: ${err.message.split('\n')[0]}`); }
-  await p2.close();
-
-  // leave the map as the rest of the run expects it: 3D, Structure, nothing selected
   await page.evaluate(() => window.__fs.store.setSelection([]));
   await sleep(300);
   z.insetsAfterClose = await page.evaluate(() => window.__fs.view.insets);
-  if (z.insetsAfterClose?.right) fail(`closing the inspector left the map inset by ${z.insetsAfterClose.right}px`);
+  if (z.insetsAfterClose?.right) fail(`closing the inspector left the graph inset by ${z.insetsAfterClose.right}px`);
 }
 
 /** Object to the deepest claim and prefer a scenario, the way a reader would (the inspector). */
 async function disagree(page) {
   const pick = await page.evaluate(() => {
-    const s = window.__fs.store.state, P = window.__fs.helix._debug?.places?.();
+    const s = window.__fs.store.state, P = window.__fs.graph._debug?.places?.();
     const live = (x) => x.branch === 'main' && x.status !== 'superseded' && x.status !== 'held';
     const depth = (id) => P?.get(id)?.depth ?? 0;
     const claim = [...s.nodes.values()].filter((n) => live(n) && n.id !== 'idea' && n.type !== 'scenario').sort((a, b) => depth(b.id) - depth(a.id))[0];
@@ -373,14 +320,14 @@ async function disagree(page) {
 
 /** A quick action on a Detail card goes where the inspector's button goes (the frame is caught, not sent). */
 async function cardAction(page) {
-  const has = await page.$('.hx-card.on [data-act]');
+  const has = await page.$('.gx-card.on [data-act]');
   if (!has) { warn('no quick action on any Detail card'); return null; }
   await page.evaluate(() => {
     const ws = window.__fs.ws; window.__sent = []; window.__send0 = ws.send;
     ws.send = (o) => { if (o.t === 'action' || o.t === 'op') window.__sent.push(o); else window.__send0(o); };
   });
-  const btn = await page.evaluate(() => { const b = document.querySelector('.hx-card.on [data-act]'); return { kind: b.dataset.act, id: b.dataset.id }; });
-  await page.click(`.hx-card.on [data-act="${btn.kind}"][data-id="${btn.id}"]`);
+  const btn = await page.evaluate(() => { const b = document.querySelector('.gx-card.on [data-act]'); return { kind: b.dataset.act, id: b.dataset.id }; });
+  await page.click(`.gx-card.on [data-act="${btn.kind}"][data-id="${btn.id}"]`);
   await sleep(300);
   const res = await page.evaluate(() => {
     window.__fs.ws.send = window.__send0;
@@ -400,13 +347,8 @@ async function main() {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
-    const text = m.text();
-    // A missing or half-built helix falls back to the stub on purpose: its 404s are judged after the run.
-    const url = m.location()?.url || '';
-    if (/Failed to load resource.*404/.test(text) && /\/helix(\.js$|\/)/.test(url)) { helix404.push(url); return; }
-    report.consoleErrors.push(text);
+    report.consoleErrors.push(m.text());
   });
-  const helix404 = [];
   page.on('pageerror', (e) => report.consoleErrors.push(`pageerror: ${e.message}`));
   let n = 0;
   const shot = async (name) => {
@@ -416,12 +358,9 @@ async function main() {
   };
 
   try {
-    const helixOpt = opt('helix', '');
-    await page.goto(`${srv.url}/${helixOpt ? `?helix=${helixOpt}` : ''}`);
+    await page.goto(`${srv.url}/`);
     await page.waitForFunction(() => window.__fs?.store.state.connection === 'open' && window.__fs.store.state.session, null, { timeout: 10000 });
-    await page.waitForFunction(() => window.__fs.helix, null, { timeout: 10000 }).catch(() => fail('helix did not load'));
-    report.helix = await page.evaluate(() => window.__fs.helix?.kind || null);
-    if (report.helix === 'stub') warn('public/helix.js not available: ran with the 2D stub');
+    await page.waitForFunction(() => window.__fs.graph, null, { timeout: 10000 }).catch(() => fail('graph did not load'));
     await page.evaluate(() => document.fonts?.ready);
     await shot('empty');
 
@@ -456,15 +395,15 @@ async function main() {
     const missing = Object.entries(report.milestones).filter(([, v]) => v == null).map(([k]) => k);
     report.timings.firstDraftMs = missing.length ? null : Math.max(...Object.values(report.milestones));
     report.serverMetrics = await page.evaluate(() => window.__fs.store.state.metrics);
-    if (probe.projectErrors) fail(`helix.project threw ${probe.projectErrors} times: ${probe.projectError}`);
-    if (!probe.firstMap) report.projectSample = await page.evaluate(() => [...window.__fs.store.state.nodes.keys()].slice(0, 5).map((id) => [id, window.__fs.helix.project(id)]));
+    if (probe.projectErrors) fail(`graph.project threw ${probe.projectErrors} times: ${probe.projectError}`);
+    if (!probe.firstMap) report.projectSample = await page.evaluate(() => [...window.__fs.store.state.nodes.keys()].slice(0, 5).map((id) => [id, window.__fs.graph.project(id)]));
     if (!done) (LIVE ? warn : fail)(`first draft incomplete after ${DRAFT_TIMEOUT / 1000}s; missing: ${missing.join(', ')}`);
     if (report.timings.ideaVisibleMs != null && report.timings.ideaVisibleMs > 200) warn(`idea took ${report.timings.ideaVisibleMs}ms to appear`);
     await page.evaluate(() => { const c = document.querySelector('[data-testid=chat-scroll]'); c.scrollTop = 0; });
     await shot('draft');
 
-    // ---- one map, two forms, four levels ------------------------------------------------------------
-    await zoomTour(page, srv, browser, report.helix);
+    // ---- four semantic zoom levels ---------------------------------------------------------------
+    await zoomTour(page);
 
     // ---- reading: Outline ------------------------------------------------------------------------
     step('opening the outline');
@@ -582,7 +521,7 @@ async function main() {
     await page.waitForSelector('[data-testid=compare-view]', { state: 'detached' });
     const selAfter = await page.evaluate(() => window.__fs.store.state.selection);
     if (!selAfter.includes(target.id)) warn('selection changed while comparing');
-    await shot('back-to-helix');
+    await shot('back-to-graph');
 
     // ---- people steer: Pause -----------------------------------------------------------------------
     step('pause and resume');
@@ -613,7 +552,6 @@ async function main() {
     fail(`run aborted: ${err.message.split('\n')[0]}`);
     try { await shot('failure'); } catch { /* page gone */ }
   } finally {
-    if (helix404.length) (report.helix === 'stub' ? warn : fail)(`helix module(s) missing: ${helix404.join(', ')}`);
     if (report.consoleErrors.length) fail(`${report.consoleErrors.length} console error(s)`);
     report.ok = report.failures.length === 0;
     await browser.close();

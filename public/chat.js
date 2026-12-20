@@ -1,11 +1,34 @@
 // The conversation column: idea, agent lines, participant and orchestrator messages, round
 // summaries, chips for the selection and the composer. Rows are keyed by message id and only
 // rebuilt when their content changes, so focus and scroll survive streaming updates.
-import { AGENTS, VERB_LABEL, INTENTS } from '/shared/protocol.js';
+import { AGENTS, VERB_LABEL, familyOf } from '/shared/protocol.js';
 import { METHODS, methodOf, agentOf } from '/shared/methods/index.js';
 import { h, clear, typeLabel, truncate } from './ui/dom.js';
 
 const NEAR_BOTTOM = 48;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const METHOD_ICONS = {
+  futures: 'M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM10.4 5.6l-1.4 3.4-3.4 1.4 1.4-3.4 3.4-1.4z',
+  decision: 'M8 2.5v11M4.5 13.5h7M3 5.5h10M3 5.5l-1.5 3.5h3L3 5.5zM13 5.5l-1.5 3.5h3L13 5.5z',
+  research: 'M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM10.5 10.5L14 14',
+};
+
+function svgIcon(d, size = 13) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.4');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', d);
+  svg.append(path);
+  return svg;
+}
 
 /**
  * @param {HTMLElement} root  the .chat section
@@ -26,12 +49,12 @@ export function createChat(root, o) {
   const live = root.querySelector('[aria-live]');
   const horizonSel = root.querySelector('select[name="horizon"]');
   const horizonWrap = root.querySelector('.horizon-wrap');
-  const intentBox = root.querySelector('.intent');
   const methodPicker = root.querySelector('.method-picker');
   const methodSelect = root.querySelector('.method-select');
 
   const rows = new Map();        // message id -> { el, sig }
   const expanded = new Set();    // agent message ids opened by the reader
+  const openLinks = new Set();   // agent message ids whose Links section is expanded
   const usedActions = new Set(); // `${msgId}:${index}` buttons already pressed
   let ideaMsgId = null;
   let stick = true;              // reader is at the bottom: follow new lines
@@ -52,7 +75,7 @@ export function createChat(root, o) {
       methodPicker.append(h('button', {
         type: 'button', role: 'radio', 'data-method': m.id, 'data-testid': `method-${m.id}`,
         title: m.tagline, 'aria-checked': 'false', tabindex: '-1',
-      }, m.name));
+      }, METHOD_ICONS[m.id] ? svgIcon(METHOD_ICONS[m.id], 13) : null, h('span', {}, m.name)));
     }
     methodPicker.addEventListener('click', (ev) => {
       const b = ev.target.closest('[data-method]');
@@ -76,17 +99,6 @@ export function createChat(root, o) {
 
   for (const y of [2030, 2035, 2040, 2045, 2050, 2060]) horizonSel.append(h('option', { value: y }, String(y)));
   horizonSel.addEventListener('change', () => o.onSettings({ horizon: Number(horizonSel.value) }));
-  intentBox.addEventListener('click', (ev) => {
-    const b = ev.target.closest('[data-intent]');
-    if (b) o.onSettings({ intent: b.dataset.intent });
-  });
-  intentBox.addEventListener('keydown', (ev) => {
-    if (!['ArrowLeft', 'ArrowRight'].includes(ev.key)) return;
-    const i = INTENTS.indexOf(store.state.settings.intent);
-    const next = INTENTS[(i + (ev.key === 'ArrowRight' ? 1 : INTENTS.length - 1)) % INTENTS.length];
-    o.onSettings({ intent: next });
-    queueMicrotask(() => intentBox.querySelector(`[data-intent="${next}"]`)?.focus());
-  });
 
   // ---- scroll: never yank a reader who scrolled up --------------------------------------------
   scroller.addEventListener('scroll', () => {
@@ -129,11 +141,6 @@ export function createChat(root, o) {
         b.setAttribute('aria-checked', String(on));
         b.tabIndex = on ? 0 : -1;
       }
-    }
-    for (const b of intentBox.querySelectorAll('[data-intent]')) {
-      const on = b.dataset.intent === st.intent;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
     }
   }
 
@@ -215,7 +222,7 @@ export function createChat(root, o) {
     const sel = (m.selection || []).map((id) => store.item(id)?.status || '').join();
     const branches = (m.actions || []).map((a) => store.state.branches.get(a.params?.branch)?.resolved || '');
     return JSON.stringify([m.text, m.state, m.role, contribs, sel, m.actions, branches, m._local,
-      store.state.settings.method, expanded.has(m.id), store.state.focusMessage === m.id,
+      store.state.settings.method, expanded.has(m.id), openLinks.has(m.id), store.state.focusMessage === m.id,
       [...usedActions].filter((k) => k.startsWith(m.id + ':'))]);
   }
 
@@ -229,6 +236,15 @@ export function createChat(root, o) {
         h('p', {}, m.text));
       default: return h('li', { class: `m-system mono${m.state === 'error' ? ' is-error' : ''}`, 'data-msg': m.id, 'data-testid': 'system-line' }, m.text);
     }
+  }
+
+  function badgeTone(it) {
+    if (it.status === 'contested') return 'contested';
+    if ((it.prefs || []).length) return 'preferred';
+    if (it.type === 'assumption') return 'premise';
+    if (it.type === 'risk' || it.type === 'tension') return 'risk';
+    if (familyOf(it.type) === 'context') return 'context';
+    return 'claim';
   }
 
   function buildAgent(m) {
@@ -256,16 +272,36 @@ export function createChat(root, o) {
     const acts = actionButtons(m);
     if (acts) li.append(acts);
     if (isOpen) {
+      const nodeIds = contribs.filter((id) => !store.item(id).from);
+      const edgeIds = contribs.filter((id) => !!store.item(id).from);
+      const linksShown = openLinks.has(m.id);
+      const renderNodeCard = (id) => {
+        const it = store.item(id);
+        const tone = badgeTone(it);
+        const meta = [typeLabel(it.type, st), it.inferred ? 'inferred' : null, it.status === 'contested' ? 'contested' : null].filter(Boolean).join(' · ');
+        return h('button', { type: 'button', class: `contrib tone-${tone}`, onclick: () => o.onSelectItem(id) },
+          h('span', { class: `c-badge tone-${tone}` }, meta),
+          h('span', { class: 'c-text' }, it.text));
+      };
+      const renderEdgeCard = (id) => {
+        const it = store.item(id);
+        const fromText = store.item(it.from)?.text || it.from;
+        const toText = store.item(it.to)?.text || it.to;
+        const verb = VERB_LABEL[it.verb] || it.verb;
+        const tone = it.status === 'contested' ? 'contested' : it.verb === 'rests_on' ? 'premise' : it.verb === 'evidence_for' ? 'context' : 'claim';
+        return h('button', { type: 'button', class: `contrib-link tone-${tone}`, onclick: () => o.onSelectItem(id) },
+          h('span', { class: 'cl-end' }, truncate(fromText, 64)),
+          h('span', { class: `cl-verb tone-${tone}` }, `↓ ${verb}`),
+          h('span', { class: 'cl-end' }, truncate(toText, 64)));
+      };
       li.append(h('div', { class: 'detail' },
-        contribs.map((id) => {
-          const it = store.item(id);
-          const tag = it.from ? (VERB_LABEL[it.verb] || it.verb) : typeLabel(it.type, st);
-          const label = it.from ? `${truncate(store.item(it.from)?.text, 30)} → ${truncate(store.item(it.to)?.text, 30)}` : it.text;
-          return h('button', { type: 'button', class: 'contrib', onclick: () => o.onSelectItem(id) },
-            h('span', { class: `tag${it.status === 'contested' ? ' contested' : ''}` }, tag), h('span', {}, label));
-        }),
+        nodeIds.length ? h('div', { class: 'contrib-list' }, nodeIds.map(renderNodeCard)) : null,
+        edgeIds.length && linksShown ? h('div', { class: 'contrib-links' }, edgeIds.map(renderEdgeCard)) : null,
         h('div', { class: 'tools' },
-          contribs.length ? h('button', { type: 'button', class: 'btn-small', onclick: () => o.onShowOnMap(m.anchor || contribs[0]) }, 'Show on map') : null)));
+          contribs.length ? h('button', { type: 'button', class: 'btn-small', onclick: () => o.onShowOnMap(m.anchor || contribs[0]) }, 'Show on map') : null,
+          edgeIds.length ? h('button', { type: 'button', class: 'btn-small', 'aria-expanded': String(linksShown),
+            onclick: () => { if (openLinks.has(m.id)) openLinks.delete(m.id); else openLinks.add(m.id); render(new Set(['messages'])); } },
+            linksShown ? `Hide links (${edgeIds.length})` : `Show links (${edgeIds.length})`) : null)));
     }
     return li;
   }

@@ -29,7 +29,7 @@ export function cardActions(n, settings) {
 
 /**
  * The model of one card: plain data, compared by signature so the DOM is rebuilt only on change.
- * ctx: { nodes: Map, edges: Map, places: Map }
+ * ctx: { nodes: Map, edges: Map, places: Map, settings }
  */
 export function cardModel(id, ctx) {
   const n = ctx.nodes.get(id);
@@ -65,24 +65,24 @@ export function cardModel(id, ctx) {
 export function fillCard(el, m) {
   el.textContent = '';
   const add = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; el.appendChild(x); return x; };
-  add('span', 'hx-card-tag' + (m.hot ? ' hot' : m.gold ? ' gold' : ''), m.tag);
-  add('span', 'hx-card-text', m.text);
-  if (m.via) add('span', 'hx-card-via', m.via);
-  if (m.because) add('span', 'hx-card-because', m.because);
+  add('span', 'gx-card-tag' + (m.hot ? ' hot' : m.gold ? ' gold' : ''), m.tag);
+  add('span', 'gx-card-text', m.text);
+  if (m.via) add('span', 'gx-card-via', m.via);
+  if (m.because) add('span', 'gx-card-because', m.because);
   if (m.source) {
-    const q = add('span', 'hx-card-source');
-    if (m.source.passage) { const t = document.createElement('span'); t.className = 'hx-card-quote'; t.textContent = `“${m.source.passage}”`; q.appendChild(t); }
-    const w = document.createElement('span'); w.className = 'hx-card-pub'; w.textContent = [m.source.publisher, m.source.state].filter(Boolean).join(' · '); q.appendChild(w);
+    const q = add('span', 'gx-card-source');
+    if (m.source.passage) { const t = document.createElement('span'); t.className = 'gx-card-quote'; t.textContent = `“${m.source.passage}”`; q.appendChild(t); }
+    const w = document.createElement('span'); w.className = 'gx-card-pub'; w.textContent = [m.source.publisher, m.source.state].filter(Boolean).join(' · '); q.appendChild(w);
   }
-  if (m.band) add('span', 'hx-card-band', `${m.band.band}${m.band.reason ? ' · ' + m.band.reason : ''}`);
+  if (m.band) add('span', 'gx-card-band', `${m.band.band}${m.band.reason ? ' · ' + m.band.reason : ''}`);
   if (m.chips.length) {
-    const c = add('span', 'hx-card-chips');
-    for (const ch of m.chips) { const s = document.createElement('span'); s.className = 'hx-chip' + (ch.hot ? ' hot' : ''); s.textContent = ch.text; c.appendChild(s); }
+    const c = add('span', 'gx-card-chips');
+    for (const ch of m.chips) { const s = document.createElement('span'); s.className = 'gx-chip' + (ch.hot ? ' hot' : ''); s.textContent = ch.text; c.appendChild(s); }
   }
   const counts = [m.objections ? `${m.objections} objection${m.objections > 1 ? 's' : ''}` : '', m.stars ? `${m.stars} ★` : ''].filter(Boolean).join(' · ');
-  if (counts) add('span', 'hx-card-counts' + (m.objections ? ' hot' : ''), counts);
+  if (counts) add('span', 'gx-card-counts' + (m.objections ? ' hot' : ''), counts);
   if (m.actions.length) {
-    const a = add('span', 'hx-card-actions');
+    const a = add('span', 'gx-card-actions');
     for (const [kind, label] of m.actions) {
       const b = document.createElement('button'); b.type = 'button'; b.dataset.act = kind; b.dataset.id = m.id; b.textContent = label; b.tabIndex = -1;
       a.appendChild(b);

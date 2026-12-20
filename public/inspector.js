@@ -9,6 +9,51 @@ const CAN_EXPAND = new Set([
   'criterion', 'option', 'risk', 'recommendation', 'hypothesis', 'test', 'finding',
 ]);
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ICON_STAR = 'M8 1.6l1.95 4.05 4.45.62-3.23 3.12.78 4.43L8 11.7l-3.95 2.12.78-4.43L1.6 6.27l4.45-.62z';
+const ICON_EDIT = 'M11.6 2.4a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3z';
+const ICON_MAP = 'M8 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2';
+const ICON_CHAT = 'M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.6L3.2 14v-2.3H2.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z';
+const ICON_CHEVRON = 'M4 6l4 4 4-4';
+const ICON_EXPAND = 'M9.5 2.5h4v4M13.5 2.5l-4 4M6.5 13.5h-4v-4M2.5 13.5l4-4';
+const ICON_CRITIQUE = 'M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM10.5 10.5L14 14';
+const ICON_COMPARE = 'M8 2.5v11M4.5 5.5L2 8l2.5 2.5M11.5 5.5L14 8l-2.5 2.5';
+const ICON_OBJECT = 'M8 2.2L14 13H2L8 2.2zM8 6.5v3M8 11.2h.01';
+const ICON_PREMORTEM = 'M8 2L3 4.2v3.6c0 3.2 2.1 5.6 5 6.4 2.9-.8 5-3.2 5-6.4V4.2L8 2zM8 5.8v2.7M8 10.4h.01';
+const ICON_TANGIBLE = 'M1.8 8s2.4-4 6.2-4 6.2 4 6.2 4-2.4 4-6.2 4-6.2-4-6.2-4zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z';
+const ICON_BACKCAST = 'M3.5 6.5A5 5 0 1 1 4.8 11.5M3.5 3v3.5H7';
+const ICON_TEST = 'M6 2.5h4M7 2.5v3.8L3.2 12.6a1 1 0 0 0 .85 1.4h7.9a1 1 0 0 0 .85-1.4L9 6.3V2.5';
+const ICON_SCENARIOS = 'M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z';
+const ICON_OPTIONS = 'M8 13.5V8.5M8 8.5L3.5 4M8 8.5L12.5 4M3.5 7V4h3M12.5 7V4h-3';
+const ICON_HYPOTHESES = 'M6 11.5h4M6.5 13.5h3M5.5 9.2A4 4 0 1 1 10.5 9.2c-.5.5-.8 1.2-.8 2.3H6.3c0-1.1-.3-1.8-.8-2.3z';
+const ICON_CONFIRM = 'M3 8.5l3.2 3.2L13 4.5';
+const ICON_DISMISS = 'M4 4l8 8M12 4l-8 8';
+const ICON_CHECKED = 'M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM5.5 8.2l1.8 1.8 3.4-3.6';
+const ICON_COMMENT = 'M3 3h10a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H6.5L3 14v-2.5H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM5.5 6.2h5M5.5 8.6h3.5';
+const ICON_CONNECT = 'M6.5 9.5l3-3M5 7.5L3.8 8.7a2.5 2.5 0 0 0 3.5 3.5L8.5 11M11 8.5l1.2-1.2a2.5 2.5 0 0 0-3.5-3.5L7.5 5';
+const ICON_WILDCARD = 'M9 2L4 9h4l-1 5 5-7H8l1-5z';
+const ICON_WEIGH = 'M8 2.5v11M4.5 13.5h7M3 5.5h10M3 5.5l-1.5 3.5h3L3 5.5zM13 5.5l-1.5 3.5h3L13 5.5z';
+const ICON_RECOMMEND = 'M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM10.4 5.6l-1.4 3.4-3.4 1.4 1.4-3.4 3.4-1.4z';
+const ICON_SYNTHESISE = 'M8 2.5L2 5.5 8 8.5 14 5.5 8 2.5zM2 8.5L8 11.5 14 8.5M2 11.2L8 14.2 14 11.2';
+const ICON_COLLAPSE = 'M2.5 2.5l11 11M6.3 6.3a2 2 0 0 0 2.8 2.8M4.2 4.8C2.8 5.8 1.8 8 1.8 8s2.4 4 6.2 4c1.3 0 2.5-.4 3.5-1M11.8 11.2C13.2 10.2 14.2 8 14.2 8s-2.4-4-6.2-4c-.7 0-1.4.1-2 .3';
+
+function svgIcon(d, { fill = 'none', size = 14 } = {}) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', fill);
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.4');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', d);
+  svg.append(path);
+  return svg;
+}
+
 /**
  * @param {HTMLElement} mapEl
  * @param {{ store, action(kind, target, params), op(op), onClose(), onSelect(id), onConnect(id), onShowInChat(id), onFrame(id) }} o
@@ -29,21 +74,31 @@ export function createInspector(mapEl, o) {
   let shownMethod = null;
   let form = null;    // 'edit' | 'object' | 'compare' | 'comment' | 'wildcard' | 'band' | null
   let pendingBand = null;
+  let moreOpen = false;
+  let moreBtn = null;
+  let moreTray = null;
+
+  function syncMore() {
+    if (moreBtn) moreBtn.setAttribute('aria-expanded', String(moreOpen));
+    if (moreTray) moreTray.hidden = !moreOpen;
+  }
 
   card.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Escape') return;
     ev.stopPropagation();
-    if (form) { setForm(null); controls.querySelector('button')?.focus(); } else o.onClose();
+    if (form) { setForm(null); controls.querySelector('button')?.focus(); }
+    else if (moreOpen) { moreOpen = false; syncMore(); moreBtn?.focus(); }
+    else o.onClose();
   });
 
   function show(nextId) {
-    if (nextId !== id) { form = null; clear(formSlot); }
+    if (nextId !== id) { form = null; moreOpen = false; clear(formSlot); }
     id = nextId;
     shown = null;
     render();
   }
 
-  function hide() { id = null; shown = null; form = null; card.hidden = true; clear(formSlot); }
+  function hide() { id = null; shown = null; form = null; moreOpen = false; card.hidden = true; clear(formSlot); }
 
   function render() {
     const it = id && store.item(id);
@@ -63,15 +118,32 @@ export function createInspector(mapEl, o) {
   // ---- header & info ----------------------------------------------------------------------------
   function renderHead(it, isEdge) {
     clear(head);
-    const kind = isEdge ? `link · ${VERB_LABEL[it.verb] || it.verb}` : typeLabel(it.type, store.state.settings);
+    const st = store.state.settings;
+    const m = methodOf(st);
+    const kind = isEdge ? `link · ${VERB_LABEL[it.verb] || it.verb}` : typeLabel(it.type, st);
     const preferred = (it.prefs || []).length > 0;
+    const mine = (it.prefs || []).some((p) => p.by?.id === store.state.you?.id);
+    const canPrefer = !isEdge && (preferable(m).includes(it.type) || preferable().includes(it.type));
     const status = statusText(it);
+    const actions = h('span', { class: 'head-actions' });
+    if (canPrefer) {
+      actions.append(h('button', {
+        type: 'button',
+        class: `icon-btn pref-btn${mine ? ' is-active' : ''}`,
+        'data-testid': 'ctl-prefer',
+        'aria-pressed': String(mine),
+        'aria-label': mine ? 'Remove preference' : 'Prefer',
+        title: mine ? 'Remove preference' : 'Prefer',
+        onclick: () => o.op({ type: 'prefer', id: it.id, on: !mine }),
+      }, svgIcon(ICON_STAR, { fill: mine ? 'currentColor' : 'none', size: 14 })));
+    }
+    actions.append(h('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => o.onClose() }, '×'));
     head.append(
-      h('span', { class: 'mono' },
+      h('span', { class: 'mono head-meta' },
         h('span', { class: 'dim' }, kind), ' · ',
         h('span', { class: `tag ${it.status}`, 'data-testid': 'inspector-status' }, status),
-        preferred ? h('span', { class: 'tag preferred' }, ' · preferred ★') : null),
-      h('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => o.onClose() }, '×'));
+        !canPrefer && preferred ? h('span', { class: 'tag preferred' }, ' · ★') : null),
+      actions);
   }
 
   function statusText(it) {
@@ -184,55 +256,87 @@ export function createInspector(mapEl, o) {
     const m = methodOf(st);
     const has = (a) => m.actions.includes(a);
     const t = it.type;
-    const b = (label, fn, testid) => h('button', { type: 'button', class: 'btn-small', 'data-testid': testid || `ctl-${label.toLowerCase().replace(/\W+/g, '-')}`, onclick: fn }, label);
+    const b = (label, fn, { icon, testid, cls = '' } = {}) => h('button', {
+      type: 'button',
+      class: `btn-small${cls ? ' ' + cls : ''}`,
+      'data-testid': testid || `ctl-${label.toLowerCase().replace(/\W+/g, '-')}`,
+      onclick: fn,
+    }, icon ? svgIcon(icon, { size: 13 }) : null, h('span', {}, label));
+    const utilBtn = (label, icon, fn, testid, title) => h('button', {
+      type: 'button',
+      class: 'ctl-util-btn',
+      'data-testid': testid,
+      title: title || label,
+      onclick: fn,
+    }, svgIcon(icon, { size: 13 }), h('span', {}, label));
     const act = (kind, params) => () => o.action(kind, it.id, params);
-    const mine = (it.prefs || []).some((p) => p.by?.id === store.state.you?.id);
-    const list = [];
-    if (!isEdge && CAN_EXPAND.has(t)) list.push(b('Expand', act('expand')));
-    list.push(b('Critique', act('critique')));
-    if (t === 'assumption' || (isEdge && isCausal(it.verb))) list.push(b('Compare', () => setForm('compare')));
-    list.push(b('Object', () => setForm('object')));
-    list.push(b('Connect', () => o.onConnect(it.id)));
-    if (!isEdge && (preferable(m).includes(t) || preferable().includes(t))) {
-      list.push(b(mine ? 'Unprefer ★' : 'Prefer ★', () => o.op({ type: 'prefer', id: it.id, on: !mine }), 'ctl-prefer'));
-    }
+
+    // Tier 1: core thinking actions for this item
+    const primary = [];
+    if (!isEdge && CAN_EXPAND.has(t)) primary.push(b('Expand', act('expand'), { icon: ICON_EXPAND }));
+    primary.push(b('Critique', act('critique'), { icon: ICON_CRITIQUE }));
+    if (t === 'assumption' || (isEdge && isCausal(it.verb))) primary.push(b('Compare', () => setForm('compare'), { icon: ICON_COMPARE, testid: 'ctl-compare', cls: 'is-accent' }));
+    if (t === 'option' && has('premortem')) primary.push(b('Pre-mortem', act('premortem'), { icon: ICON_PREMORTEM, testid: 'ctl-premortem', cls: 'is-accent' }));
     if (t === 'scenario') {
-      if (has('tangible')) list.push(b('Make tangible', act('tangible')));
-      if (has('backcast')) list.push(b('Backcast', act('backcast')));
-      if (has('wildcard')) list.push(b('Wildcard', () => setForm('wildcard')));
+      if (has('tangible')) primary.push(b('Make tangible', act('tangible'), { icon: ICON_TANGIBLE, testid: 'ctl-make-tangible', cls: 'is-accent' }));
+      if (has('backcast')) primary.push(b('Backcast', act('backcast'), { icon: ICON_BACKCAST, testid: 'ctl-backcast', cls: 'is-accent' }));
     }
-    if (t === 'idea' && has('scenarios')) list.push(b('Scenarios', () => o.action('scenarios', undefined, { method: 'matrix' }), 'ctl-scenarios'));
-    if (t === 'option' && has('premortem')) list.push(b('Pre-mortem', act('premortem'), 'ctl-premortem'));
-    if (t === 'idea' && has('options')) list.push(b('Options', () => o.action('options'), 'ctl-options'));
-    if ((t === 'idea' || t === 'option' || t === 'criterion') && has('weigh')) list.push(b('Weigh', () => o.action('weigh'), 'ctl-weigh'));
-    if ((t === 'idea' || t === 'option' || t === 'criterion') && has('recommend')) list.push(b('Recommend', () => o.action('recommend'), 'ctl-recommend'));
-    if (t === 'hypothesis' && has('design-test')) list.push(b('Design a test', act('design-test'), 'ctl-design-test'));
-    if (t === 'idea' && has('hypotheses')) list.push(b('Hypotheses', () => o.action('hypotheses'), 'ctl-hypotheses'));
-    if ((t === 'idea' || t === 'hypothesis' || t === 'signal') && has('synthesise')) list.push(b('Synthesise', () => o.action('synthesise'), 'ctl-synthesise'));
+    if (t === 'hypothesis' && has('design-test')) primary.push(b('Design a test', act('design-test'), { icon: ICON_TEST, testid: 'ctl-design-test', cls: 'is-accent' }));
+    if (t === 'idea' && has('scenarios')) primary.push(b('Scenarios', () => o.action('scenarios', undefined, { method: 'matrix' }), { icon: ICON_SCENARIOS, testid: 'ctl-scenarios', cls: 'is-accent' }));
+    if (t === 'idea' && has('options')) primary.push(b('Options', () => o.action('options'), { icon: ICON_OPTIONS, testid: 'ctl-options', cls: 'is-accent' }));
+    if (t === 'idea' && has('hypotheses')) primary.push(b('Hypotheses', () => o.action('hypotheses'), { icon: ICON_HYPOTHESES, testid: 'ctl-hypotheses', cls: 'is-accent' }));
+    primary.push(b('Object', () => setForm('object'), { icon: ICON_OBJECT, testid: 'ctl-object', cls: 'is-hot' }));
     if (t === 'assumption' && it.inferred) {
-      list.push(b('Confirm', () => o.op({ type: 'update_node', id: it.id, patch: { inferred: false, status: 'accepted' }, baseVersion: it.version })));
-      list.push(b('Dismiss', () => o.op({ type: 'supersede', id: it.id, kind: 'node' })));
+      primary.push(b('Confirm', () => o.op({ type: 'update_node', id: it.id, patch: { inferred: false, status: 'accepted' }, baseVersion: it.version }), { icon: ICON_CONFIRM, testid: 'ctl-confirm' }));
+      primary.push(b('Dismiss', () => o.op({ type: 'supersede', id: it.id, kind: 'node' }), { icon: ICON_DISMISS, testid: 'ctl-dismiss', cls: 'is-hot' }));
     }
     if (it.source && it.source.state === 'attached') {
-      list.push(b('Mark checked', () => o.op({ type: 'update_node', id: it.id, patch: { source: { ...it.source, state: 'checked' } }, baseVersion: it.version })));
+      primary.push(b('Mark checked', () => o.op({ type: 'update_node', id: it.id, patch: { source: { ...it.source, state: 'checked' } }, baseVersion: it.version }), { icon: ICON_CHECKED, testid: 'ctl-mark-checked' }));
     }
-    list.push(b('Comment', () => setForm('comment')));
-    list.push(b('Edit', () => setForm('edit')));
-    if (it.id !== 'idea') list.push(b('Collapse', () => o.op({ type: 'supersede', id: it.id, kind: isEdge ? 'edge' : 'node' })));
-    list.push(b('Show on map', () => o.onFrame(it.id)));
-    list.push(b('Show in chat', () => o.onShowInChat(it.id)));
-    controls.append(...list);
+    controls.append(h('div', { class: 'ctl-primary' }, primary));
+
+    // Tier 2: scenario plausibility band (when applicable)
     if (t === 'scenario') {
       const sel = h('select', { 'aria-label': 'Plausibility band', 'data-testid': 'band-select' },
         BANDS.map((band) => h('option', { value: band, selected: band === it.band }, band)));
       sel.addEventListener('change', () => { pendingBand = sel.value; setForm('band'); });
-      controls.append(h('label', { class: 'row mono dim', style: 'width:100%;padding:6px 0' }, 'Band ', sel));
+      controls.append(h('label', { class: 'band-row mono dim' }, 'Band', sel));
     }
+
+    // Tier 3: quiet utility strip + collapsible More tray
+    const moreItems = [
+      b('Comment', () => setForm('comment'), { icon: ICON_COMMENT, testid: 'ctl-comment' }),
+      b('Connect', () => o.onConnect(it.id), { icon: ICON_CONNECT, testid: 'ctl-connect' }),
+    ];
+    if (t === 'scenario' && has('wildcard')) moreItems.push(b('Wildcard', () => setForm('wildcard'), { icon: ICON_WILDCARD, testid: 'ctl-wildcard' }));
+    if ((t === 'idea' || t === 'option' || t === 'criterion') && has('weigh')) moreItems.push(b('Weigh', () => o.action('weigh'), { icon: ICON_WEIGH, testid: 'ctl-weigh' }));
+    if ((t === 'idea' || t === 'option' || t === 'criterion') && has('recommend')) moreItems.push(b('Recommend', () => o.action('recommend'), { icon: ICON_RECOMMEND, testid: 'ctl-recommend' }));
+    if ((t === 'idea' || t === 'hypothesis' || t === 'signal') && has('synthesise')) moreItems.push(b('Synthesise', () => o.action('synthesise'), { icon: ICON_SYNTHESISE, testid: 'ctl-synthesise' }));
+    if (it.id !== 'idea') moreItems.push(b('Collapse', () => o.op({ type: 'supersede', id: it.id, kind: isEdge ? 'edge' : 'node' }), { icon: ICON_COLLAPSE, testid: 'ctl-collapse', cls: 'is-danger' }));
+
+    moreTray = h('div', { class: 'ctl-more', 'data-testid': 'ctl-more-tray', hidden: !moreOpen }, moreItems);
+    moreBtn = h('button', {
+      type: 'button',
+      class: 'ctl-util-btn ctl-more-btn',
+      'data-testid': 'ctl-more',
+      'aria-expanded': String(moreOpen),
+      onclick: () => { moreOpen = !moreOpen; syncMore(); },
+    }, h('span', {}, 'More'), svgIcon(ICON_CHEVRON, { size: 12 }));
+
+    controls.append(
+      h('div', { class: 'ctl-util' },
+        h('div', { class: 'ctl-util-group' },
+          utilBtn('Edit', ICON_EDIT, () => setForm('edit'), 'ctl-edit', 'Edit'),
+          utilBtn('Map', ICON_MAP, () => o.onFrame(it.id), 'ctl-show-on-map', 'Show on map'),
+          utilBtn('Chat', ICON_CHAT, () => o.onShowInChat(it.id), 'ctl-show-in-chat', 'Show in chat')),
+        moreBtn),
+      moreTray);
   }
 
   // ---- inline forms -------------------------------------------------------------------------------
   function setForm(kind) {
     form = kind;
+    if (kind) { moreOpen = false; syncMore(); }
     clear(formSlot);
     const it = id && store.item(id);
     if (!kind || !it) return;
@@ -294,7 +398,7 @@ export function createInspector(mapEl, o) {
   function formEl(title, fields, submitLabel, onSubmit, valid) {
     const f = h('form', { 'data-testid': 'inspector-form' }, h('span', { class: 'mono dim' }, title), fields,
       h('div', { class: 'row' },
-        h('button', { type: 'submit', class: 'btn-primary', style: 'min-height:36px;padding:0 18px', 'data-testid': 'form-submit' }, submitLabel),
+        h('button', { type: 'submit', class: 'btn-primary', 'data-testid': 'form-submit' }, submitLabel),
         h('button', { type: 'button', class: 'btn-small', onclick: () => setForm(null) }, 'Cancel')));
     f.addEventListener('submit', (ev) => {
       ev.preventDefault();

@@ -1,6 +1,6 @@
-# Futurescape
+# FutureThing
 
-Futurescape turns one sentence into a shared map of an open question: a quiet chat on the left, a living map of claims on the right (a 3D helix you can untwist into a 2D tree, with four semantic zoom levels) while several agents write to it at once. Three method packs sit on top of one general core — **Futures** (the default, on a time axis), **Decision** (stages: Frame → Options → Consequences → Choice) and **Research** (stages: Question → Hypotheses → Evidence → Tests → Findings). Every causal link names the condition it rests on, so a participant can dispute one link, change one assumption and compare which consequences still follow (see `docs/concept.md` and `docs/README.md`).
+FutureThing turns one sentence into a shared map of an open question: a quiet chat on the left, a living map of claims on the right (switchable between an airy 3D Helix and a 2D layered Graph, built with Three.js, with four semantic zoom levels) while several agents write to it at once. Three method packs sit on top of one general core — **Futures** (the default, on a time axis), **Decision** (stages: Frame → Options → Consequences → Choice) and **Research** (stages: Question → Hypotheses → Evidence → Tests → Findings). Every causal link names the condition it rests on, so a participant can dispute one link, change one assumption and compare which consequences still follow (see `docs/concept.md` and `docs/README.md`).
 
 ## Run it
 
@@ -25,7 +25,18 @@ Environment:
 | `FS_MOCK=1` | Use the mock LLM. |
 | `PORT` | HTTP port (default 8787). `FS_DATA_DIR` moves the session files (default `data/`). `FS_IDLE_SESSION_MS` drops idle sessions from memory (default 30 min, restored from disk on return). |
 
-A session lives at `/?s=<id>` (with optional `&view=2d` and `&method=decision|research`) and is saved to `data/<id>.jsonl`; reloading or sharing the link reopens it.
+A session lives at `/?s=<id>` (with optional `&view=graph|helix` and `&method=decision|research`) and is saved to `data/<id>.jsonl`; reloading or sharing the link reopens it.
+
+## Deploy to Vercel
+
+Import this GitHub repository in Vercel (zero config — `vercel.json` builds static assets into `dist/` and deploys `api/health.js` + streaming `api/run.js`).
+
+In Vercel **Settings → Environment Variables**, set:
+
+- `FIREWORKS_API_KEY` — your Fireworks API key for live models, **or**
+- `FS_MOCK=1` — to run with the offline deterministic mock LLM.
+
+On Vercel the browser automatically detects `api/health` (`transport: "sse"`), switches from WebSockets to streaming SSE over `/api/run`, and persists session state in `localStorage` so reloading `/?s=<id>` restores the map and chat.
 
 ## Architecture
 
@@ -41,7 +52,7 @@ A session lives at `/?s=<id>` (with optional `&view=2d` and `&method=decision|re
 - `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect.
 - `public/chat.js`, `threads.js` — conversation column, method picker and the thin threads from chat lines to the map.
 - `public/inspector.js`, `compare-view.js`, `outline.js` — item card with core and method controls, the flat Compare view, the text outline.
-- `public/helix.js`, `public/helix/*`, `public/view/*`, `public/ui/*` — the Three.js helix and untwisted 2D tree (`view/tree-layout.js`, `helix/morph.js`), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `helix/cards.js`), 3D/2D switch and zoom controls. `helix-stub.js` is a 2D fallback used only if the helix fails to load (or with `?helix=stub`).
+- `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls.
 
 ## The first minute
 
@@ -65,7 +76,7 @@ Live runs had no agent lines rejected by the store.
 ## Not built yet
 
 - Real source retrieval: the Scout cannot browse, so live signals are unverified search leads and a live first draft never has a supporting passage.
-- Method-specific views beyond helix, tree, Compare and outline: Futures Wheel, cone, backcast timeline, Decision weighing table, Research evidence matrix.
+- Method-specific views beyond the layered graph, Compare and outline: Futures Wheel, cone, backcast timeline, Decision weighing table, Research evidence matrix.
 - Show all now, Follow presenter, the Polak opening.
 - Undo, threaded comments in the graph, retrieval/duplicate detection, exports (cards, handout, replay).
 - Connect adds the proposed link straight away (as a proposal) instead of after a review step.

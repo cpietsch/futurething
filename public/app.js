@@ -1,5 +1,5 @@
-// Futurescape browser shell: wires the store, the socket, the chat, the threads, the panels and
-// the helix (through its public API only).
+// FutureThing browser shell: wires the store, the socket, the chat, the threads, the panels and
+// the layered graph view (through its public API only).
 import { C2S, S2C, PHASES, AGENTS } from '/shared/protocol.js';
 import { METHODS, methodOf, axisTicks, phaseIds } from '/shared/methods/index.js';
 import { createStore } from './store.js';
@@ -9,8 +9,9 @@ import { createThreads } from './threads.js';
 import { createInspector } from './inspector.js';
 import { createCompareView } from './compare-view.js';
 import { createOutline } from './outline.js';
+import { createGraph } from './graph.js';
 import { h, clear, clientId } from './ui/dom.js';
-import { createFormSwitch, initialForm, rememberForm, hintFor } from './ui/form-switch.js';
+import { createViewSwitch, initialView, rememberView, hintFor } from './ui/view-switch.js';
 import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
 import { attachMapKeys } from './ui/map-keys.js';
 
@@ -18,7 +19,6 @@ const $ = (sel) => document.querySelector(sel);
 const appEl = $('.app');
 const mapEl = $('.map');
 const pauseBtn = $('.pause');
-const phaseStepsEl = $('.phase-steps');
 const mapEmptyLabel = $('.map-empty span');
 const outlineBtn = $('.outline-toggle');
 const modeHint = $('.mode-hint');
@@ -30,12 +30,12 @@ const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 
 const store = createStore();
 const marks = {};                 // first-minute marks in performance.now() ms, read by the e2e
-let helix = null;
+let graph = null;
 let connectFrom = null;           // id waiting for a second item ("Connect")
 let shiftDown = false;
 let inspectorDismissed = null;    // selection signature the reader closed with Escape
 const closedCompares = new Set(); // branches the reader closed: later updates do not reopen them
-let form = initialForm();         // '3d' | '2d': the map's form, from ?view= or this person's last choice
+let viewMode = initialView();     // 'helix' | 'graph'
 let zoomState = { z: 1, level: 'structure' };
 let renderedMethod = '';
 let appliedUrlMethod = false;
@@ -46,6 +46,7 @@ const ws = connect({
   // personId is a server extension: the same person keeps their id (and stars) across reconnects.
   hello: () => ({ session: store.state.session || sessionFromUrl(), name: myName, role: params.get('role') || 'facilitator',
     personId: store.state.you?.id || sessionStorage.getItem('fs-person') || undefined }),
+  snapshot: () => store.exportSnapshot(),
   onState: (st) => store.setConnection(st),
   onMessage: handle,
 });
@@ -154,7 +155,7 @@ const chat = createChat($('.chat'), {
     action(a.kind, target ?? (m.selection?.length ? (m.selection.length === 1 ? m.selection[0] : m.selection) : undefined), { ...p, message: m.id });
   },
   onFocusMessage: (id) => store.setFocusMessage(id),
-  onShowOnMap: (id) => helix?.frame(id),
+  onShowOnMap: (id) => graph?.frame(id),
   onSelectItem: (id) => select([id]),
   onSettings: settings,
 });
@@ -166,7 +167,7 @@ const inspector = createInspector(mapEl, {
   onSelect: (id) => select([id]),
   onConnect: (id) => startConnect(id),
   onShowInChat: (id) => inspectorShowInChat(id),
-  onFrame: (id) => helix?.frame(id),
+  onFrame: (id) => graph?.frame(id),
 });
 
 function inspectorShowInChat(id) {
@@ -193,7 +194,7 @@ const outline = createOutline(mapEl, {
   store,
   onSelect: (id) => {
     if (connectFrom) { if (id !== connectFrom) finishConnect(id); return; }
-    outline.close(); syncPanels(); select([id]); helix?.frame(id);
+    outline.close(); syncPanels(); select([id]); graph?.frame(id);
   },
   onClose: () => { outline.close(); syncPanels(); },
 });
@@ -231,17 +232,13 @@ function finishConnect(id) {
   flashHint('Asked for a relationship. It arrives as a proposal for you to review.');
 }
 
-function onHelixSelect(sel) {
+function onGraphSelect(sel) {
   if (connectFrom) { if (sel && sel.id !== connectFrom) finishConnect(sel.id); return; }
   if (!sel) { store.setSelection([]); return; }
   if (shiftDown) { inspectorDismissed = null; store.toggleSelection(sel.id); } else select([sel.id]);
 }
 
 // ---- nav -------------------------------------------------------------------------------------------
-$('.phase-nav').addEventListener('click', (ev) => {
-  const b = ev.target.closest('[data-phase]');
-  if (b) settings({ phase: b.dataset.phase });
-});
 outlineBtn.addEventListener('click', () => { compare.isOpen || outline.toggle(); syncPanels(); });
 pauseBtn.addEventListener('click', () => {
   const paused = !store.state.settings.paused;
@@ -249,35 +246,40 @@ pauseBtn.addEventListener('click', () => {
   ws.send({ t: paused ? C2S.pause : C2S.resume });
 });
 
-// ---- one map, two forms: 3D | 2D, and the semantic zoom ----------------------------------------------
-const formSwitch = createFormSwitch({ onChange: (m) => setForm(m) });
-formSwitch.el.hidden = true; // shown once the helix can change form
-$('.phase-nav .nav-sep').after(formSwitch.el);
+// ---- view switch (Graph | Helix) & semantic zoom ---------------------------------------------------
+const viewSwitch = createViewSwitch({ onChange: (m) => setViewMode(m) });
+$('.phase-nav').prepend(viewSwitch.el);
 const zoomCtl = createZoomControl(mapEl, {
   onZoomBy: (f) => zoomBy(f),
   onLevel: (id) => zoomToLevel(id),
-  onFit: () => helix?.fit?.(),
+  onFit: () => graph?.fit?.(),
 });
-zoomCtl.el.hidden = true; // shown once the helix reports a zoom
-reflectForm(form);
+zoomCtl.el.hidden = true;
+reflectView(viewMode);
 
-/** The reader picks a form (switch, V). The helix animates; onMode confirms. */
-function setForm(mode) {
-  if (!helix?.setMode) return;
-  if (mode !== '2d' && mode !== '3d') return;
-  helix.setMode(mode, { animate: !reducedMotionQuery.matches });
-  reflectForm(mode); // the reader's choice shows at once; onMode confirms
-  rememberForm(form);
+function setViewMode(mode) {
+  if (mode !== 'graph' && mode !== 'helix') return;
+  if (graph?.setMode) graph.setMode(mode, { animate: !reducedMotionQuery.matches });
+  reflectView(mode);
+  rememberView(viewMode);
 }
-function reflectForm(mode) {
-  form = mode === '2d' ? '2d' : '3d';
-  formSwitch.set(form);
+function reflectView(mode) {
+  viewMode = mode === 'graph' ? 'graph' : 'helix';
+  viewSwitch.set(viewMode);
+  mapEl.dataset.view = viewMode;
+  appEl.dataset.view = viewMode;
+  updateHint();
+}
+function onGraphMode(mode) {
+  const was = viewMode;
+  reflectView(mode);
+  rememberView(viewMode);
+  if (viewMode !== was) chat.announce(viewMode === 'helix' ? 'Map as a 3D helix' : 'Map as a 2D graph');
+}
+
+function updateHint() {
   const axisKind = methodOf(store.state.settings).axis.kind;
-  hintEl.textContent = helix && typeof helix.getZoom !== 'function'
-    ? (axisKind === 'stages' ? 'Drag to turn · Scroll through stages' : 'Drag to turn · Scroll to travel in time')
-    : hintFor(form, axisKind);
-  mapEl.dataset.form = form;
-  appEl.dataset.form = form;
+  hintEl.textContent = hintFor(viewMode, axisKind);
 }
 /** The hint wraps into the room left of the nav, and steps aside when there is too little. */
 function fitHint() {
@@ -287,13 +289,7 @@ function fitHint() {
   hintEl.style.maxWidth = `${Math.max(0, room)}px`;
   hintEl.classList.toggle('is-tight', room < 200);
 }
-function onHelixMode(mode) {
-  const was = form;
-  reflectForm(mode);
-  rememberForm(form);
-  if (form !== was) chat.announce(form === '2d' ? 'Map as a tree, 2D' : 'Map as a helix, 3D');
-}
-function onHelixZoom(z, { quiet = false } = {}) {
+function onGraphZoom(z, { quiet = false } = {}) {
   if (!z) return;
   if (!quiet && z.level && z.level !== zoomState.level) chat.announce(`Zoom: ${zoomCtl.levels.find((l) => l.id === z.level)?.name || z.level}`);
   zoomState = { z: z.z, level: z.level || zoomState.level };
@@ -301,13 +297,9 @@ function onHelixZoom(z, { quiet = false } = {}) {
   mapEl.dataset.level = zoomState.level;
 }
 
-// Zooming from the control or the keys keeps the item being read in place (the selection, when it
-// is on screen and clear of the inspector); otherwise the map zooms about the centre of its free area.
-// The helix can only hold the anchor's height (it turns rather than pans), so if the selection
-// still slides out of the free area, frame() brings it back once the zoom has settled.
 const lastSelected = () => { const s = store.state.selection; return s[s.length - 1]; };
 function inFreeArea(id) {
-  const q = id && helix ? projectAny(id) : null;
+  const q = id && graph ? projectAny(id) : null;
   if (!q || !q.visible || q.cluster) return null;
   const ins = lastInsets ? JSON.parse(lastInsets) : { top: 0, right: 0, bottom: 0, left: 0 };
   if (q.x < ins.left + 20 || q.x > mapEl.clientWidth - ins.right - 20 || q.y < ins.top + 20 || q.y > mapEl.clientHeight - ins.bottom - 20) return null;
@@ -316,25 +308,25 @@ function inFreeArea(id) {
 let followTimer = 0;
 function followSelection(id, ms) {
   clearTimeout(followTimer);
-  followTimer = setTimeout(() => { if (lastSelected() === id && !inFreeArea(id)) helix?.frame(id); }, (reducedMotionQuery.matches ? 0 : ms) + 80);
+  followTimer = setTimeout(() => { if (lastSelected() === id && !inFreeArea(id)) graph?.frame(id); }, (reducedMotionQuery.matches ? 0 : ms) + 80);
 }
 function zoomBy(f) {
   const id = lastSelected(), anchor = inFreeArea(id) || undefined;
-  helix?.zoomBy?.(f, { anchor });
+  graph?.zoomBy?.(f, { anchor });
   if (anchor) followSelection(id, 260);
 }
 function zoomToLevel(level) {
   const id = lastSelected(), anchor = inFreeArea(id), z = zoomCtl.levelZoom[level];
-  if (anchor && z && helix?.setZoom) { helix.setZoom(z, { anchor }); followSelection(id, 420); } else helix?.zoomToLevel?.(level);
+  if (anchor && z && graph?.setZoom) { graph.setZoom(z, { anchor }); followSelection(id, 420); } else graph?.zoomToLevel?.(level);
 }
 
 const mapPanelOpen = () => compare.isOpen || outline.isOpen;
 attachMapKeys({
   step: ZOOM_STEP,
-  enabled: () => !!helix?.zoomBy && !mapPanelOpen(),
-  toggleForm: () => setForm(form === '2d' ? '3d' : '2d'),
+  enabled: () => !!graph?.zoomBy && !mapPanelOpen(),
+  toggleView: () => setViewMode(viewMode === 'graph' ? 'helix' : 'graph'),
   zoomBy: (f) => zoomBy(f),
-  fit: () => helix.fit?.(),
+  fit: () => graph.fit?.(),
   level: (i) => { const lv = zoomCtl.levels[i]; if (lv) zoomToLevel(lv.id); },
 });
 
@@ -362,7 +354,7 @@ function onMapAction({ kind, id } = {}) {
       return openForm(id, kind);
     case 'connect': return startConnect(id);
     case 'select': return select([id]);
-    case 'frame': return helix?.frame(id);
+    case 'frame': return graph?.frame(id);
     case 'chat': return inspectorShowInChat(id);
     default: console.warn('[app] unknown map action', kind);
   }
@@ -373,11 +365,10 @@ function onMapAction({ kind, id } = {}) {
 let lastInsets = '';
 let clearedFor = '';
 function syncInsets() {
-  if (!helix?.setInsets) return;
+  if (!graph?.setInsets) return;
   const m = mapEl.getBoundingClientRect();
   if (!m.width) return;
   const ins = { top: 0, right: 0, bottom: 0, left: 0 };
-  // the header row (hint, phase nav, 3D|2D switch) sits over the top of the map
   const nav = mapEl.querySelector(':scope > .phase-nav');
   if (nav && !nav.hidden) {
     const r = nav.getBoundingClientRect();
@@ -389,28 +380,25 @@ function syncInsets() {
     if (!r.width || !r.height) continue;
     if (r.left - m.left > m.width * 0.35) ins.right = Math.max(ins.right, Math.ceil(m.right - r.left) + 12);
     else if (m.right - r.right > m.width * 0.35) ins.left = Math.max(ins.left, Math.ceil(r.right - m.left) + 12);
-    // a panel over the whole map hides it: nothing to keep clear
   }
   const key = JSON.stringify(ins);
   if (key !== lastInsets) {
     lastInsets = key;
-    helix.setInsets(ins);
-    // the zoom control belongs to the free part of the map: it moves out from under the inspector
+    graph.setInsets(ins);
     zoomCtl.el.style.right = ins.right ? `${ins.right + 4}px` : '';
   }
   keepSelectionClear();
 }
-/** If the inspector opened over the item it describes, bring the item out from under it (once per selection). */
 function keepSelectionClear() {
   const id = inspector.id;
-  if (!id || inspector.el.hidden || clearedFor === id || !helix) return;
+  if (!id || inspector.el.hidden || clearedFor === id || !graph) return;
   clearedFor = id;
   requestAnimationFrame(() => {
     const q = projectAny(id);
     const r = inspector.el.getBoundingClientRect(), m = mapEl.getBoundingClientRect();
     if (!q || !q.visible) return;
     const x = m.left + q.x, y = m.top + q.y;
-    if (x > r.left - 16 && x < r.right + 16 && y > r.top - 16 && y < r.bottom + 16) helix.frame(id);
+    if (x > r.left - 16 && x < r.right + 16 && y > r.top - 16 && y < r.bottom + 16) graph.frame(id);
   });
 }
 new ResizeObserver(() => syncInsets()).observe(inspector.el);
@@ -441,7 +429,7 @@ store.subscribe((changes) => {
     $('.presence').textContent = others.length ? `with ${others.map((p) => p.name).join(', ')}` : '';
   }
   appEl.dataset.started = String(s.messages.length > 0 || s.nodes.size > 0 || !!s.pendingIdea);
-  if (helix && (changes.has('graph') || changes.has('settings') || changes.has('selection') || changes.has('focus') || changes.has('branches') || changes.has('rounds'))) pushToHelix(changes);
+  if (graph && (changes.has('graph') || changes.has('settings') || changes.has('selection') || changes.has('focus') || changes.has('branches') || changes.has('rounds'))) pushToGraph(changes);
   if (changes.has('selection') && s.session) ws.send({ t: C2S.presence, selection: s.selection }); // never in the history
   if (changes.has('selection') || changes.has('graph') || changes.has('settings')) {
     const last = s.selection[s.selection.length - 1];
@@ -458,20 +446,13 @@ store.subscribe((changes) => {
 function renderSettings() {
   const st = store.state.settings;
   const m = methodOf(st);
-  if (phaseStepsEl && renderedMethod !== m.id) {
+  if (renderedMethod !== m.id) {
     renderedMethod = m.id;
-    clear(phaseStepsEl);
-    for (const p of m.phases) {
-      phaseStepsEl.append(h('button', { type: 'button', 'data-phase': p.id, title: p.hint }, p.name));
-    }
     if (mapEmptyLabel) mapEmptyLabel.textContent = axisTicks(st, m)[0]?.label || 'Now';
-    reflectForm(form);
+    updateHint();
     fitHint();
   }
   appEl.dataset.method = m.id;
-  for (const b of document.querySelectorAll('[data-phase]')) {
-    if (b.dataset.phase === st.phase) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
-  }
   pauseBtn.setAttribute('aria-pressed', String(!!st.paused));
   pauseBtn.setAttribute('aria-label', st.paused ? 'Resume agents' : 'Pause agents');
   pausedNote.hidden = !st.paused;
@@ -485,8 +466,8 @@ function highlightIds() {
   return [...ids];
 }
 
-/** Round summaries for the central axis: the helix pins each at the horizon its items discuss. */
-function roundsForHelix() {
+/** Round summaries for the left margin: the graph pins each at the horizon its items discuss. */
+function roundsForGraph() {
   const s = store.state;
   const out = [];
   for (const r of s.rounds.values()) {
@@ -498,14 +479,14 @@ function roundsForHelix() {
   return out.sort((a, b) => a.round - b.round);
 }
 
-function pushToHelix(changes) {
+function pushToGraph(changes) {
   const s = store.state;
   const sel = highlightIds();
   if (changes.has('graph') || changes.has('settings') || changes.has('branches') || changes.has('rounds')) {
     const { nodes, edges } = store.liveGraph();
-    helix.update({ nodes, edges, settings: s.settings, selection: sel, rounds: roundsForHelix() });
-    mapEl.classList.toggle('has-helix', nodes.length > 0);
-  } else helix.select(sel);
+    graph.update({ nodes, edges, settings: s.settings, selection: sel, rounds: roundsForGraph() });
+    mapEl.classList.toggle('has-graph', nodes.length > 0);
+  } else graph.select(sel);
 }
 
 // First-minute marks (performance.now() relative to marks.sent), measured where they appear on screen.
@@ -518,85 +499,62 @@ function markFirstMinute() {
   }
 }
 function pollFirstOnMap() {
-  if (marks.firstMap == null && helix && marks.sent != null) {
+  if (marks.firstMap == null && graph && marks.sent != null) {
     for (const n of store.state.nodes.values()) {
       if (n.id === 'idea') continue;
-      if (helix.project(n.id)?.visible) { marks.firstMap = performance.now(); break; }
+      if (graph.project(n.id)?.visible) { marks.firstMap = performance.now(); break; }
     }
   }
   if (marks.firstMap == null) requestAnimationFrame(pollFirstOnMap);
 }
 
-// ---- helix --------------------------------------------------------------------------------------------
-async function loadHelix() {
-  const opts = {
-    onSelect: onHelixSelect, onHover: () => {}, reducedMotion: reducedMotionQuery.matches,
-    mode: form, onZoom: onHelixZoom, onMode: onHelixMode, onAction: onMapAction,
-  };
-  const candidates = params.get('helix') === 'stub' ? ['./helix-stub.js'] : ['./helix.js', './helix-stub.js'];
-  for (const path of candidates) {
-    try {
-      const mod = await import(path);
-      const h = mod.createHelix(mapEl, opts);
-      h.kind = path.includes('stub') ? 'stub' : 'helix';
-      return h;
-    } catch (err) {
-      console.warn(`[app] ${path} failed, trying the next helix`, err);
-    }
-  }
-  return null;
-}
-
+// ---- graph -------------------------------------------------------------------------------------------
 const threads = createThreads($('.threads'), {
   getPorts: () => chat.ports(),
   project: projectAny,
   mapEl,
   offscreenEl: $('.offscreen'),
   isHot: (id) => store.item(id)?.status === 'contested',
-  enabled: () => !!helix && !compare.isOpen && !outline.isOpen,
+  enabled: () => !!graph && !compare.isOpen && !outline.isOpen,
   occluders: () => [inspector.el, zoomCtl.el].filter((el) => !el.hidden).map((el) => el.getBoundingClientRect()),
 });
 
 /** Nodes project directly; edges fall back to the midpoint of their ends. */
 function projectAny(id) {
-  if (!helix) return null;
-  const p = helix.project(id);
+  if (!graph) return null;
+  const p = graph.project(id);
   if (p) return p;
   const e = store.state.edges.get(id);
   if (!e) return null;
-  const a = helix.project(e.from), b = helix.project(e.to);
+  const a = graph.project(e.from), b = graph.project(e.to);
   if (!a || !b) return a || b;
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, visible: a.visible && b.visible, front: a.front || b.front,
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, visible: a.visible && b.visible, front: true,
     ...(a.cluster && a.cluster === b.cluster ? { cluster: a.cluster } : {}) };
 }
 
-(async () => {
-  helix = await loadHelix();
-  if (helix) {
-    mapEl.classList.add('helix-ready'); // the helix draws its own waiting axis
-    new ResizeObserver(() => { helix.resize(); syncInsets(); fitHint(); }).observe(mapEl);
-    reducedMotionQuery.addEventListener('change', (e) => helix.setReducedMotion(e.matches));
-    // The form and zoom appear only when this helix can change them (the stub cannot).
-    if (typeof helix.setMode === 'function') {
-      formSwitch.el.hidden = false;
-      fitHint();
-      if ((helix.mode || '3d') !== form) helix.setMode(form, { animate: false });
-      reflectForm(helix.mode || form);
-    } else reflectForm('3d');
-    if (typeof helix.getZoom === 'function') {
-      zoomCtl.el.hidden = false;
-      onHelixZoom(helix.getZoom(), { quiet: true });
-    } else reflectForm('3d'); // the stub cannot zoom
-    syncInsets();
-    pushToHelix(new Set(['graph']));
-  }
-  threads.start();
-  pollFirstOnMap();
-})();
+try {
+  graph = createGraph(mapEl, {
+    onSelect: onGraphSelect, onHover: () => {}, reducedMotion: reducedMotionQuery.matches,
+    mode: viewMode, onZoom: onGraphZoom, onMode: onGraphMode, onAction: onMapAction,
+  });
+  mapEl.classList.add('graph-ready');
+  new ResizeObserver(() => { graph.resize(); syncInsets(); fitHint(); }).observe(mapEl);
+  reducedMotionQuery.addEventListener('change', (e) => graph.setReducedMotion(e.matches));
+  zoomCtl.el.hidden = false;
+  onGraphZoom(graph.getZoom(), { quiet: true });
+  syncInsets();
+  fitHint();
+  updateHint();
+  pushToGraph(new Set(['graph']));
+} catch (err) {
+  console.error('[app] failed to initialise graph view', err);
+}
+threads.start();
+pollFirstOnMap();
 
 renderSettings();
 chat.render();
 
 // Debug/test handle. Not an API: the e2e reads marks and store state through it.
-window.__fs = { store, marks, get helix() { return helix; }, chat, threads, ws, agents: AGENTS, phases: PHASES,
-  view: { get form() { return form; }, get zoom() { return { ...zoomState }; }, get insets() { return lastInsets ? JSON.parse(lastInsets) : null; }, setForm } };
+window.__fs = { store, marks, get graph() { return graph; }, chat, threads, ws, agents: AGENTS, phases: PHASES,
+  view: { get mode() { return viewMode; }, setMode: setViewMode, get zoom() { return { ...zoomState }; }, get insets() { return lastInsets ? JSON.parse(lastInsets) : null; } } };

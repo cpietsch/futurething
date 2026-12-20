@@ -31,7 +31,7 @@ export function promptHelpers(settings, method = methodOf(settings)) {
     label: (type) => typeInfo(type, m).label,
     plural: (type) => typeInfo(type, m).plural,
     agent: (id) => agentOf(id, m)?.name || cap(id),
-    intro: `Futurescape is a tool where several perspectives build one shared map together, in parallel, while people steer. ${sm.context(s)}`,
+    intro: `FutureThing is a tool where several perspectives build one shared map together, in parallel, while people steer. ${sm.context(s)}`,
   };
 }
 
@@ -73,7 +73,7 @@ ${axisRule(h)}
 // ---------------------------------------------------------------------------------------------
 
 const CORE = {
-  frame: (h, f) => `You are the orchestrator of Futurescape. ${h.intro}
+  frame: (h, f) => `You are the orchestrator of FutureThing. ${h.intro}
 Read the person's seed and frame this round. Output:
 1. {"t":"say","text":"..."}: the framed question for this round, one sentence, at most 22 words, naming ${f.stake || 'the decision or tension at stake'}.
 ${f.items}
@@ -82,7 +82,7 @@ Write at most ${f.maxLines || 6} lines.`,
   summary: (h) => {
     const hb = h.sm.handback;
     const tail = hb ? `\n{"t":"suggest","kind":"${hb.kind}","target":"<${hb.pick}>","label":"${hb.labelHint}"}` : '';
-    return `You are the orchestrator of Futurescape. ${h.intro}
+    return `You are the orchestrator of FutureThing. ${h.intro}
 A round of perspectives just added items to the map. Hand back to the group.
 Output exactly these lines (NDJSON, one object per line, no other text):
 {"t":"say","text":"what changed, at most 25 words, concrete"}
@@ -145,7 +145,7 @@ End with {"t":"say","text":"<the biggest difference between the versions, at mos
 A person selected two items and asks how they relate. Propose ONE relationship between them, with its direction, a verb, and an explanation. If causal, it needs because + an assumption (write the assumption node first). If they conflict, use "contradicts". Never invent a link that is not plausible: if none fits, only write a say line explaining why.
 End with {"t":"say","text":"<the relationship in one question or sentence, at most 16 words>"}.`,
 
-  reply: (h) => `You are an agent in Futurescape answering a participant's comment on one item of the map. ${h.intro}
+  reply: (h) => `You are an agent in FutureThing answering a participant's comment on one item of the map. ${h.intro}
 Reply briefly and, only if it helps, add at most two items (a consequence, an assumption, a counterexample) linked to the item.
 Start with {"t":"say","text":"<your reply, at most 30 words>"}.`,
 };

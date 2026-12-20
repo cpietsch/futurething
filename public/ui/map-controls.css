@@ -1,62 +1,57 @@
-/* Map controls shared by the app and the helix demo: the 3D | 2D switch and the zoom control.
-   Tokens fall back to Direction B values so the demo page (no styles.css) looks the same. */
+/* Map zoom control (+ / four stops / − / Fit), floating bottom right of the map. */
 
-/* ---- 3D | 2D -------------------------------------------------------------------------------- */
-.form-switch { display: flex; align-items: center; gap: 10px; font: 500 12px/1.4 var(--mono, 'DM Mono', ui-monospace, monospace); letter-spacing: .02em; }
-.form-switch button {
-  height: 44px; padding: 0; border: 0; background: none; cursor: pointer;
-  font: inherit; letter-spacing: inherit; color: var(--dim, #A39A8C);
-}
-.form-switch button:hover { color: var(--soft, #D2CABB); }
-.form-switch button[aria-checked="true"] { color: var(--ink, #F1EADD); box-shadow: inset 0 -1px 0 var(--ink, #F1EADD); }
-.form-switch .fs-sep { width: 1px; height: 10px; background: var(--dim, #A39A8C); opacity: .45; }
-.form-switch[hidden] { display: none; }
-
-/* ---- zoom control: + / four stops / − / Fit, bottom right of the map ------------------------- */
 .zoom-ctl {
-  position: absolute; right: 18px; bottom: 22px; z-index: 9; width: 32px;
-  display: flex; flex-direction: column; align-items: center;
-  font: 500 12px/1 var(--mono, 'DM Mono', ui-monospace, monospace); letter-spacing: .02em; color: var(--dim, #A39A8C);
-  user-select: none; -webkit-user-select: none; transition: right .25s cubic-bezier(.2, .7, .2, 1);
+  position: absolute; right: 20px; bottom: 20px; z-index: 9; width: 40px; padding: 4px;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  background: rgba(20, 17, 14, 0.94); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border, #2E2822); border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  font: 500 11.5px/1 var(--mono, 'DM Mono', ui-monospace, monospace); letter-spacing: .02em;
+  color: var(--dim, #9C9385);
+  user-select: none; -webkit-user-select: none;
+  transition: right .25s cubic-bezier(.2, .7, .2, 1);
 }
 .zoom-ctl[hidden] { display: none; }
-/* a ground plate: the year ruler (x = width − 64px) ends where the control begins */
-.zoom-ctl::before {
-  content: ''; position: absolute; inset: -10px -8px -12px -26px; z-index: -1; border-radius: 4px;
-  background: var(--ground, #0F0D0B);
-}
-.zc-btn {
-  width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;
-  background: none; cursor: pointer; color: var(--soft, #D2CABB); font: 400 17px/1 var(--mono, 'DM Mono', ui-monospace, monospace);
-}
-.zc-btn:hover { color: var(--ink, #F1EADD); }
-.zc-btn:disabled { opacity: .35; cursor: default; }
-.zc-fit { width: auto; height: 28px; padding: 0 2px; border-radius: 0; font-size: 12px; color: var(--dim, #A39A8C); }
-.zc-fit:hover { color: var(--ink, #F1EADD); }
 
-.zc-track { position: relative; width: 32px; height: 112px; margin: 2px 0; cursor: pointer; border-radius: 4px; }
+.zc-btn {
+  width: 30px; height: 28px; display: grid; place-items: center; padding: 0;
+  border: 1px solid transparent; border-radius: 6px;
+  background: none; cursor: pointer; color: var(--soft, #D2CABB);
+  font: 500 16px/1 var(--mono, 'DM Mono', ui-monospace, monospace);
+  transition: background-color .15s, border-color .15s, color .15s;
+}
+.zc-btn:hover { background: var(--surface-3, #2A251F); border-color: var(--border-strong, #413930); color: var(--ink, #F1EADD); }
+.zc-btn:disabled { opacity: .35; cursor: default; }
+.zc-fit {
+  width: 100%; height: 26px; margin-top: 2px; border-top: 1px solid var(--border, #2E2822);
+  border-radius: 0 0 6px 6px; font-size: 11px; color: var(--soft, #D2CABB);
+}
+.zc-fit:hover { border-top-color: var(--border-strong, #413930); }
+
+.zc-track { position: relative; width: 30px; height: 112px; margin: 2px 0; cursor: pointer; border-radius: 6px; }
 .zc-track:focus { outline: none; }
-.zc-track:focus-visible { box-shadow: 0 0 0 1px var(--dim, #A39A8C); }
-.zc-track::before { content: ''; position: absolute; left: 50%; top: 6px; bottom: 6px; width: 1px; background: var(--line, #28231D); }
-.zc-stop { position: absolute; left: 0; width: 32px; height: 24px; transform: translateY(-50%); }
+.zc-track:focus-visible { box-shadow: 0 0 0 2px rgba(241, 234, 221, 0.22); }
+.zc-track::before { content: ''; position: absolute; left: 50%; top: 6px; bottom: 6px; width: 1px; background: var(--border-strong, #413930); }
+.zc-stop { position: absolute; left: 0; width: 30px; height: 24px; transform: translateY(-50%); }
 .zc-stop::before {
   content: ''; position: absolute; left: 50%; top: 50%; width: 9px; height: 1px; margin-left: -4.5px;
-  background: var(--dim, #A39A8C); transition: width .2s, margin .2s, background-color .2s;
+  background: var(--dim, #9C9385); transition: width .2s, margin .2s, background-color .2s;
 }
 .zc-stop:hover::before { background: var(--soft, #D2CABB); }
 .zc-stop.is-current::before { width: 15px; margin-left: -7.5px; background: var(--ink, #F1EADD); }
 .zc-name {
-  position: absolute; right: 30px; top: 50%; transform: translateY(-50%); white-space: nowrap; pointer-events: none;
-  opacity: 0; color: var(--dim, #A39A8C); transition: opacity .15s;
-  text-shadow: 0 0 3px var(--ground, #0F0D0B), 0 0 6px var(--ground, #0F0D0B), 0 0 10px var(--ground, #0F0D0B);
+  position: absolute; right: 38px; top: 50%; transform: translateY(-50%); white-space: nowrap; pointer-events: none;
+  padding: 4px 8px; border-radius: 6px;
+  background: rgba(20, 17, 14, 0.94); border: 1px solid var(--border, #2E2822);
+  opacity: 0; color: var(--soft, #D2CABB); transition: opacity .15s;
 }
 .zc-stop:hover .zc-name { opacity: 1; }
-.zc-stop.is-current .zc-name { opacity: 1; color: var(--ink, #F1EADD); }
+.zc-stop.is-current .zc-name { opacity: 1; color: var(--ink, #F1EADD); border-color: var(--border-strong, #413930); }
 .zc-thumb {
-  position: absolute; left: 50%; top: 0; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%;
+  position: absolute; left: 50%; top: 0; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%;
   background: var(--ink, #F1EADD); pointer-events: none; will-change: transform;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zoom-ctl, .zc-stop::before, .zc-name { transition: none; }
+  .zoom-ctl, .zc-btn, .zc-stop::before, .zc-name { transition: none; }
 }

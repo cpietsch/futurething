@@ -210,6 +210,7 @@ export async function startServer({
     const url = new URL(req.url, 'http://x');
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
     if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, sessions: sessions.size });
+    if (url.pathname === '/api/health') return sendJson(res, 200, { ok: true, transport: 'ws', sessions: sessions.size });
     const m = url.pathname.match(/^\/api\/session\/([^/]+)\/graph$/);
     if (m) {
       const id = decodeURIComponent(m[1]);
@@ -374,7 +375,7 @@ export async function startServer({
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
   const srv = await startServer();
-  console.log(`Futurescape on ${srv.url}${process.env.FS_MOCK === '1' ? ' (mock LLM)' : ''}`);
+  console.log(`FutureThing on ${srv.url}${process.env.FS_MOCK === '1' ? ' (mock LLM)' : ''}`);
   const stop = async () => { await srv.close(); process.exit(0); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

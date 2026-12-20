@@ -3,10 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LEVELS, LEVEL_ZOOM, THRESHOLDS, HYSTERESIS, levelFor, fold, labelBudget } from '../public/view/zoom.js';
-import { createLayout } from '../public/helix/layout.js';
-import { fixture, stress } from '../public/helix/fixture.js';
+import { createGraphLayout } from '../public/graph/layout.js';
+import { fixture, stress } from '../public/graph/fixture.js';
 
-const places = (g) => createLayout().compute(g.nodes, g.edges, g.settings).places;
+const places = (g) => createGraphLayout().compute(g.nodes, g.edges, g.settings).places;
 const ALL = LEVELS.map((l) => l.id);
 
 test('four levels with canonical zooms that sit inside their own band from any previous level', () => {
@@ -136,7 +136,7 @@ test('never folded: idea, strands, scenarios, contested, preferred, pinned and r
   const contested = { ...fixture.nodes.find((n) => n.id === 'c_unwanted'), status: 'contested' };
   const nodes2 = fixture.nodes.map((n) => (n.id === 'c_unwanted' ? contested : n));
   const edges2 = fixture.edges.map((e) => (e.from === 'c_cancel' && e.to === 'c_unwanted' ? { ...e, status: 'contested' } : e));
-  const P2 = createLayout().compute(nodes2, edges2, fixture.settings).places;
+  const P2 = createGraphLayout().compute(nodes2, edges2, fixture.settings).places;
   for (const level of ['overview', 'structure']) {
     const q = fold(P2, edges2, { level });
     for (const id of ['c_unwanted', 'c_cancel', 'c_fares']) assert.ok(q.visible.has(id), `${level}: ${id}`);
@@ -147,7 +147,7 @@ test('never folded: idea, strands, scenarios, contested, preferred, pinned and r
 });
 
 test('cluster ids are stable: pins and arrivals never rename or move a bubble', () => {
-  const g = stress(300), L = createLayout();
+  const g = stress(300), L = createGraphLayout();
   const half = g.nodes.slice(0, 180), ids = new Set(half.map((n) => n.id));
   const P1 = L.compute(half, g.edges.filter((e) => ids.has(e.from) && ids.has(e.to)), g.settings).places;
   const a = fold(P1, g.edges, { level: 'overview' });

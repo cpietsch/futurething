@@ -100,7 +100,7 @@ test('static files: content types, no caching, no path traversal', async () => {
       '/shared/%2e%2e/server/index.js', '/..%5cpackage.json', '/%00', '/nope.js']) {
       const r = await rawGet(srv.port, p);
       assert.equal(r.status, 404, p);
-      assert.doesNotMatch(r.body, /futurescape/);
+      assert.doesNotMatch(r.body, /futurething/);
     }
   } finally { await srv.close(); }
 });

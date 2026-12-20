@@ -1,4 +1,4 @@
-// Futurescape shared protocol. The one contract between server, agents and client.
+// FutureThing shared protocol. The one contract between server, agents and client.
 // Plain ES module, no dependencies: imported by Node (server/*) and served to the browser as /shared/protocol.js.
 //
 // Vocabulary (from the concept):
@@ -42,8 +42,8 @@ export function familyOf(type) {
   return null;
 }
 
-// The helix has two strands. Present-tense material (evidence, premises) winds down one,
-// imagined material (futures, judgements) down the other. See client layout notes below.
+// Semantic families: present-tense material (evidence, premises) sits on the ground side,
+// imagined material (futures, judgements) on the future side. See client layout notes below.
 export const STRAND_OF_FAMILY = { premises: 'ground', context: 'ground', futures: 'future', judgement: 'future' };
 
 // Scenario plausibility bands, adapting Voros's futures cone. Qualitative, never a score.
@@ -91,7 +91,7 @@ export const isCausal = (verb) => CAUSAL_VERBS.includes(verb);
 
 // Core agents plus specialists. `id` is stable and used as author.id for agent-made items.
 export const AGENTS = {
-  orchestrator: { id: 'orchestrator', name: 'Futurescape', role: 'Frames the question, hands out tasks, summarises.' },
+  orchestrator: { id: 'orchestrator', name: 'FutureThing', role: 'Frames the question, hands out tasks, summarises.' },
   scout: { id: 'scout', name: 'Scout', role: 'Looks for signals of change in public sources (STEEP).' },
   systems: { id: 'systems', name: 'Systems', role: 'Traces consequences, dependencies and feedback loops.' },
   scenarios: { id: 'scenarios', name: 'Scenarios', role: 'Finds critical uncertainties, drafts contrasting worlds, wildcards.' },
@@ -305,15 +305,16 @@ for (const pack of PACKS) for (const a of pack.actions || []) if (!ACTIONS.inclu
 export const AGENT_LINE_TYPES = ['node', 'edge', 'say'];
 
 // ---------------------------------------------------------------------------------------------
-// Client layout notes (the helix). Positions are derived, never stored.
+// Client layout notes (layered top-to-bottom DAG graph). Positions are derived, never stored.
 //   - Height: the method's axis runs downwards. methods/index.js axisPos(node, settings) gives 0..1
 //     (time: settings.now -> top, settings.horizon -> bottom; stages: first stop -> top) and
-//     axisTicks(settings) the labelled rings. Unplaced items (axisPos null and nothing inferable from
-//     their first parent) go to the tray.
-//   - Strands: two, 'ground' and 'future' (STRAND_OF_FAMILY). A node is ON its strand when it
-//     links to the idea or to another on-strand node of the other family; otherwise it branches
-//     outwards from its first parent, one ring further out per causal step (Futures Wheel).
-//   - Scenarios sit near the horizon; their radius follows the band (probable nearest the axis).
+//     axisTicks(settings) the labelled rows. Unplaced items (axisPos null and nothing inferable from
+//     their first parent) go to the tray above Now.
+//   - Horizontal layout: ground-family pillars sit left, future-family pillars center-right; deeper
+//     descendants align near their parents' barycenter with deterministic sibling spread and
+//     collision avoidance.
+//   - Scenarios form a 2x2 board below the horizon when two uncertainties vary >= 2 scenarios,
+//     otherwise a row ordered by plausibility band.
 // ---------------------------------------------------------------------------------------------
 
 // Small helpers shared by both sides.

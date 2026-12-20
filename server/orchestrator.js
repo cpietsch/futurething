@@ -60,7 +60,7 @@ export class Orchestrator {
   }
 
   say(text, { role = 'orchestrator', actions, round, contributions = [], anchor, selection } = {}) {
-    const m = { id: shortId('m'), role, author: role === 'system' ? { kind: 'agent', id: 'system', name: 'Futurescape' } : ORCH, text, contributions, at: nowIso(), state: 'done' };
+    const m = { id: shortId('m'), role, author: role === 'system' ? { kind: 'agent', id: 'system', name: 'FutureThing' } : ORCH, text, contributions, at: nowIso(), state: 'done' };
     if (actions?.length) m.actions = actions;
     if (round !== undefined) m.round = round;
     if (anchor) m.anchor = anchor;

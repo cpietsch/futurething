@@ -1,4 +1,4 @@
-// Threads: faint curves from chat ports to the helix, redrawn every animation frame.
+// Threads: faint curves from chat ports to the graph, redrawn every animation frame.
 // Only messages in view are drawn. Threads converge on a shared route just right of the divider
 // and fan out toward their targets; targets outside the view become a count at the map edge.
 // A target folded into a cluster (semantic zoom) lands on the cluster's bubble.
@@ -85,7 +85,7 @@ export function createThreads(svg, o) {
       const el = o.offscreenEl;
       el.textContent = '';
       if (above) el.append(tag(`↑ ${above} above`, 'top: 64px'));
-      if (below) el.append(tag(`↓ ${below} below`, 'bottom: 20px; top: auto'));
+      if (below) el.append(tag(`↓ ${below} below`, 'bottom: 60px; top: auto'));
       el.style.top = '0'; el.style.bottom = '0';
     }
   }
