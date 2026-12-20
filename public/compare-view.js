@@ -56,11 +56,12 @@ export function createCompareView(mapEl, o) {
     const replacement = c.replacement || b.replacement || '…';
     clear(el);
     el.dataset.state = c.state || 'walking';
-    el.append(h('div', { class: 'panel-head' },
-      h('div', {},
+    el.append(h('div', { class: 'panel-head compare-head' },
+      h('div', { class: 'panel-title' },
         h('span', { class: 'mono dim' }, `Compare${b.label ? ' · ' + b.label : ''}`),
-        h('p', { class: 'cmp-change', 'data-testid': 'compare-change' },
-          h('s', {}, original), h('span', { class: 'arrow' }, 'becomes'), h('span', {}, replacement)),
+        h('div', { class: 'cmp-change', 'data-testid': 'compare-change' },
+          h('div', { class: 'cmp-diff-row is-from' }, h('span', { class: 'cmp-lbl mono' }, 'was'), h('s', {}, original)),
+          h('div', { class: 'cmp-diff-row is-to' }, h('span', { class: 'cmp-lbl mono' }, 'now'), h('span', {}, replacement))),
         h('div', { class: 'cmp-state mono dim', 'data-testid': 'compare-state', 'aria-live': 'polite' },
           b.resolved ? `Kept ${b.resolved}` : STATE_TEXT[c.state] || c.state || '')),
       h('button', { type: 'button', class: 'btn-text', 'data-testid': 'compare-close', onclick: () => o.onClose() }, 'Close')));

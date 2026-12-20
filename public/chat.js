@@ -13,6 +13,36 @@ const METHOD_ICONS = {
   research: 'M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM10.5 10.5L14 14',
 };
 
+const WELCOME_COPY = {
+  futures: {
+    headline: 'Turn one question into a map of possible futures.',
+    sub: 'Agents draft consequences, assumptions, and scenarios while you challenge links and compare alternatives.',
+    examples: [
+      'What if every neighbourhood had a library of things by 2040?',
+      'What if remote work cut city office space in half by 2035?',
+      'What if repair cafés became mandatory in every retail district?',
+    ],
+  },
+  decision: {
+    headline: 'Compare options, surface risks, and decide clearly.',
+    sub: 'Explore trade-offs across stages, run pre-mortems on each option, and stress-test the assumptions behind your choice.',
+    examples: [
+      'Should we build our own billing system or adopt a managed platform?',
+      'Keep a small co-located team or hire remotely across time zones?',
+      'Launch the freemium tier now or stay paid-only for another year?',
+    ],
+  },
+  research: {
+    headline: 'Test competing hypotheses against evidence.',
+    sub: 'Lay out alternative explanations, attach sources, and design quick tests to separate what holds from what breaks.',
+    examples: [
+      'Does a four-day workweek improve retention without lowering output?',
+      'Why do urban bike-share programs stall after their first year?',
+      'Are open-plan offices hurting deep work more than helping collaboration?',
+    ],
+  },
+};
+
 function svgIcon(d, size = 13) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
@@ -41,6 +71,7 @@ export function createChat(root, o) {
   const list = root.querySelector('.messages');
   const ideaBox = root.querySelector('.idea');
   const ideaText = root.querySelector('.idea-text');
+  const welcomeBox = root.querySelector('.welcome');
   const newBelow = root.querySelector('.new-below');
   const chips = root.querySelector('.chips');
   const form = root.querySelector('.composer');
@@ -58,6 +89,20 @@ export function createChat(root, o) {
   const usedActions = new Set(); // `${msgId}:${index}` buttons already pressed
   let ideaMsgId = null;
   let stick = true;              // reader is at the bottom: follow new lines
+  let scrollRaf = 0;
+
+  function cancelAutoScroll() {
+    if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
+  }
+
+  function scheduleAutoScroll() {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      if (!stick) return;
+      scroller.scrollTop = scroller.scrollHeight;
+    });
+  }
 
   // ---- composer & setup ------------------------------------------------------------------------
   form.addEventListener('submit', (ev) => {
@@ -102,10 +147,17 @@ export function createChat(root, o) {
 
   // ---- scroll: never yank a reader who scrolled up --------------------------------------------
   scroller.addEventListener('scroll', () => {
-    stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < NEAR_BOTTOM;
-    if (stick) newBelow.hidden = true;
+    const dist = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    stick = dist < NEAR_BOTTOM;
+    if (!stick) cancelAutoScroll();
+    else newBelow.hidden = true;
   }, { passive: true });
-  newBelow.addEventListener('click', () => { stick = true; scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }); newBelow.hidden = true; });
+  newBelow.addEventListener('click', () => {
+    stick = true;
+    newBelow.hidden = true;
+    cancelAutoScroll();
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  });
 
   // ---- live region: at most one announcement every few seconds --------------------------------
   let liveQueued = null;
@@ -121,12 +173,38 @@ export function createChat(root, o) {
   }
 
   // ---- rendering --------------------------------------------------------------------------------
-  function render(changes) {
+  function render(changes, opts = {}) {
     const s = store.state;
     if (!changes || changes.has('settings')) renderSettings(s.settings);
     if (!changes || changes.has('selection') || changes.has('graph') || changes.has('settings')) renderChips();
     if (!changes || changes.has('agents') || changes.has('settings')) renderAgents();
-    if (!changes || changes.has('messages') || changes.has('graph') || changes.has('focus') || changes.has('settings')) renderMessages();
+    if (!changes || changes.has('messages') || changes.has('graph') || changes.has('focus') || changes.has('settings')) renderMessages(opts);
+  }
+
+  function renderWelcome(st) {
+    if (!welcomeBox) return;
+    const m = methodOf(st);
+    const copy = WELCOME_COPY[m.id] || WELCOME_COPY.futures;
+    clear(welcomeBox);
+    welcomeBox.append(
+      h('span', { class: 'welcome-eyebrow mono dim' }, `${m.name} · thinking map`),
+      h('h1', { class: 'welcome-title' }, copy.headline),
+      h('p', { class: 'welcome-sub' }, copy.sub),
+      h('div', { class: 'welcome-starters', role: 'group', 'aria-label': 'Example prompts' },
+        copy.examples.map((ex) => h('button', {
+          type: 'button',
+          class: 'starter-btn',
+          'data-testid': 'starter-prompt',
+          onclick: () => { stick = true; o.onSend(ex); },
+        }, h('span', { class: 'starter-text' }, ex), h('span', { class: 'starter-arrow', 'aria-hidden': 'true' }, '→')))),
+      h('div', { class: 'welcome-meta' },
+        o.onStartTour ? h('button', {
+          type: 'button',
+          class: 'btn-small welcome-tour',
+          'data-testid': 'welcome-tour',
+          onclick: () => o.onStartTour(),
+        }, 'Take a quick tour') : null,
+        h('span', { class: 'mono dim welcome-keys' }, 'V view · 1–4 zoom · 0 fit')));
   }
 
   function renderSettings(st) {
@@ -142,6 +220,7 @@ export function createChat(root, o) {
         b.tabIndex = on ? 0 : -1;
       }
     }
+    renderWelcome(st);
   }
 
   function renderAgents() {
@@ -166,9 +245,15 @@ export function createChat(root, o) {
     }
   }
 
-  function renderMessages() {
+  function renderMessages({ preserveScroll = false } = {}) {
     const s = store.state;
     const heightBefore = scroller.scrollHeight;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const anchorTop = scrollerRect.top;
+    const bottom = scrollerRect.bottom;
+    const anchorAdjust = !stick && !preserveScroll && scroller.scrollTop > 0;
+    let scrollDelta = 0;
+
     // The first person message is the idea, shown large at the top.
     const ideaMsg = s.messages.find((m) => m.role === 'person');
     ideaMsgId = ideaMsg?.id || null;
@@ -181,7 +266,6 @@ export function createChat(root, o) {
     let prev = null;
     let added = 0;
     let changedBelow = false;
-    const bottom = scroller.getBoundingClientRect().bottom;
     // The server also sends each round summary as an orchestrator line: skip our synthetic copy.
     const said = new Set(s.messages.filter((m) => m.role === 'orchestrator').map((m) => m.text));
     for (const m of s.messages) {
@@ -201,8 +285,15 @@ export function createChat(root, o) {
         // Only a row's first appearance animates; rebuilds while streaming must not flicker.
         if (row.fresh) { el.classList.add('enter'); row.fresh = false; }
         if (row.el) {
-          if (!stick && row.el.getBoundingClientRect().top > bottom) changedBelow = true;
+          let beforeH = 0;
+          let wasAbove = false;
+          if (!stick) {
+            const rr = row.el.getBoundingClientRect();
+            if (rr.top > bottom) changedBelow = true;
+            if (anchorAdjust && rr.bottom <= anchorTop + 1) { beforeH = rr.height; wasAbove = true; }
+          }
           row.el.replaceWith(el);
+          if (wasAbove) scrollDelta += el.getBoundingClientRect().height - beforeH;
         }
         row.el = el; row.sig = sig;
       }
@@ -211,9 +302,18 @@ export function createChat(root, o) {
       if (want !== row.el) list.insertBefore(row.el, want);
       prev = row.el;
     }
-    for (const [id, row] of rows) if (!seen.has(id)) { row.el.remove(); rows.delete(id); }
+    for (const [id, row] of rows) if (!seen.has(id)) {
+      if (anchorAdjust) {
+        const rr = row.el.getBoundingClientRect();
+        if (rr.bottom <= anchorTop + 1) scrollDelta -= rr.height;
+      }
+      row.el.remove();
+      rows.delete(id);
+    }
 
-    if (stick) scroller.scrollTop = scroller.scrollHeight;
+    if (preserveScroll) return;
+    if (scrollDelta) scroller.scrollTop = Math.max(0, scroller.scrollTop + scrollDelta);
+    if (stick) scheduleAutoScroll();
     else if (added || changedBelow || scroller.scrollHeight > heightBefore + 4) newBelow.hidden = false; // something new below the reader
   }
 
@@ -247,6 +347,13 @@ export function createChat(root, o) {
     return 'claim';
   }
 
+  function glyphFor(it, tone) {
+    if (tone === 'preferred') return h('span', { class: 'c-glyph is-pref', 'aria-hidden': 'true' });
+    if (it.type === 'assumption') return h('span', { class: `c-glyph is-diamond tone-${tone}`, 'aria-hidden': 'true' });
+    if (familyOf(it.type) === 'context') return h('span', { class: `c-glyph is-square tone-${tone}`, 'aria-hidden': 'true' });
+    return h('span', { class: `c-glyph is-circle tone-${tone}`, 'aria-hidden': 'true' });
+  }
+
   function buildAgent(m) {
     const st = store.state.settings;
     const name = m.author?.name || agentOf(m.author?.id, st)?.name || AGENTS[m.author?.id]?.name || 'Agent';
@@ -256,17 +363,18 @@ export function createChat(root, o) {
     const firstText = contribs.length ? store.item(contribs[0]).text : '';
     const text = m.text || firstText || '';
     const streaming = m.state === 'streaming';
+    const showSummaryPort = !isOpen && (contribs.length || m.anchor);
     const row = h('button', { type: 'button', class: 'row', 'aria-expanded': String(isOpen),
       onclick: () => {
         if (expanded.has(m.id)) { expanded.delete(m.id); o.onFocusMessage(null); }
         else { expanded.add(m.id); o.onFocusMessage(m.id); }
-        render(new Set(['messages']));
+        render(new Set(['messages']), { preserveScroll: true });
       } },
       h('span', { class: 'who mono' }, name),
       h('span', { class: 'what' }, text || (streaming ? '' : '—'),
         streaming ? h('span', { class: 'ellipsis', 'aria-label': 'writing' }, h('i'), h('i'), h('i')) : null,
-        contribs.length > 1 && !streaming ? h('span', { class: 'count mono' }, `+${contribs.length - 1}`) : null),
-      h('span', { class: `port${contribs.length || m.anchor ? '' : ' none'}`, 'data-port': m.id }));
+        contribs.length > 1 && !streaming ? h('span', { class: 'count mono', title: `${contribs.length} items on the map came from this line` }, `+${contribs.length - 1}`) : null),
+      h('span', { class: `port${showSummaryPort ? '' : ' none'}`, 'data-port': m.id }));
     const li = h('li', { class: `m-agent${isFocus ? ' is-focus' : ''}${m.state === 'error' ? ' is-error' : ''}`,
       'data-msg': m.id, 'data-testid': 'agent-line', 'data-agent': m.author?.id || '', 'data-state': m.state || 'done', 'data-contribs': contribs.length }, row);
     const acts = actionButtons(m);
@@ -280,8 +388,10 @@ export function createChat(root, o) {
         const tone = badgeTone(it);
         const meta = [typeLabel(it.type, st), it.inferred ? 'inferred' : null, it.status === 'contested' ? 'contested' : null].filter(Boolean).join(' · ');
         return h('button', { type: 'button', class: `contrib tone-${tone}`, onclick: () => o.onSelectItem(id) },
-          h('span', { class: `c-badge tone-${tone}` }, meta),
-          h('span', { class: 'c-text' }, it.text));
+          h('span', { class: 'c-body' },
+            h('span', { class: `c-meta mono tone-${tone}` }, glyphFor(it, tone), h('span', {}, meta)),
+            h('span', { class: 'c-text' }, it.text)),
+          h('span', { class: `port c-port tone-${tone}${it.status === 'contested' ? ' hot' : ''}`, 'data-item-port': id }));
       };
       const renderEdgeCard = (id) => {
         const it = store.item(id);
@@ -290,9 +400,11 @@ export function createChat(root, o) {
         const verb = VERB_LABEL[it.verb] || it.verb;
         const tone = it.status === 'contested' ? 'contested' : it.verb === 'rests_on' ? 'premise' : it.verb === 'evidence_for' ? 'context' : 'claim';
         return h('button', { type: 'button', class: `contrib-link tone-${tone}`, onclick: () => o.onSelectItem(id) },
-          h('span', { class: 'cl-end' }, truncate(fromText, 64)),
-          h('span', { class: `cl-verb tone-${tone}` }, `↓ ${verb}`),
-          h('span', { class: 'cl-end' }, truncate(toText, 64)));
+          h('span', { class: 'c-body' },
+            h('span', { class: 'cl-end' }, truncate(fromText, 64)),
+            h('span', { class: `cl-verb tone-${tone}` }, `↓ ${verb}`),
+            h('span', { class: 'cl-end' }, truncate(toText, 64))),
+          h('span', { class: `port c-port tone-${tone}${it.status === 'contested' ? ' hot' : ''}`, 'data-item-port': id }));
       };
       li.append(h('div', { class: 'detail' },
         nodeIds.length ? h('div', { class: 'contrib-list' }, nodeIds.map(renderNodeCard)) : null,
@@ -300,7 +412,7 @@ export function createChat(root, o) {
         h('div', { class: 'tools' },
           contribs.length ? h('button', { type: 'button', class: 'btn-small', onclick: () => o.onShowOnMap(m.anchor || contribs[0]) }, 'Show on map') : null,
           edgeIds.length ? h('button', { type: 'button', class: 'btn-small', 'aria-expanded': String(linksShown),
-            onclick: () => { if (openLinks.has(m.id)) openLinks.delete(m.id); else openLinks.add(m.id); render(new Set(['messages'])); } },
+            onclick: () => { if (openLinks.has(m.id)) openLinks.delete(m.id); else openLinks.add(m.id); render(new Set(['messages']), { preserveScroll: true }); } },
             linksShown ? `Hide links (${edgeIds.length})` : `Show links (${edgeIds.length})`) : null)));
     }
     return li;
@@ -336,7 +448,7 @@ export function createChat(root, o) {
       const used = usedActions.has(key) || (a.kind === 'keep' && !!store.state.branches.get(a.params?.branch)?.resolved);
       return h('button', { type: 'button', class: i === 0 ? 'btn-primary' : 'btn-text', disabled: used,
         'data-testid': `action-${a.kind}`,
-        onclick: () => { for (let j = 0; j < acts.length; j++) usedActions.add(`${m.id}:${j}`); o.onAction(m, a); render(new Set(['messages'])); } },
+        onclick: () => { for (let j = 0; j < acts.length; j++) usedActions.add(`${m.id}:${j}`); o.onAction(m, a); render(new Set(['messages']), { preserveScroll: true }); } },
       a.label);
     }));
   }
@@ -356,7 +468,19 @@ export function createChat(root, o) {
     for (const m of s.messages) {
       if (m.id === ideaMsgId) continue;
       const row = rows.get(m.id);
-      const el = row?.el?.querySelector('.port:not(.none)');
+      if (!row?.el) continue;
+      if (m.role === 'agent' && expanded.has(m.id)) {
+        const itemPorts = row.el.querySelectorAll('[data-item-port]');
+        if (itemPorts.length) {
+          for (const pel of itemPorts) {
+            const id = pel.dataset.itemPort;
+            if (!id || !store.item(id) || !inView(pel)) continue;
+            out.push({ key: `${m.id}:${id}`, el: pel, targets: [id], focus: true, hot: store.item(id)?.status === 'contested' });
+          }
+          continue;
+        }
+      }
+      const el = row.el.querySelector('.row .port:not(.none), .body .port:not(.none)') || row.el.querySelector('.port:not(.none)');
       if (!el || !inView(el)) continue;
       const focus = s.focusMessage === m.id;
       let targets;
@@ -379,7 +503,7 @@ export function createChat(root, o) {
     const el = id === ideaMsgId ? ideaBox : rows.get(id)?.el;
     if (!el) return false;
     if (rows.get(id) && store.state.messages.find((m) => m.id === id)?.role === 'agent') expanded.add(id);
-    render(new Set(['messages']));
+    render(new Set(['messages']), { preserveScroll: true });
     el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     const focusable = el.querySelector('button') || el;
     focusable.focus?.({ preventScroll: true });

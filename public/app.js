@@ -11,9 +11,10 @@ import { createCompareView } from './compare-view.js';
 import { createOutline } from './outline.js';
 import { createGraph } from './graph.js';
 import { h, clear, clientId } from './ui/dom.js';
-import { createViewSwitch, initialView, rememberView, hintFor } from './ui/view-switch.js';
+import { createViewSwitch, initialView, rememberView, renderHint } from './ui/view-switch.js';
 import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
 import { attachMapKeys } from './ui/map-keys.js';
+import { createWizard } from './ui/wizard.js';
 
 const $ = (sel) => document.querySelector(sel);
 const appEl = $('.app');
@@ -158,7 +159,11 @@ const chat = createChat($('.chat'), {
   onShowOnMap: (id) => graph?.frame(id),
   onSelectItem: (id) => select([id]),
   onSettings: settings,
+  onStartTour: () => wizard.open(0),
 });
+
+const wizard = createWizard();
+$('.guide-btn')?.addEventListener('click', () => wizard.open(0));
 
 // ---- map panels -------------------------------------------------------------------------------------
 const inspector = createInspector(mapEl, {
@@ -239,7 +244,11 @@ function onGraphSelect(sel) {
 }
 
 // ---- nav -------------------------------------------------------------------------------------------
-outlineBtn.addEventListener('click', () => { compare.isOpen || outline.toggle(); syncPanels(); });
+outlineBtn.addEventListener('click', () => {
+  if (compare.isOpen) { closedCompares.add(compare.branch); compare.close(); outline.open(); }
+  else outline.toggle();
+  syncPanels();
+});
 pauseBtn.addEventListener('click', () => {
   const paused = !store.state.settings.paused;
   store.setSettingsLocal({ paused });
@@ -279,15 +288,17 @@ function onGraphMode(mode) {
 
 function updateHint() {
   const axisKind = methodOf(store.state.settings).axis.kind;
-  hintEl.textContent = hintFor(viewMode, axisKind);
+  renderHint(hintEl, viewMode, axisKind);
 }
-/** The hint wraps into the room left of the nav, and steps aside when there is too little. */
+/** The hint steps aside when there is too little room left of the zoom bar. */
 function fitHint() {
   const nav = $('.phase-nav').getBoundingClientRect(), m = mapEl.getBoundingClientRect();
   if (!m.width) return;
-  const room = Math.floor(nav.left - m.left - 24 - 32);
+  const zc = zoomCtl?.el && !zoomCtl.el.hidden ? zoomCtl.el.getBoundingClientRect() : null;
+  const rightEdge = zc && zc.width ? Math.min(nav.left, zc.left) : nav.left;
+  const room = Math.floor(rightEdge - m.left - 20 - 16);
   hintEl.style.maxWidth = `${Math.max(0, room)}px`;
-  hintEl.classList.toggle('is-tight', room < 200);
+  hintEl.classList.toggle('is-tight', room < 108);
 }
 function onGraphZoom(z, { quiet = false } = {}) {
   if (!z) return;
@@ -320,7 +331,7 @@ function zoomToLevel(level) {
   if (anchor && z && graph?.setZoom) { graph.setZoom(z, { anchor }); followSelection(id, 420); } else graph?.zoomToLevel?.(level);
 }
 
-const mapPanelOpen = () => compare.isOpen || outline.isOpen;
+const mapPanelOpen = () => compare.isOpen || outline.isOpen || wizard.isOpen;
 attachMapKeys({
   step: ZOOM_STEP,
   enabled: () => !!graph?.zoomBy && !mapPanelOpen(),
@@ -385,7 +396,6 @@ function syncInsets() {
   if (key !== lastInsets) {
     lastInsets = key;
     graph.setInsets(ins);
-    zoomCtl.el.style.right = ins.right ? `${ins.right + 4}px` : '';
   }
   keepSelectionClear();
 }
@@ -410,6 +420,7 @@ window.addEventListener('keydown', (ev) => {
 window.addEventListener('keydown', (ev) => {
   if (ev.key === 'Shift') shiftDown = true;
   if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+  if (wizard.isOpen) return wizard.close();
   if (connectFrom) return endConnect();
   if (compare.isOpen) { closedCompares.add(compare.branch); compare.close(); return syncPanels(); }
   if (outline.isOpen) { outline.close(); return syncPanels(); }
