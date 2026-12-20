@@ -13,7 +13,7 @@ export const TAIL = 0.075;       // fading tail past the grown length, in t
 export const T_MAX = 1.0;        // strands never grow past the horizon (+ tail)
 export const TURNS = 2.3;
 export const PHI = 0.62;         // the front-right slot the design composes around
-const TH0 = PHI - 0.14 * TURNS * TAU;
+export const TH0 = PHI - 0.14 * TURNS * TAU;
 
 export const ease = (u) => u * u * (3 - 2 * u);
 export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);

@@ -5,19 +5,23 @@
 // and a highlight value that can be updated without rebuilding.
 
 import * as THREE from 'three';
+import { MORPH_GLSL } from './morph.js';
 
 const vert = /* glsl */`
+${MORPH_GLSL}
 attribute vec3 aA;
 attribute vec3 aB;
+attribute vec4 aF;      // the same segment on the flat map: A.xy, B.xy
 attribute vec4 aColor;
 attribute vec4 aStyle;  // width css px, dash on, dash off, depth fade (0/1)
 attribute vec4 aRange;  // uA, uB, distA, distB
-attribute vec2 aMeta;   // birth ms, clip t (-1: never clipped)
+attribute vec3 aMeta;   // birth ms, clip t (-1: never clipped), group (alpha set, see uGroupA)
 attribute float aHl;
 uniform vec2 uRes;
 uniform float uDpr;
 uniform float uClip;
 uniform float uBack;
+uniform vec4 uGroupA;   // alpha per group: 0 always, 1 helix only, 2 flat only, 3 year rings / rows
 varying float vAcross;
 varying float vHalf;
 varying float vDist;
@@ -27,9 +31,13 @@ varying vec3 vColor;
 varying vec2 vDash;
 varying float vBirth;
 void main() {
-  if (aMeta.y > uClip) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
-  vec4 ca = projectionMatrix * modelViewMatrix * vec4(aA, 1.0);
-  vec4 cb = projectionMatrix * modelViewMatrix * vec4(aB, 1.0);
+  float g = aMeta.z < 0.5 ? uGroupA.x : aMeta.z < 1.5 ? uGroupA.y : aMeta.z < 2.5 ? uGroupA.z : uGroupA.w;
+  if (aMeta.y > uClip || g < 0.004) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  float fa, fb;
+  vec3 wa = hxMorph(aA, aF.xy, fa);
+  vec3 wb = hxMorph(aB, aF.zw, fb);
+  vec4 ca = projectionMatrix * viewMatrix * vec4(wa, 1.0);
+  vec4 cb = projectionMatrix * viewMatrix * vec4(wb, 1.0);
   vec2 sa = ca.xy / ca.w * uRes * 0.5;
   vec2 sb = cb.xy / cb.w * uRes * 0.5;
   vec2 dir = sb - sa;
@@ -45,10 +53,10 @@ void main() {
   vHalf = w * 0.5;
   vDist = mix(aRange.z, aRange.w, position.x);
   vU = mix(aRange.x, aRange.y, position.x);
-  vec4 wp = modelMatrix * vec4(mix(aA, aB, position.x), 1.0);
-  float front = smoothstep(-0.35, 0.25, wp.z / 130.0);
+  float wz = mix(wa.z, wb.z, position.x);
+  float front = mix(smoothstep(-0.35, 0.25, wz / 130.0), 1.0, uMorph);
   float fade = aStyle.w > 0.5 ? mix(uBack, 1.0, front) : 1.0;
-  vAlpha = mix(aColor.a * fade, 1.0, aHl);
+  vAlpha = mix(aColor.a * fade, 1.0, aHl) * g;
   vColor = aColor.rgb;
   vDash = aStyle.yz;
   vBirth = aMeta.x;
@@ -75,7 +83,7 @@ void main() {
   gl_FragColor = vec4(vColor, a);
 }`;
 
-const ATTRS = { aA: 3, aB: 3, aColor: 4, aStyle: 4, aRange: 4, aMeta: 2, aHl: 1 };
+const ATTRS = { aA: 3, aB: 3, aF: 4, aColor: 4, aStyle: 4, aRange: 4, aMeta: 3, aHl: 1 };
 
 export function createRibbons({ back = 0.4, renderOrder = 3 } = {}) {
   const geo = new THREE.InstancedBufferGeometry();
@@ -87,6 +95,9 @@ export function createRibbons({ back = 0.4, renderOrder = 3 } = {}) {
   function ensure(need) {
     if (need <= cap) return;
     const nc = Math.max(256, 1 << Math.ceil(Math.log2(need)));
+    // three caches the instance count of the first upload: release the old buffers so the
+    // larger ones are set up afresh (otherwise only the first `cap` segments would ever draw)
+    if (cap) geo.dispose();
     for (const [name, size] of Object.entries(ATTRS)) {
       const a = new Float32Array(nc * size);
       if (arr[name]) a.set(arr[name].subarray(0, n * size));
@@ -101,7 +112,10 @@ export function createRibbons({ back = 0.4, renderOrder = 3 } = {}) {
 
   const mat = new THREE.ShaderMaterial({
     vertexShader: vert, fragmentShader: frag,
-    uniforms: { uRes: { value: new THREE.Vector2(1, 1) }, uDpr: { value: 1 }, uClip: { value: 99 }, uBack: { value: back }, uTime: { value: 0 } },
+    uniforms: {
+      uRes: { value: new THREE.Vector2(1, 1) }, uDpr: { value: 1 }, uClip: { value: 99 }, uBack: { value: back }, uTime: { value: 0 },
+      uMorph: { value: 0 }, uRot: { value: 0 }, uK: { value: Math.PI }, uGroupA: { value: new THREE.Vector4(1, 1, 0, 0) },
+    },
     transparent: true, depthWrite: false, depthTest: true,
   });
   const mesh = new THREE.Mesh(geo, mat);
@@ -114,10 +128,11 @@ export function createRibbons({ back = 0.4, renderOrder = 3 } = {}) {
   function begin() { n = 0; ranges.clear(); }
 
   /**
-   * Add a polyline. pts: Float32Array xyz. style: { color: [r,g,b], alpha, width, dash: [on, off] | null,
-   * fade: bool, birth: ms, clipT: number (-1 none), hl: 0..1, key }
+   * Add a polyline. pts: Float32Array xyz (helix, local). flat: Float32Array xy on the flat map with
+   * the same number of points (or null: the helix points' x, y). style: { color: [r,g,b], alpha, width,
+   * dash: [on, off] | null, fade: bool, birth: ms, clipT: number (-1 none), hl: 0..1, group: 0..3, key }
    */
-  function add(pts, style) {
+  function add(pts, style, flat = null) {
     const m = pts.length / 3 - 1;
     if (m < 1) return;
     ensure(n + m);
@@ -133,12 +148,14 @@ export function createRibbons({ back = 0.4, renderOrder = 3 } = {}) {
     for (let i = 0; i < m; i++, n++) {
       arr.aA.set(pts.subarray(i * 3, i * 3 + 3), n * 3);
       arr.aB.set(pts.subarray(i * 3 + 3, i * 3 + 6), n * 3);
+      if (flat) { arr.aF[n * 4] = flat[i * 2]; arr.aF[n * 4 + 1] = flat[i * 2 + 1]; arr.aF[n * 4 + 2] = flat[i * 2 + 2]; arr.aF[n * 4 + 3] = flat[i * 2 + 3]; }
+      else { arr.aF[n * 4] = pts[i * 3]; arr.aF[n * 4 + 1] = pts[i * 3 + 1]; arr.aF[n * 4 + 2] = pts[i * 3 + 3]; arr.aF[n * 4 + 3] = pts[i * 3 + 4]; }
       arr.aColor[n * 4] = r; arr.aColor[n * 4 + 1] = g; arr.aColor[n * 4 + 2] = b; arr.aColor[n * 4 + 3] = style.alpha;
       arr.aStyle[n * 4] = style.width; arr.aStyle[n * 4 + 1] = dash ? dash[0] : 0; arr.aStyle[n * 4 + 2] = dash ? dash[1] : 0; arr.aStyle[n * 4 + 3] = style.fade === false ? 0 : 1;
       arr.aRange[n * 4] = total ? acc / total : 0; arr.aRange[n * 4 + 2] = acc;
       acc += seg[i];
       arr.aRange[n * 4 + 1] = total ? acc / total : 1; arr.aRange[n * 4 + 3] = acc;
-      arr.aMeta[n * 2] = style.birth ?? -1e9; arr.aMeta[n * 2 + 1] = style.clipT ?? -1;
+      arr.aMeta[n * 3] = style.birth ?? -1e9; arr.aMeta[n * 3 + 1] = style.clipT ?? -1; arr.aMeta[n * 3 + 2] = style.group || 0;
       arr.aHl[n] = style.hl || 0;
     }
     if (style.key != null) ranges.set(style.key, [start, m]);
@@ -161,6 +178,9 @@ export function createRibbons({ back = 0.4, renderOrder = 3 } = {}) {
     setView(w, h, dpr) { mat.uniforms.uRes.value.set(w, h); mat.uniforms.uDpr.value = dpr; },
     setTime(ms) { mat.uniforms.uTime.value = ms; },
     setClip(t) { mat.uniforms.uClip.value = t; },
+    setMorph(st) { const u = mat.uniforms; u.uMorph.value = st.m; u.uRot.value = st.rot; u.uK.value = st.k; },
+    /** alpha per group: always, helix only, flat only, year rings */
+    setGroups(a, b, c, d) { mat.uniforms.uGroupA.value.set(a, b, c, d); },
     dispose() { geo.dispose(); mat.dispose(); },
   };
 }
