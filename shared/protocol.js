@@ -5,17 +5,34 @@
 //   A signal is an observation in the present. A driver is a force that might explain change.
 //   An assumption is a condition the group chooses to explore. Every causal link names the
 //   assumptions and signals it rests on, in `because` + `assumptions` + `evidence`.
+//
+// Layers: this file is the general CORE (a seed, perspectives writing to one shared map, claims that
+// name their conditions, disagreement kept, Compare, people steer). METHOD PACKS (shared/methods/*)
+// sit on top: futures (the default), decision and research. Each pack names its own types, axis,
+// phases, perspectives, actions and first-draft definition; the unions below include every pack's
+// types, agents and actions, so existing imports keep working for any method.
+
+import { PACKS } from './methods/packs.js';
 
 // ---------------------------------------------------------------------------------------------
 // Node types and families
 // ---------------------------------------------------------------------------------------------
 
+// Family ids are fixed; method packs may show them under other names (method.families).
+// Each family lists the core types first, then any type a method pack adds (e.g. criterion, option,
+// risk, recommendation, hypothesis, test, finding), so familyOf() knows every method's types.
 export const FAMILIES = {
   premises: ['idea', 'assumption'],
   context: ['signal', 'driver', 'stakeholder'],
   futures: ['consequence', 'uncertainty', 'scenario', 'wildcard', 'persona', 'artefact'],
   judgement: ['tension', 'action'],
 };
+for (const pack of PACKS) {
+  for (const [type, info] of Object.entries(pack.types || {})) {
+    if (!FAMILIES[info.family]) continue;
+    if (!Object.values(FAMILIES).some((list) => list.includes(type))) FAMILIES[info.family].push(type);
+  }
+}
 
 export const NODE_TYPES = Object.values(FAMILIES).flat();
 
@@ -50,19 +67,21 @@ export const STATUSES = ['proposed', 'accepted', 'contested', 'superseded', 'hel
 // Causal verbs MUST carry a non-empty `because` and list what they rest on. The server rejects them otherwise.
 export const CAUSAL_VERBS = ['may_lead_to', 'affects', 'requires', 'amplifies', 'dampens'];
 export const OTHER_VERBS = [
-  'evidence_for',   // signal -> driver | consequence | assumption
+  'evidence_for',   // signal -> driver | consequence | assumption | option | hypothesis
   'contradicts',    // any -> any; a challenge, never a removal
   'rests_on',       // claim -> assumption (explicit premise link, drawn in the map)
   'varies',         // uncertainty -> scenario (the scenario picks one end of the uncertainty)
   'part_of',        // persona | artefact | consequence -> scenario
   'responds_to',    // scenario | action -> wildcard | tension
   'backcasts_to',   // action/milestone -> scenario it works back from
+  'favours',        // recommendation | finding -> option | hypothesis (with because; conditions via rests_on)
+  'tests',          // test -> hypothesis it can tell apart from others
 ];
 export const VERBS = [...CAUSAL_VERBS, ...OTHER_VERBS];
 export const VERB_LABEL = {
   may_lead_to: 'may lead to', affects: 'affects', requires: 'requires', amplifies: 'amplifies', dampens: 'dampens',
   evidence_for: 'evidence for', contradicts: 'contradicts', rests_on: 'rests on', varies: 'varies', part_of: 'part of',
-  responds_to: 'responds to', backcasts_to: 'works back from',
+  responds_to: 'responds to', backcasts_to: 'works back from', favours: 'favours', tests: 'tests',
 };
 export const isCausal = (verb) => CAUSAL_VERBS.includes(verb);
 
@@ -80,6 +99,12 @@ export const AGENTS = {
   critic: { id: 'critic', name: 'Critic', role: 'Looks for hidden premises, unsupported leaps and absent voices.' },
   strategist: { id: 'strategist', name: 'Strategist', role: 'Works back from a chosen future to conditions and actions.' },
 };
+// Perspectives that method packs add (decision: options, advocate, recommender; research:
+// hypothesiser, methodologist, analyst). Names here are the default; a pack may describe the
+// same id with a method-specific role (see methods/index.js agentOf()).
+for (const pack of PACKS) {
+  for (const a of pack.agents || []) if (!AGENTS[a.id]) AGENTS[a.id] = { id: a.id, name: a.name, role: a.role };
+}
 export const CORE_AGENTS = ['scout', 'systems', 'scenarios', 'narrator', 'critic'];
 
 /** @typedef {{ kind: 'agent'|'person', id: string, name: string }} Author */
@@ -88,7 +113,8 @@ export const CORE_AGENTS = ['scout', 'systems', 'scenarios', 'narrator', 'critic
 // Session settings
 // ---------------------------------------------------------------------------------------------
 
-export const PHASES = ['explore', 'imagine', 'strategise'];
+export const PHASES = ['explore', 'imagine', 'strategise']; // the futures method's phases; others: METHODS[id].phases
+export const METHOD_IDS = PACKS.map((m) => m.id);
 export const INTENTS = ['speculation', 'critique', 'innovation'];
 export const MODES = ['draft', 'workshop']; // draft: runs rounds within a limit. workshop: waits for the facilitator.
 
@@ -96,13 +122,14 @@ export const MODES = ['draft', 'workshop']; // draft: runs rounds within a limit
  * @typedef {Object} Settings
  * @property {number} now        current year, e.g. 2026
  * @property {number} horizon    e.g. 2040
- * @property {string} phase      one of PHASES
+ * @property {string} method     a method pack id (METHOD_IDS), default 'futures'
+ * @property {string} phase      one of the method's phase ids (futures: PHASES)
  * @property {string} intent     one of INTENTS
  * @property {string} mode       one of MODES
  * @property {boolean} paused    true stops new agent contributions immediately
  * @property {string[]} muted    agent ids the facilitator muted
  */
-export const DEFAULT_SETTINGS = { now: 2026, horizon: 2040, phase: 'explore', intent: 'speculation', mode: 'draft', paused: false, muted: [] };
+export const DEFAULT_SETTINGS = { now: 2026, horizon: 2040, phase: 'explore', intent: 'speculation', mode: 'draft', paused: false, muted: [], method: 'futures' };
 
 // ---------------------------------------------------------------------------------------------
 // Graph records
@@ -123,7 +150,8 @@ export const DEFAULT_SETTINGS = { now: 2026, horizon: 2040, phase: 'explore', in
  * @property {string} type         one of NODE_TYPES
  * @property {string} text         the claim, short (agents: max ~14 words)
  * @property {string} [detail]     longer text (narratives, artefact copy, reasons)
- * @property {number} [year]       the time the claim is about; signals: observation year; undated -> tray
+ * @property {number} [year]       time axis: the time the claim is about; signals: observation year; undated -> tray
+ * @property {number} [stage]      stages axis (decision, research): index into method.axis.stops; unplaced -> tray
  * @property {Author} author
  * @property {string} status       one of STATUSES
  * @property {boolean} [inferred]  assumption found by the Critic, awaiting confirm/dismiss
@@ -168,14 +196,14 @@ export const DEFAULT_SETTINGS = { now: 2026, horizon: 2040, phase: 'explore', in
 export const OPS = [
   'add_node',       // { node }                     node without version/status: server fills defaults
   'add_edge',       // { edge }
-  'update_node',    // { id, patch, baseVersion }   patch: subset of text, detail, year, band, bandReason, status, inferred, source
+  'update_node',    // { id, patch, baseVersion }   patch: subset of text, detail, year, stage, band, bandReason, status, inferred, source
   'update_edge',    // { id, patch, baseVersion }   patch: subset of because, verb, assumptions, evidence, status
   'object',         // { target: {kind:'node'|'edge', id}, objection }        marks target contested
   'prefer',         // { id, on: boolean }          star / unstar a scenario for the acting person
   'move_band',      // { id, band, reason }
   'supersede',      // { id, kind:'node'|'edge', by?: string }   hide from the current view; stays in replay
   'restore',        // { id, kind }                 undo of supersede
-  'set_settings',   // { patch }                    phase, horizon, intent, mode, paused, muted
+  'set_settings',   // { patch }                    method, phase, horizon, intent, mode, paused, muted
   'branch',         // { branch: {id, base:'main', changed: assumptionId, replacement: string, label} }
   'resolve_branch', // { branch, keep: 'original'|'variant'|'both' }
 ];
@@ -253,6 +281,9 @@ export const ACTIONS = [
   'scenarios',  // params { method: 'matrix'|'arcs' }: generate a scenario set
   'comment',    // target, params { text, ask?: boolean }   ask=true requests an agent reply
 ];
+// Method actions (decision: options, premortem, weigh, recommend; research: hypotheses, design-test,
+// synthesise). Which actions a session offers: METHODS[settings.method].actions.
+for (const pack of PACKS) for (const a of pack.actions || []) if (!ACTIONS.includes(a)) ACTIONS.push(a);
 
 // ---------------------------------------------------------------------------------------------
 // Agent output: what the LLM streams. One JSON object per line (NDJSON), parsed line by line,
@@ -264,6 +295,7 @@ export const ACTIONS = [
 //   {"t":"node","ref":"s1","type":"signal","text":"…","year":2025,"source":{"publisher":"…","url":"…","passage":"…","observed":"2025"}}
 //   {"t":"node","ref":"sc1","type":"scenario","text":"The night van","detail":"…","year":2040,"band":"plausible","bandReason":"…"}
 //   {"t":"node","ref":"a1","type":"assumption","text":"Every branch stocks what its neighbours need","inferred":true}
+//   {"t":"node","ref":"o1","type":"option","text":"…","stage":1}          stages axis: "stage" instead of "year"
 //   {"t":"edge","from":"idea","to":"c1","verb":"may_lead_to","because":"…","assumes":["a1"],"evidence":["s1"]}
 //   {"t":"say","text":"one short line for the chat"}
 //
@@ -274,8 +306,10 @@ export const AGENT_LINE_TYPES = ['node', 'edge', 'say'];
 
 // ---------------------------------------------------------------------------------------------
 // Client layout notes (the helix). Positions are derived, never stored.
-//   - Height: time runs downwards. y(year) maps settings.now -> top, settings.horizon -> bottom.
-//     Undated items (no year and none inferable from their first parent) go to the tray.
+//   - Height: the method's axis runs downwards. methods/index.js axisPos(node, settings) gives 0..1
+//     (time: settings.now -> top, settings.horizon -> bottom; stages: first stop -> top) and
+//     axisTicks(settings) the labelled rings. Unplaced items (axisPos null and nothing inferable from
+//     their first parent) go to the tray.
 //   - Strands: two, 'ground' and 'future' (STRAND_OF_FAMILY). A node is ON its strand when it
 //     links to the idea or to another on-strand node of the other family; otherwise it branches
 //     outwards from its first parent, one ring further out per causal step (Futures Wheel).

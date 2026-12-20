@@ -1,27 +1,39 @@
-// Branch actions (protocol ACTIONS): expand, critique, object, compare, keep, connect, wildcard,
-// tangible, prefer, backcast, scenarios, comment. Called as runAction(orchestrator, {...}).
+// Branch actions, in two layers. CORE actions work in every method: expand, critique, object,
+// compare, keep, connect, comment, prefer. METHOD actions come from the session's method pack
+// (shared/methods/<id>.js `actions`, specs in server/methods/<id>.js): futures: scenarios, wildcard,
+// tangible, backcast; decision: options, premortem, weigh, recommend; research: hypotheses,
+// design-test, synthesise. Called as runAction(orchestrator, {...}).
 // Person decisions (object, prefer, keep, premises) are ops under the person's name and work
 // while paused; anything that needs an agent is refused while paused.
 
 import { S2C, isCausal, shortId } from '../shared/protocol.js';
+import { CORE_ACTIONS } from '../shared/methods/index.js';
 import { startCompare } from './compare.js';
 
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
 const live = (x) => x && x.status !== 'superseded' && x.status !== 'held';
 const SUPPORT = new Set(['may_lead_to', 'affects', 'requires', 'amplifies', 'dampens', 'evidence_for', 'varies', 'part_of']);
-const NEEDS_AGENT = new Set(['expand', 'critique', 'compare', 'connect', 'wildcard', 'tangible', 'backcast', 'scenarios']);
-const LABEL = { expand: 'Expand', critique: 'Critique', compare: 'Compare', connect: 'Connect', wildcard: 'Wildcard', tangible: 'Make tangible', backcast: 'Backcast', scenarios: 'Scenarios' };
+const PERSON_ONLY = new Set(['object', 'keep', 'prefer', 'comment']);
+const CORE_REPLIER = { assumption: 'critic', tension: 'critic', signal: 'scout', stakeholder: 'systems', consequence: 'systems' };
 
 export async function runAction(o, { kind, target, params = {}, actor, clientId }) {
   const { store } = o;
   const err = (message) => { o.emit(S2C.error, { message, clientId }); return { ok: false, error: message }; };
-  if (NEEDS_AGENT.has(kind) && store.settings.paused) {
+  const method = o.method;
+  const spec = o.serverMethod.actions?.[kind];
+  // The method decides which actions a session offers (a decision has no "Make tangible").
+  if (!method.actions.includes(kind) || (!CORE_ACTIONS.includes(kind) && !spec)) {
+    return err(`${kind} is not part of the ${method.name.toLowerCase()} method`);
+  }
+  const needsAgent = !PERSON_ONLY.has(kind) && kind !== 'keep';
+  if (needsAgent && store.settings.paused) {
     o.say('Paused. Resume to let the agents work on this.', { role: 'system' });
     return { ok: false, error: 'paused' };
   }
   const targets = [].concat(target ?? []).filter(Boolean);
   const t0 = targets[0];
-  if (['expand', 'critique', 'object', 'tangible', 'prefer', 'backcast', 'comment'].includes(kind) && !(store.node(t0) || store.edge(t0))) {
+  const needsTarget = ['expand', 'critique', 'object', 'prefer', 'comment'].includes(kind) || (spec?.target && !spec.targetOptional);
+  if ((needsTarget || (spec?.target && t0)) && !(store.node(t0) || store.edge(t0))) {
     return err(`${kind} needs a target that exists`);
   }
   // Preferences and keep decisions are not rounds of agent work.
@@ -67,46 +79,44 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
       const m = ask(`Connect: ${label(targets[0])} and ${label(targets[1])}`);
       return start('systems:connect', { prompt: m.id, user: user({ target: o.describe(targets[0]), extra: [`OTHER: ${o.describe(targets[1])}`], limit: 1, task: 'Propose ONE relationship from TARGET to OTHER (or the reverse), with its explanation, for review.' }) });
     }
-    case 'wildcard': {
-      const m = ask(params.text ? `Wildcard: ${params.text}` : 'Wildcard');
-      return start('scenarios:wildcard', { prompt: m.id, user: user({ limit: 1, extra: params.text ? [`WILDCARD: ${params.text}`] : [], task: params.text ? 'Use the WILDCARD the participant proposed; say how each scenario responds.' : 'Introduce one wildcard; say how each scenario responds.' }) });
-    }
-    case 'tangible': {
-      if (store.node(t0)?.type !== 'scenario') return err('Make tangible works on a scenario');
-      const m = ask(`Make tangible: ${label(t0)}`);
-      return start('narrator:tangible', { prompt: m.id, user: user({ target: o.describe(t0) + ` | ${store.node(t0).detail || ''}`, limit: 3, task: 'Make the TARGET scenario tangible: a fictional person, an ordinary day, an artefact.' }) });
-    }
     case 'prefer': {
       const r = store.apply({ opId: shortId('op'), actor, op: { type: 'prefer', id: t0, ...(typeof params.on === 'boolean' ? { on: params.on } : {}) } });
       return r.ok ? r : err(r.error);
-    }
-    case 'backcast': {
-      if (store.node(t0)?.type !== 'scenario') return err('Backcast works from a scenario');
-      const m = ask(`Backcast: ${label(t0)}`);
-      return start('strategist:backcast', { prompt: m.id, user: user({ target: o.describe(t0), limit: 5, task: 'Work back from the TARGET scenario to conditions, milestones and a first action next week.' }) });
-    }
-    case 'scenarios': {
-      const arcs = params.method === 'arcs';
-      const m = ask(arcs ? 'Scenarios: four arcs' : 'Scenarios: 2×2 of critical uncertainties');
-      return start(arcs ? 'scenarios:arcs' : 'scenarios:matrix', { prompt: m.id, user: user({ limit: arcs ? 4 : 6, task: arcs ? 'Sketch Dator’s four arcs.' : 'Build a fresh 2x2 with two different critical uncertainties.' }) });
     }
     case 'comment': {
       const text = String(params.text || '').trim();
       if (!text) return err('comment needs text');
       const m = ask(text);
       if (!params.ask) return { ok: true, message: m };
-      const agent = replier(store, t0);
+      const agent = replier(o, t0);
       return start(`${agent}:reply`, { prompt: m.id, user: user({ target: o.describe(t0), extra: [`COMMENT: ${text}`], limit: 2, task: 'Reply to the COMMENT on the TARGET.' }) });
     }
-    default: return err(`unknown action ${kind}`);
+    default:
+      if (spec) return methodAction(o, spec, { t0, params, ask, start, user, label, err });
+      return err(`unknown action ${kind}`);
   }
 }
 
-/** Which agent answers a comment, by the target's type. */
-function replier(store, id) {
-  const n = store.node(id);
+/** A method action from its spec (server/methods/<id>.js actions). */
+function methodAction(o, spec, { t0, params, ask, start, user, label, err }) {
+  const { store } = o;
+  const val = (v, ...args) => (typeof v === 'function' ? v(...args) : v);
+  const node = t0 && store.node(t0);
+  if (spec.target && t0 && node?.type !== spec.target) return err(spec.error || `${spec.target} needed`);
+  const ctx = { target: node ? t0 : null, settings: store.settings, method: o.method };
+  const task = val(spec.task, params, ctx);
+  const m = ask(val(spec.say, node ? label(t0) : '', params, ctx));
+  const limit = val(spec.limit, params, ctx);
+  const target = node ? o.describe(t0) + (spec.withDetail ? ` | ${node.detail || ''}` : '') : undefined;
+  return start(task, { prompt: m.id, user: user({ target, limit, extra: val(spec.extra, params, ctx) || [], task: val(spec.ask, params, ctx) }) });
+}
+
+/** Which agent answers a comment, by the target's type and the session's method. */
+function replier(o, id) {
+  const n = o.store.node(id);
   if (!n) return 'critic'; // links: the critic reads conditions
-  return { signal: 'scout', driver: 'scout', consequence: 'systems', stakeholder: 'systems', scenario: 'scenarios', uncertainty: 'scenarios', wildcard: 'scenarios', persona: 'narrator', artefact: 'narrator', action: 'strategist', tension: 'critic', assumption: 'critic' }[n.type] || 'systems';
+  const agent = o.serverMethod.replier?.[n.type] || CORE_REPLIER[n.type] || 'systems';
+  return o.method.agents.some((a) => a.id === agent) ? agent : 'systems';
 }
 
 // "I don't think that follows."
@@ -165,7 +175,7 @@ async function compare(o, { t0, params, actor, round, ask, err }) {
     o.say(`What should be true instead of “${clip(store.node(assumption).text, 80)}”?`, { round, anchor: assumption });
     return { ok: false, error: 'needs replacement' };
   }
-  // "Compare: what if the drill travels…": lower-case a leading article, keep names as typed.
+  // "Compare: what if the service comes to them…": lower-case a leading article, keep names as typed.
   const clause = replacement.replace(/^what if\s+/i, '').replace(/^(The|A|An|Every|Each|One|All|No|Some|Only|Most)\b/, (w) => w.toLowerCase());
   const m = ask(`Compare: what if ${clause}`);
   let started;

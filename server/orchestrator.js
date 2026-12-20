@@ -1,14 +1,20 @@
 // Orchestrator: one per session. Turns chat messages and branch actions into agent runs,
 // following the concept's "round from request to review":
-//   show the person's words at once -> start scout + systems in parallel with framing ->
-//   scenarios once a few consequences exist (or after ~4s) -> critic as soon as causal links
-//   exist (and once more on the last batch) -> a short hand-back message with buttons.
+//   show the person's words at once -> start the session method's perspectives in parallel with
+//   framing (server/methods/<id>.js `plan`: futures runs scout + systems at once and scenarios once a
+//   few consequences exist; decision runs options, then consequences and a pre-mortem per option,
+//   then a recommendation; research runs hypotheses, then evidence, implications and tests, then
+//   findings) -> the Critic as soon as causal links exist (and once more on the last batch) -> a short
+//   hand-back message with buttons.
 // People steer: pause() aborts every stream at once; human edits stay protected (the store
 // enforces it); late lines that lean on a revised premise are applied as 'held'.
+// The method is read from settings.method at the start of every round and action.
 
 import { AGENTS, S2C, isCausal, shortId, nowIso } from '../shared/protocol.js';
-import { AgentRun, agentAuthor, plural } from './agents.js';
-import { SYSTEM, userPrompt } from './prompts.js';
+import { methodOf, draftStatus } from '../shared/methods/index.js';
+import { AgentRun, agentAuthor, countLabel } from './agents.js';
+import { systemPrompt, userPrompt } from './prompts.js';
+import { serverMethod, DEFAULT_EXTRA } from './methods/index.js';
 import { runAction } from './actions.js';
 
 const ORCH = agentAuthor('orchestrator');
@@ -38,6 +44,10 @@ export class Orchestrator {
     this.actionRuns = new Map();  // task key -> latest run (a new focus cancels the old one)
     this.stats = { rejected: 0, accepted: 0, dropped: 0, bad: 0 };
   }
+
+  /** The session's method pack (shared) and its server half. */
+  get method() { return methodOf(this.store.settings); }
+  get serverMethod() { return serverMethod(this.store.settings); }
 
   // ------------------------------------------------------------------------------------------
   // Chat messages
@@ -83,9 +93,11 @@ export class Orchestrator {
     if (isFirst) {
       this.metrics = { sentAt: Date.now(), firstContributionMs: null, firstDraftMs: null };
       this.emitMetrics();
+      // The seed sits at the top of the axis: at "now" on a time axis, the first stop on a stages axis.
+      const axis = this.method.axis.kind === 'stages' ? { stage: 0 } : { year: this.store.settings.now };
       const r = this.store.apply({
         opId: `idea:${msg.id}`, actor, prompt: msg.id, round,
-        op: { type: 'add_node', node: { id: 'idea', type: 'idea', text: clip(text, 300), year: this.store.settings.now, author: actor } },
+        op: { type: 'add_node', node: { id: 'idea', type: 'idea', text: clip(text, 300), ...axis, author: actor } },
       });
       if (r.ok) { msg.contributions = ['idea']; msg.anchor = 'idea'; this.upsert(msg); }
       else this.emit(S2C.error, { message: r.error, clientId });
@@ -104,6 +116,7 @@ export class Orchestrator {
 
   /** "…by 2040?" sets the horizon when it is later than now (an agent may change settings). */
   adoptHorizon(text) {
+    if (this.method.axis.kind !== 'time') return;
     const m = text.match(/\b(?:by|in|until)\s+(2\d{3})\b/i);
     const year = m && +m[1];
     const { now, horizon } = this.store.settings;
@@ -125,7 +138,11 @@ export class Orchestrator {
 
   describe(id) {
     const n = this.store.node(id);
-    if (n) return `${id} [${n.type}] ${n.text}${n.year ? ` (${n.year})` : ''}`;
+    if (n) {
+      const axis = this.method.axis;
+      const where = axis.kind === 'stages' ? (Number.isInteger(n.stage) ? ` (stage ${n.stage}: ${axis.stops[n.stage]})` : '') : (n.year ? ` (${n.year})` : '');
+      return `${id} [${n.type}] ${n.text}${where}`;
+    }
     const e = this.store.edge(id);
     if (e) return `${id} link: "${this.store.node(e.from)?.text}" -${e.verb}-> "${this.store.node(e.to)?.text}"${e.because ? ` | because: ${e.because}` : ''}`;
     return id;
@@ -202,7 +219,7 @@ export class Orchestrator {
 
   async runRound({ round, question, focus = [], prompt, kind, extraIndex = 0 }) {
     const ctl = new AbortController();
-    const R = { round, ctl, question, focus, prompt, kind, extraIndex, created: [], causal: [], consequences: 0, suggestions: [], frame: null };
+    const R = { round, ctl, question, focus, prompt, kind, extraIndex, created: [], causal: [], consequences: 0, counts: {}, done: new Set(), planned: new Set(), suggestions: [], frame: null };
     this.current = R;
     const signal = ctl.signal;
     this.emit(S2C.round, { round, state: 'started', question, focus });
@@ -212,37 +229,25 @@ export class Orchestrator {
       const e = this.store.edge(id);
       if (e && isCausal(e.verb) && e.branch === 'main') { R.causal.push(id); R.wake?.(); }
       const n = this.store.node(id);
-      if (n?.type === 'consequence') { R.consequences++; R.wake?.(); }
+      if (n) {
+        R.counts[n.type] = (R.counts[n.type] || 0) + 1;
+        if (n.type === 'consequence') R.consequences++;
+        R.wake?.();
+      }
     };
     const common = { round, prompt, signal, onItem, focusIds: focus };
-    const tasks = [];
+    const sm = this.serverMethod;
 
-    // 1. Framing (smart) runs alongside the first proposals instead of before them.
-    if (kind !== 'extra') {
-      tasks.push(this.runAgent({ ...common, task: 'orchestrator:frame', user: this.userFor({ question, focus, task: 'Frame this round.' }) })
-        .then((run) => { if (run?.said) R.frame = run.said; }));
-    }
-    // 2. Scout and Systems start immediately.
-    if (kind !== 'extra') {
-      tasks.push(this.runAgent({ ...common, task: 'scout:signals', user: this.userFor({ question, focus, limit: 6, task: 'Find 2-3 signals relevant to the idea and question, from different STEEP areas, each with the driver it is evidence for.' }) }));
-    }
-    const sysTask = kind === 'extra' ? 'systems:round' : 'systems:consequences';
-    const sysAsk = kind === 'extra'
-      ? `Open a second ring: trace effects of the FOCUS consequences, and where honest one feedback loop.`
-      : focus.length ? 'Trace consequences of the QUESTION for the FOCUS items: first ring, then a second ring.' : 'Trace the first ring of consequences of the idea, then a second ring from them.';
-    const sysFocus = kind === 'extra' ? this.frontier() : focus;
-    tasks.push(this.runAgent({ ...common, focusIds: sysFocus, task: sysTask, user: this.userFor({ question, focus: sysFocus, limit: kind === 'extra' ? 4 : 5, task: sysAsk, extra: sysFocus.length ? [`FOCUS: ${sysFocus.join(', ')}`] : [] }) }));
+    // The method's plan for this kind of round. A draft's extra round opens a second ring.
+    let steps;
+    if (kind === 'extra') steps = [sm.extra || DEFAULT_EXTRA];
+    else if (kind === 'first') steps = sm.plan.filter((st) => st.first !== false);
+    else steps = sm.plan.filter((st) => st.followup || (st.once && !this.hasLive(st.once)));
+    steps = steps.filter((st) => !(st.once && kind !== 'extra' && this.hasLive(st.once)));
+    for (const st of steps) R.planned.add(st.task);
+    const tasks = steps.map((st) => this.runStep(st, R, common));
 
-    // 3. Scenarios: once a few consequences exist, or after a few seconds.
-    const hasScenarios = [...this.store.nodes.values()].some((n) => n.type === 'scenario' && live(n) && n.branch === 'main');
-    if (kind !== 'extra' && !hasScenarios) {
-      tasks.push(this.waitFor(R, () => R.consequences >= this.options.scenariosAfterConsequences, this.options.scenariosAfterMs).then(() => {
-        if (signal.aborted) return null;
-        return this.runAgent({ ...common, task: 'scenarios:matrix', user: this.userFor({ question: R.frame || question, focus, limit: 6, task: `Build a 2x2 of two independent critical uncertainties and sketch all four scenarios at ${this.store.settings.horizon}.` }) });
-      }));
-    }
-
-    // 4. Critic: as soon as the first causal links exist; again on the last batch.
+    // The Critic: as soon as the first causal links exist; again on the last batch.
     const critic = this.waitFor(R, () => R.causal.length > 0, 20000).then(async () => {
       if (signal.aborted || !R.causal.length) return;
       await this.sleep(this.options.criticDelayMs, signal);
@@ -257,6 +262,52 @@ export class Orchestrator {
     await this.closeRound(R);
   }
 
+  /** A live main node of this type exists. */
+  hasLive(type) {
+    for (const n of this.store.nodes.values()) if (n.type === type && live(n) && n.branch === 'main') return true;
+    return false;
+  }
+
+  /** A plan value that may name an orchestrator option ('scenariosAfterMs') instead of a number. */
+  opt(v) { return typeof v === 'string' ? this.options[v] : v; }
+
+  /** Has a plan step's wait condition been met: its item counts this round, or its tasks finished. */
+  waitMet(wait, R) {
+    if (wait.types && Object.entries(wait.types).every(([t, k]) => (R.counts[t] || 0) >= this.opt(k))) return true;
+    if (wait.tasks && wait.tasks.every((t) => R.done.has(t) || !R.planned.has(t))) return true;
+    return false;
+  }
+
+  /** Ids a step works on: the round's focus, the frontier, or the live nodes of some types. */
+  stepFocus(st, R) {
+    if (st.focus === 'frontier') return this.frontier();
+    if (st.focus && st.focus.types) {
+      const want = new Set(st.focus.types);
+      const ids = [...this.store.nodes.values()].filter((n) => want.has(n.type) && live(n) && n.branch === 'main').map((n) => n.id);
+      return [...new Set([...R.focus, ...ids])].slice(0, 10);
+    }
+    return R.focus;
+  }
+
+  /** Run one plan step: wait for its condition, then start its agent with the step's task text. */
+  async runStep(st, R, common) {
+    const signal = R.ctl.signal;
+    if (st.wait) {
+      await this.waitFor(R, () => this.waitMet(st.wait, R), this.opt(st.wait.ms) ?? 6000);
+      if (signal.aborted) { R.done.add(st.task); return null; }
+    }
+    const focusIds = this.stepFocus(st, R);
+    const ctx = { settings: this.store.settings, method: this.method, focus: focusIds, round: R };
+    const ask = typeof st.ask === 'function' ? st.ask(ctx) : st.ask;
+    const extra = st.showFocus && focusIds.length ? [`FOCUS: ${focusIds.join(', ')}`] : [];
+    const question = st.useFrame ? (R.frame || R.question) : R.question;
+    const run = await this.runAgent({ ...common, focusIds, task: st.task, limit: st.limit, user: this.userFor({ question, focus: focusIds, limit: st.limit, task: ask, extra }) });
+    if (st.task === 'orchestrator:frame' && run?.said) R.frame = run.said;
+    R.done.add(st.task);
+    R.wake?.();
+    return run;
+  }
+
   uncritiqued(R) {
     return R.causal.filter((id) => !this.critiqued.has(id) && live(this.store.edge(id)) && this.store.edge(id).author?.id !== 'critic');
   }
@@ -269,14 +320,19 @@ export class Orchestrator {
     await this.runAgent({ ...common, task: 'critic:links', user: this.userFor({ question: R.frame || R.question, focus: ids, limit: 3, links, task: 'Find the tacit premises of these new LINKS (2-3), and at most one challenge.' }) });
   }
 
-  /** Resolve when cond() holds (checked on each round item) or after ms. */
+  /**
+   * Resolve when cond() holds (checked on each round item and when a step finishes) or after ms.
+   * Waiters are kept in a set: several plan steps can wait at once and each leaves on its own.
+   */
   waitFor(R, cond, ms) {
     return new Promise((resolve) => {
       if (cond()) return resolve();
-      const prev = R.wake;
+      R.waiters ??= new Set();
+      const check = () => { if (cond()) done(); };
       const t = this.timer(() => { done(); }, ms);
-      const done = () => { clearTimeout(t); this.timers.delete(t); R.wake = prev; resolve(); };
-      R.wake = () => { prev?.(); if (cond()) done(); };
+      const done = () => { clearTimeout(t); this.timers.delete(t); R.waiters.delete(check); resolve(); };
+      R.waiters.add(check);
+      R.wake ??= () => { for (const w of [...R.waiters]) w(); };
       R.ctl.signal.addEventListener('abort', done, { once: true });
     });
   }
@@ -317,21 +373,22 @@ export class Orchestrator {
       const res = await this.llm.streamLines({
         model: 'smart', agent: 'orchestrator:summary', maxTokens: 500, temperature: 0.4, firstTokenMs: 3500,
         signal: AbortSignal.any([R.ctl.signal, AbortSignal.timeout(this.options.summaryBudgetMs)]),
-        system: SYSTEM.orchestrator_summary(this.store.settings),
+        system: systemPrompt('summary', this.store.settings),
         user: this.userFor({ question: R.frame || R.question, focus: ids.slice(0, 20), task: 'Summarise this round for the group.' }),
         onLine: (l) => readSummaryLine(l, parts, suggestions),
       });
       if (res.error) this.log.warn?.('[orchestrator] summary failed:', res.error);
-      else if (!parts.say) this.log.warn?.('[orchestrator] summary had no say line:', clip(res.text || '', 300));
+      else if (!parts.say && !salvageSummary(res.text, parts)) this.log.warn?.('[orchestrator] summary had no say line:', clip(res.text || '', 300));
     }
     if (R.ctl.signal.aborted) return;
     const counts = {};
     for (const id of ids) { const t = this.store.node(id).type; counts[t] = (counts[t] || 0) + 1; }
-    if (!parts.say) parts.say = ids.length ? `Added ${Object.entries(counts).map(([t, k]) => plural(k, t)).join(', ')}.` : 'Nothing new this round.';
+    if (!parts.say) parts.say = ids.length ? `Added ${Object.entries(counts).map(([t, k]) => countLabel(k, t, this.method)).join(', ')}.` : 'Nothing new this round.';
     const actions = this.buttons(suggestions, R);
     const text = [parts.say, parts.tension && `Unresolved: ${parts.tension}`, parts.next].filter(Boolean).join(' ');
-    const scenario = ids.find((id) => this.store.node(id)?.type === 'scenario');
-    this.say(text, { round: R.round, actions, contributions: ids, anchor: scenario || ids[0] });
+    const hbType = this.serverMethod.handback?.type;
+    const highlight = hbType && ids.find((id) => this.store.node(id)?.type === hbType);
+    this.say(text, { round: R.round, actions, contributions: ids, anchor: highlight || ids[0] });
     this.emit(S2C.round, { round: R.round, state: 'done', question: R.question, summary: text });
     if (this.current === R) this.current = null;
 
@@ -355,9 +412,14 @@ export class Orchestrator {
       const a = this.mostLeanedOn();
       if (a) actions.push({ kind: 'compare', label: 'Compare', params: { target: a.id, replacement: '' } });
     }
-    const tan = suggestions.find((s) => s.kind === 'tangible' && node(s.target)?.type === 'scenario' && live(node(s.target)));
-    const sc = tan?.target || R.created.find((id) => node(id)?.type === 'scenario');
-    if (sc) actions.push({ kind: 'tangible', label: clip(tan?.label || `Make tangible: ${node(sc).text}`, 48), params: { target: sc } });
+    // The method's next step on one of its own items (futures: Make tangible on a scenario;
+    // decision: a pre-mortem on an option; research: a test for a hypothesis).
+    const hb = this.serverMethod.handback;
+    if (hb) {
+      const pick = suggestions.find((s) => s.kind === hb.kind && node(s.target)?.type === hb.type && live(node(s.target)));
+      const id = pick?.target || R.created.find((x) => node(x)?.type === hb.type && live(node(x)));
+      if (id) actions.push({ kind: hb.kind, label: clip(pick?.label || hb.label(node(id)), 48), params: { target: id } });
+    }
     return actions;
   }
 
@@ -442,26 +504,28 @@ export class Orchestrator {
     this.draftTimer.unref?.();
   }
 
-  /** What the first draft still lacks (concept: "What the first minute should deliver"). */
+  /** What the first draft still lacks, by the session method's draft definition (shared/methods). */
   draftMissing() {
-    const nodes = [...this.store.nodes.values()].filter((n) => live(n) && n.branch === 'main');
-    const edges = [...this.store.edges.values()].filter((e) => live(e) && e.branch === 'main');
-    const type = (id) => this.store.node(id)?.type;
-    const missing = [];
-    // "A draft awaiting evidence counts as incomplete": a search lead is not yet a supporting passage.
-    if (!nodes.some((n) => n.type === 'signal' && n.source?.passage)) missing.push('a signal with a supporting passage');
-    if (!edges.some((e) => isCausal(e.verb) && type(e.from) === 'consequence' && type(e.to) === 'consequence')) missing.push('a chain of two consequences');
-    const byYear = {};
-    for (const n of nodes) if (n.type === 'scenario' && n.year) byYear[n.year] = (byYear[n.year] || 0) + 1;
-    if (!Object.values(byYear).some((k) => k >= 4)) missing.push('four scenario sketches at a common horizon');
-    const challenged = edges.some((e) => e.verb === 'contradicts' && type(e.to) === 'assumption')
-      || nodes.some((n) => n.type === 'assumption' && (n.objections?.length || (n.inferred && edges.some((e) => e.verb === 'rests_on' && e.to === n.id))));
-    if (!challenged) missing.push('a challenge to an explicit assumption');
-    return missing;
+    return draftStatus(this.store, this.method).missing;
   }
 }
 
 /** Accept the summary in the asked shape ({"t":"say","text"}) or as keyed fields ({"say": …}). */
+/**
+ * Rescue say/tension/next from a summary the model merged into one malformed object
+ * ({"t":"say","text":"…","t":"tension":"…"}). Returns true when a say was found.
+ */
+export function salvageSummary(raw, parts) {
+  if (typeof raw !== 'string' || !raw) return false;
+  const re = /"(say|tension|next)"\s*[,:]\s*(?:"text"\s*:\s*)?"((?:[^"\\]|\\.)*)"/g;
+  for (const [, k, v] of raw.matchAll(re)) {
+    let text = v;
+    try { text = JSON.parse(`"${v}"`); } catch { /* keep the raw text */ }
+    if (text.trim() && !parts[k]) parts[k] = text.trim();
+  }
+  return !!parts.say;
+}
+
 function readSummaryLine(l, parts, suggestions) {
   const text = (v) => (typeof v === 'string' ? v.trim() : '');
   if (['say', 'tension', 'next'].includes(l.t) && text(l.text)) parts[l.t] = text(l.text);

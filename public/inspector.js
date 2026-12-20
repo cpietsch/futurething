@@ -1,9 +1,13 @@
 // Inspector: a quiet floating card in the map for the selected node or edge. Shows what the item
 // claims, what it rests on and who disputes or prefers it, plus the branch controls that fit its type.
 import { VERB_LABEL, BANDS, isCausal, AGENTS } from '/shared/protocol.js';
+import { methodOf, preferable, axisLabel, agentOf } from '/shared/methods/index.js';
 import { h, clear, typeLabel, truncate } from './ui/dom.js';
 
-const CAN_EXPAND = new Set(['idea', 'assumption', 'signal', 'driver', 'stakeholder', 'consequence', 'uncertainty', 'tension', 'action', 'wildcard']);
+const CAN_EXPAND = new Set([
+  'idea', 'assumption', 'signal', 'driver', 'stakeholder', 'consequence', 'uncertainty', 'tension', 'action', 'wildcard',
+  'criterion', 'option', 'risk', 'recommendation', 'hypothesis', 'test', 'finding',
+]);
 
 /**
  * @param {HTMLElement} mapEl
@@ -22,6 +26,7 @@ export function createInspector(mapEl, o) {
 
   let id = null;
   let shown = null;   // the item object last rendered (reference compare)
+  let shownMethod = null;
   let form = null;    // 'edit' | 'object' | 'compare' | 'comment' | 'wildcard' | 'band' | null
   let pendingBand = null;
 
@@ -44,8 +49,10 @@ export function createInspector(mapEl, o) {
     const it = id && store.item(id);
     if (!it) { card.hidden = true; return; }
     card.hidden = false;
-    if (it === shown) return;
+    const methodId = store.state.settings.method;
+    if (it === shown && methodId === shownMethod) return;
     shown = it;
+    shownMethod = methodId;
     const isEdge = !!it.from;
     renderHead(it, isEdge);
     clear(info);
@@ -56,7 +63,7 @@ export function createInspector(mapEl, o) {
   // ---- header & info ----------------------------------------------------------------------------
   function renderHead(it, isEdge) {
     clear(head);
-    const kind = isEdge ? `link · ${VERB_LABEL[it.verb] || it.verb}` : typeLabel(it.type);
+    const kind = isEdge ? `link · ${VERB_LABEL[it.verb] || it.verb}` : typeLabel(it.type, store.state.settings);
     const preferred = (it.prefs || []).length > 0;
     const status = statusText(it);
     head.append(
@@ -76,9 +83,11 @@ export function createInspector(mapEl, o) {
   }
 
   function byline(it) {
+    const st = store.state.settings;
     const a = it.author;
-    const who = a ? (a.kind === 'agent' ? (AGENTS[a.id]?.name || a.name) : a.name) : 'unknown';
-    return h('span', { class: 'mono dim' }, `by ${who} · v${it.version || 1}${it.year ? ' · ' + it.year : ''}`);
+    const who = a ? (a.kind === 'agent' ? (agentOf(a.id, st)?.name || AGENTS[a.id]?.name || a.name) : a.name) : 'unknown';
+    const where = it.from ? '' : axisLabel(it, st);
+    return h('span', { class: 'mono dim' }, `by ${who} · v${it.version || 1}${where ? ' · ' + where : ''}`);
   }
 
   function itemLink(refId, extraClass = '') {
@@ -171,6 +180,9 @@ export function createInspector(mapEl, o) {
   // ---- controls -----------------------------------------------------------------------------------
   function renderControls(it, isEdge) {
     clear(controls);
+    const st = store.state.settings;
+    const m = methodOf(st);
+    const has = (a) => m.actions.includes(a);
     const t = it.type;
     const b = (label, fn, testid) => h('button', { type: 'button', class: 'btn-small', 'data-testid': testid || `ctl-${label.toLowerCase().replace(/\W+/g, '-')}`, onclick: fn }, label);
     const act = (kind, params) => () => o.action(kind, it.id, params);
@@ -181,12 +193,22 @@ export function createInspector(mapEl, o) {
     if (t === 'assumption' || (isEdge && isCausal(it.verb))) list.push(b('Compare', () => setForm('compare')));
     list.push(b('Object', () => setForm('object')));
     list.push(b('Connect', () => o.onConnect(it.id)));
-    if (t === 'scenario') {
+    if (!isEdge && (preferable(m).includes(t) || preferable().includes(t))) {
       list.push(b(mine ? 'Unprefer ★' : 'Prefer ★', () => o.op({ type: 'prefer', id: it.id, on: !mine }), 'ctl-prefer'));
-      list.push(b('Make tangible', act('tangible')));
-      list.push(b('Backcast', act('backcast')));
-      list.push(b('Wildcard', () => setForm('wildcard')));
     }
+    if (t === 'scenario') {
+      if (has('tangible')) list.push(b('Make tangible', act('tangible')));
+      if (has('backcast')) list.push(b('Backcast', act('backcast')));
+      if (has('wildcard')) list.push(b('Wildcard', () => setForm('wildcard')));
+    }
+    if (t === 'idea' && has('scenarios')) list.push(b('Scenarios', () => o.action('scenarios', undefined, { method: 'matrix' }), 'ctl-scenarios'));
+    if (t === 'option' && has('premortem')) list.push(b('Pre-mortem', act('premortem'), 'ctl-premortem'));
+    if (t === 'idea' && has('options')) list.push(b('Options', () => o.action('options'), 'ctl-options'));
+    if ((t === 'idea' || t === 'option' || t === 'criterion') && has('weigh')) list.push(b('Weigh', () => o.action('weigh'), 'ctl-weigh'));
+    if ((t === 'idea' || t === 'option' || t === 'criterion') && has('recommend')) list.push(b('Recommend', () => o.action('recommend'), 'ctl-recommend'));
+    if (t === 'hypothesis' && has('design-test')) list.push(b('Design a test', act('design-test'), 'ctl-design-test'));
+    if (t === 'idea' && has('hypotheses')) list.push(b('Hypotheses', () => o.action('hypotheses'), 'ctl-hypotheses'));
+    if ((t === 'idea' || t === 'hypothesis' || t === 'signal') && has('synthesise')) list.push(b('Synthesise', () => o.action('synthesise'), 'ctl-synthesise'));
     if (t === 'assumption' && it.inferred) {
       list.push(b('Confirm', () => o.op({ type: 'update_node', id: it.id, patch: { inferred: false, status: 'accepted' }, baseVersion: it.version })));
       list.push(b('Dismiss', () => o.op({ type: 'supersede', id: it.id, kind: 'node' })));

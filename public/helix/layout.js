@@ -4,6 +4,7 @@
 // what people are already reading. Everything is deterministic (id hashes, no Math.random).
 
 import { familyOf, STRAND_OF_FAMILY, BANDS } from '../../shared/protocol.js';
+import { methodOf, axisPos } from '../../shared/methods/index.js';
 import { RAD, TH, STRAND_OFF, cyl, hash01, clamp, edgeCurve, TAU, tubeRadius } from './geometry.js';
 
 const BAND_R = { probable: 165, plausible: 205, possible: 248, preposterous: 292 };
@@ -21,6 +22,24 @@ export function tOfYear(year, settings, id = '') {
   return clamp((year - now) / Math.max(1, horizon - now), 0.03, 1);
 }
 
+/** node -> t on the method's axis, or null when unplaced (inherits from parent or goes to the tray). */
+export function tOfNode(node, settings) {
+  if (!node) return null;
+  if (node.id === 'idea' || node.type === 'idea') return 0;
+  const m = methodOf(settings);
+  if (m.axis.kind === 'stages') {
+    const pos = axisPos(node, settings, m);
+    if (pos == null) return null;
+    // Stage 0 items sit near the top just below the seed, with a small deterministic spread
+    // so multiple criteria / facts / stakeholders do not stack on top of the seed.
+    if (pos <= 0) return 0.035 + 0.05 * hash01(node.id || '', 7);
+    const stops = Math.max(2, (m.axis.stops || []).length);
+    const jitter = (hash01(node.id || '', 13) - 0.5) * Math.min(0.06, 0.25 / (stops - 1));
+    return clamp(pos + jitter, 0.04, 1);
+  }
+  return Number.isFinite(node.year) ? tOfYear(node.year, settings, node.id) : null;
+}
+
 export function createLayout() {
   const cache = new Map(); // id -> place (with .sig)
   let lastSettingsKey = '';
@@ -30,7 +49,9 @@ export function createLayout() {
    * Place: { id, t, a, r, x, y, z, strand, on, depth, port?: {t,a,r,x,y,z}, parent, scenario }
    */
   function compute(nodes, edges, settings) {
-    const sKey = `${settings.now}|${settings.horizon}`;
+    const s = settings || {};
+    const m = methodOf(s);
+    const sKey = `${m.id}|${s.now}|${s.horizon}`;
     if (sKey !== lastSettingsKey) { cache.clear(); lastSettingsKey = sKey; }
 
     const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -86,19 +107,22 @@ export function createLayout() {
       const n = byId.get(id);
       const parentId = id === 'idea' ? null : parentOf(id);
       const parent = parentId ? places.get(parentId) : null;
-      let year = Number.isFinite(n.year) ? n.year : null;
-      if (id === 'idea') year = settings.now;
-      if (year == null && !parent) { tray.push(id); continue; }
-      const sig = [on.has(id), strand.get(id), year, n.type, n.band || '', n.branch || 'main', parentId,
+      const isStages = m.axis.kind === 'stages';
+      let year = !isStages && Number.isFinite(n.year) ? n.year : null;
+      let stage = isStages && Number.isInteger(n.stage) ? n.stage : null;
+      if (id === 'idea') { if (isStages) stage = 0; else year = s.now; }
+      const placed = isStages ? stage != null : year != null;
+      if (!placed && !parent) { tray.push(id); continue; }
+      const sig = [m.id, on.has(id), strand.get(id), isStages ? stage : year, n.type, n.band || '', n.branch || 'main', parentId,
         parent ? `${parent.t.toFixed(3)},${parent.a.toFixed(3)},${parent.r.toFixed(1)}` : ''].join('|');
       const hit = cache.get(id);
       let p;
       if (hit && hit.sig === sig) p = { ...hit, node: n };
       else {
-        p = { id, sig, year, parentId, on: on.has(id), strand: strand.get(id), node: n, t: 0, a: 0, r: 0, depth: 0 };
+        p = { id, sig, year, stage, parentId, on: on.has(id), strand: strand.get(id), node: n, t: 0, a: 0, r: 0, depth: 0 };
         occupied.delete(id); onStrandTs.ground.delete(id); onStrandTs.future.delete(id);
-        provisional(p, parent, settings);
-        place(p, parent, settings, [...occupied.values()], onStrandTs);
+        provisional(p, parent, s);
+        place(p, parent, s, [...occupied.values()], onStrandTs);
         finish(p);
         cache.set(id, strip(p));
       }
@@ -117,7 +141,8 @@ function strip(p) { const { node, ...rest } = p; return rest; }
 function provisional(p, parent, settings) {
   const n = p.node;
   if (p.id === 'idea') { p.t = 0; p.a = 0; p.r = 0; return; }
-  p.t = p.year != null ? tOfYear(p.year, settings, p.id) : clamp((parent?.t ?? 0) + 0.035, 0.03, 1);
+  const ownT = tOfNode(n, settings);
+  p.t = ownT != null ? ownT : clamp((parent?.t ?? 0) + 0.035, 0.03, 1);
   if (n.type === 'scenario') p.t = clamp(p.t, 0.9, 1) - 0.045 * (hash01(p.id, 3) > 0.5 ? 1 : 0);
   if (p.on) { p.a = TH(p.t) + STRAND_OFF[p.strand]; p.r = RAD(p.t); p.depth = 0; }
   else { p.a = parent ? parent.a : hash01(p.id) * TAU; p.r = 200; p.depth = parent ? (parent.on || parent.id === 'idea' ? 1 : parent.depth + 1) : 1; }

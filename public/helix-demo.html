@@ -7,6 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./ui/map-controls.css">
 <script type="importmap">
 { "imports": { "three": "/vendor/three/three.module.js", "three/addons/": "/vendor/three/addons/" } }
 </script>
@@ -22,6 +23,8 @@
   #out { color: #D2CABB; font-size: 15px; min-height: 3em; }
   main { position: relative; flex: 1; min-width: 0; overflow: hidden; }
   .hint { position: absolute; top: 28px; left: 24px; z-index: 2; pointer-events: none; }
+  .map-nav { position: absolute; top: 16px; right: 24px; z-index: 30; display: flex; align-items: center; gap: 24px; }
+  .zoom-readout { color: #A39A8C; }
 </style>
 </head>
 <body>
@@ -37,22 +40,53 @@
       <button id="motion">Reduced motion: off</button>
       <button id="frame">Show the night van</button>
     </div>
+    <span class="mono zoom-readout" id="zoom-readout" aria-live="polite"></span>
+    <span class="mono">V 3D / 2D · + − zoom · 0 fit · 1–4 levels</span>
     <div id="out" aria-live="polite"></div>
   </aside>
   <main id="map" aria-label="Map">
-    <span class="mono hint">Drag to turn · Scroll to travel in time</span>
+    <span class="mono hint" id="hint">Drag to turn · Scroll to travel in time · Pinch to zoom</span>
+    <nav class="map-nav" aria-label="Map form"></nav>
   </main>
 </div>
 <script type="module">
   import { createHelix } from './helix.js';
   import { fixture, stress } from './helix/fixture.js';
+  import { createFormSwitch, initialForm, rememberForm, HINT } from './ui/form-switch.js';
+  import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
+  import { attachMapKeys } from './ui/map-keys.js';
 
   const params = new URLSearchParams(location.search);
   const out = document.getElementById('out');
   let state = { nodes: [], edges: [], settings: fixture.settings, selection: [] };
   let reduced = params.has('reduced');
-  const helix = createHelix(document.getElementById('map'), {
+  const mapEl = document.getElementById('map');
+  const hint = document.getElementById('hint');
+  const readout = document.getElementById('zoom-readout');
+  let form = initialForm();
+  // the same map controls as the app: 3D | 2D, the zoom control, the shortcuts
+  const formSwitch = createFormSwitch({ onChange: (m) => setForm(m) });
+  mapEl.querySelector('.map-nav').append(formSwitch.el);
+  // zoom about the selected item when it is on screen (as the app does), else about the centre
+  const anchor = () => { const id = state.selection[0]; const q = id && helix.project(id); return q && q.visible && !q.cluster ? { x: q.x, y: q.y } : undefined; };
+  const zoomBy = (f) => helix.zoomBy?.(f, { anchor: anchor() });
+  const zoomToLevel = (id) => { const a = anchor(); if (a && helix.setZoom) helix.setZoom(zoomCtl.levelZoom[id], { anchor: a }); else helix.zoomToLevel?.(id); };
+  const zoomCtl = createZoomControl(mapEl, { onZoomBy: zoomBy, onLevel: zoomToLevel, onFit: () => helix.fit?.() });
+  function reflectForm(m) { form = m === '2d' ? '2d' : '3d'; formSwitch.set(form); hint.textContent = HINT[form]; }
+  function setForm(m) { if (!helix.setMode) return; helix.setMode(m, { animate: !reduced }); reflectForm(m); rememberForm(form); }
+  function showZoom(z) { if (!z) return; zoomCtl.update(z); readout.textContent = `zoom ${z.z.toFixed(2)} · ${z.level}`; }
+  attachMapKeys({
+    step: ZOOM_STEP,
+    toggleForm: () => setForm(form === '2d' ? '3d' : '2d'),
+    zoomBy, fit: () => helix.fit?.(),
+    level: (i) => { const lv = zoomCtl.levels[i]; if (lv) zoomToLevel(lv.id); },
+  });
+  const helix = createHelix(mapEl, {
     reducedMotion: reduced,
+    mode: form,
+    onZoom: showZoom,
+    onMode: (m) => { reflectForm(m); rememberForm(form); },
+    onAction: ({ kind, id }) => { out.textContent = `${kind} · ${id} (the app routes this like the inspector's ${kind} button)`; },
     onSelect(hit) {
       state.selection = hit ? [hit.id] : [];
       helix.select(state.selection);
@@ -62,6 +96,10 @@
     onHover(hit) { document.body.dataset.hover = hit ? hit.id : ''; },
   });
   window.helix = helix;
+  if (typeof helix.setMode === 'function') { if ((helix.mode || '3d') !== form) helix.setMode(form, { animate: false }); reflectForm(helix.mode || form); }
+  else { formSwitch.el.hidden = true; reflectForm('3d'); }
+  if (typeof helix.getZoom === 'function') showZoom(helix.getZoom());
+  else zoomCtl.el.hidden = true;
 
   let timers = [];
   function show(data) { timers.forEach(clearTimeout); timers = []; state = { ...data, selection: state.selection }; helix.update(state); }

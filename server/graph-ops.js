@@ -5,11 +5,15 @@
 // check() runs only on live ops; replay calls run() alone on logged (already normalised) envelopes.
 
 import {
-  NODE_TYPES, VERBS, isCausal, STATUSES, BANDS, SOURCE_STATES, PHASES, INTENTS, MODES, DEFAULT_SETTINGS, shortId,
+  NODE_TYPES, VERBS, isCausal, STATUSES, BANDS, SOURCE_STATES, INTENTS, MODES, DEFAULT_SETTINGS, shortId,
 } from '../shared/protocol.js';
+import { METHODS, methodOf, phaseIds, preferable, typeInfo } from '../shared/methods/index.js';
 import { walk } from './compare.js';
 
-const NODE_PATCH = ['text', 'detail', 'year', 'band', 'bandReason', 'status', 'inferred', 'source'];
+// NODE_TYPES is the union of every method pack's types: a node made under one method stays valid
+// (and editable) after the session switches to another.
+const NODE_PATCH = ['text', 'detail', 'year', 'stage', 'band', 'bandReason', 'status', 'inferred', 'source'];
+const MAX_STAGE = Math.max(...Object.values(METHODS).map((m) => (m.axis.stops || []).length)) - 1;
 const EDGE_PATCH = ['because', 'verb', 'assumptions', 'evidence', 'status'];
 const SETTINGS_KEYS = Object.keys(DEFAULT_SETTINGS);
 const AGENT_STATUSES = ['proposed', 'held'];
@@ -33,6 +37,14 @@ function normYear(y) {
   if (isStr(y) && /^-?\d{1,4}$/.test(y.trim())) y = Number(y.trim());
   if (typeof y !== 'number' || !Number.isFinite(y)) return { ok: false };
   return { ok: true, value: Math.round(y) };
+}
+
+/** Stage index on a stages axis: a non-negative integer (numeric strings accepted). */
+function normStage(v) {
+  if (v === undefined || v === null) return { ok: true, value: v };
+  if (isStr(v) && /^\d{1,2}$/.test(v.trim())) v = Number(v.trim());
+  if (!Number.isInteger(v) || v < 0 || v > Math.max(0, MAX_STAGE)) return { ok: false };
+  return { ok: true, value: v };
 }
 
 /** Source states follow the evidence rules: a lead without a passage stays unverified,
@@ -174,6 +186,9 @@ export const HANDLERS = {
       const y = normYear(n.year);
       if (!y.ok) return fail('invalid', 'node.year must be a number');
       if (y.value === undefined || y.value === null) delete n.year; else n.year = y.value;
+      const st = normStage(n.stage);
+      if (!st.ok) return fail('invalid', `node.stage must be an integer from 0 to ${MAX_STAGE}`);
+      if (st.value === undefined || st.value === null) delete n.stage; else n.stage = st.value;
       if (isStr(n.text)) n.text = n.text.trim();
       const fe = checkNodeFields(n);
       if (fe) return fe;
@@ -254,6 +269,11 @@ export const HANDLERS = {
         if (!y.ok) return fail('invalid', 'year must be a number or null');
         patch.year = y.value ?? null;
       }
+      if ('stage' in patch) {
+        const st = normStage(patch.stage);
+        if (!st.ok) return fail('invalid', `stage must be an integer from 0 to ${MAX_STAGE}, or null`);
+        patch.stage = st.value ?? null;
+      }
       if (isStr(patch.text)) patch.text = patch.text.trim();
       if (patch.source !== undefined) {
         const s = normSource(patch.source, n.source, actor, env.at);
@@ -262,12 +282,14 @@ export const HANDLERS = {
       }
       const merged = { ...n, ...patch };
       if (merged.year === null) delete merged.year;
+      if (merged.stage === null) delete merged.stage;
       return checkNodeFields(merged);
     },
     run(store, env) {
       const n = store.nodes.get(env.op.id);
       Object.assign(n, clone(env.op.patch));
       if (n.year === null) delete n.year;
+      if (n.stage === null) delete n.stage;
       n.version += 1;
       if (isPerson(env.actor)) n.protected = true;
       return fx(store, { nodes: [n.id] });
@@ -335,7 +357,11 @@ export const HANDLERS = {
       if (!isPerson(actor)) return fail('forbidden', 'simulated perspectives cannot record a preference');
       const n = store.nodes.get(op.id);
       if (!n) return fail('missing_ref', `node "${op.id}" does not exist`);
-      if (n.type !== 'scenario') return fail('invalid', 'only scenarios can be preferred');
+      // What people can star depends on the method: scenarios, options, hypotheses.
+      const ok = preferable(store.settings);
+      if (!ok.includes(n.type) && !preferable().includes(n.type)) {
+        return fail('invalid', `only ${ok.map((t) => typeInfo(t, store.settings).plural.toLowerCase()).join(' or ')} can be preferred`);
+      }
       env.branch = n.branch;
       if (op.on === undefined) op.on = !(n.prefs || []).some((p) => p.by.id === actor.id); // toggle
       if (typeof op.on !== 'boolean') return fail('invalid', 'prefer.on must be a boolean');
@@ -424,7 +450,13 @@ export const HANDLERS = {
       if ('now' in p && !intOk(p.now)) return fail('invalid', 'now must be a year');
       if ('horizon' in p && !intOk(p.horizon)) return fail('invalid', 'horizon must be a year');
       if ((p.horizon ?? store.settings.horizon) <= (p.now ?? store.settings.now)) return fail('invalid', 'horizon must be after now');
-      if ('phase' in p && !PHASES.includes(p.phase)) return fail('invalid', `phase must be one of ${PHASES.join(', ')}`);
+      if ('method' in p && !(isStr(p.method) && METHODS[p.method])) return fail('invalid', `method must be one of ${Object.keys(METHODS).join(', ')}`);
+      // The phase belongs to the method. Switching method without naming a phase moves to the new
+      // method's first phase when the current one does not exist there (normalised into the op).
+      const method = methodOf(p.method ?? store.settings.method);
+      const phases = phaseIds(method);
+      if ('phase' in p && !phases.includes(p.phase)) return fail('invalid', `phase must be one of ${phases.join(', ')}`);
+      if ('method' in p && !('phase' in p) && !phases.includes(store.settings.phase)) p.phase = phases[0];
       if ('intent' in p && !INTENTS.includes(p.intent)) return fail('invalid', `intent must be one of ${INTENTS.join(', ')}`);
       if ('mode' in p && !MODES.includes(p.mode)) return fail('invalid', `mode must be one of ${MODES.join(', ')}`);
       if ('paused' in p && typeof p.paused !== 'boolean') return fail('invalid', 'paused must be a boolean');

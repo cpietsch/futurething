@@ -1,6 +1,6 @@
 # Futurescape
 
-Futurescape turns one sentence ("What if every neighbourhood had a library of things by 2040?") into a map of possible futures: a quiet chat on the left, a 3D helix of claims on the right that grows downwards from today while several agents write to it at once. Every causal link names the condition it rests on, so a participant can dispute one link, change one assumption and compare which consequences still follow (see `docs/concept.md`).
+Futurescape turns one sentence into a shared map of an open question: a quiet chat on the left, a living map of claims on the right (a 3D helix you can untwist into a 2D tree, with four semantic zoom levels) while several agents write to it at once. Three method packs sit on top of one general core — **Futures** (the default, on a time axis), **Decision** (stages: Frame → Options → Consequences → Choice) and **Research** (stages: Question → Hypotheses → Evidence → Tests → Findings). Every causal link names the condition it rests on, so a participant can dispute one link, change one assumption and compare which consequences still follow (see `docs/concept.md` and `docs/README.md`).
 
 ## Run it
 
@@ -23,24 +23,25 @@ Environment:
 | `FS_MODEL_SMART` | Model for framing, critique and summaries (default `accounts/fireworks/routers/kimi-k3p1-pro-ultrafast`, a preview; falls back to DeepSeek ultra-fast, then `accounts/fireworks/models/glm-5p3`). |
 | `FS_FIRST_TOKEN_MS` | A model silent this long is skipped for the next in its tier's chain (default 6000). A 404, 429 or 5xx also moves down the chain. |
 | `FS_MOCK=1` | Use the mock LLM. |
-| `PORT` | HTTP port (default 8787). `FS_DATA_DIR` moves the session files (default `data/`). |
+| `PORT` | HTTP port (default 8787). `FS_DATA_DIR` moves the session files (default `data/`). `FS_IDLE_SESSION_MS` drops idle sessions from memory (default 30 min, restored from disk on return). |
 
-A session lives at `/?s=<id>` and is saved to `data/<id>.jsonl`; reloading or sharing the link reopens it.
+A session lives at `/?s=<id>` (with optional `&view=2d` and `&method=decision|research`) and is saved to `data/<id>.jsonl`; reloading or sharing the link reopens it.
 
 ## Architecture
 
 - `shared/protocol.js` — the contract: node types, verbs, ops, envelopes, chat and WebSocket messages, agent NDJSON lines.
-- `server/index.js` — static files, WebSocket hub on `/ws`, one session (store + orchestrator) per id, 16 ms op batching.
-- `server/persist.js` — append-only JSONL per session; restore on restart.
+- `shared/methods/*` — declarative method packs (`futures`, `decision`, `research`), axis mapping (`axisPos`, `axisTicks`, `axisLabel`), display names and declarative first-draft rules (`draftStatus`).
+- `server/index.js` — static files, WebSocket hub on `/ws`, one session (store + orchestrator) per id, 16 ms op batching, per-client rate limiting and idle session eviction.
+- `server/persist.js` — append-only JSONL per session; restore on restart or after idle eviction.
 - `server/graph.js`, `server/graph-ops.js` — `GraphStore`: the only way the graph changes; validates every op (a causal link needs `because` plus assumptions or evidence), permissions (agents cannot overwrite human edits, act while paused, prefer or decide), idempotency, replay.
 - `server/compare.js` — dependency walk (still holds / needs review / no longer follows) and comparison branches.
-- `server/orchestrator.js`, `server/actions.js` — rounds (framing, Scout and Systems at once, Scenarios, Critic, hand-back), branch actions, pause, first-minute metrics. A chat message about one link is treated as a challenge to it.
-- `server/agents.js`, `server/prompts.js` — per-agent tasks and prompts; turns each streamed NDJSON line into store ops.
+- `server/orchestrator.js`, `server/actions.js` — method-driven rounds (perspectives in parallel, Critic, hand-back), core and method branch actions, pause, first-minute metrics. A chat message about one link is treated as a challenge to it.
+- `server/agents.js`, `server/prompts.js`, `server/methods/*` — per-agent tasks, method prompt fragments and topic-aware mocks; turns each streamed NDJSON line into store ops.
 - `server/llm.js`, `server/mock-llm.js` — streaming Fireworks client (retry, stall fallback, abort) and the deterministic mock.
 - `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect.
-- `public/chat.js`, `threads.js` — conversation column and the thin threads from chat lines to the map.
-- `public/inspector.js`, `compare-view.js`, `outline.js` — item card with branch controls, the flat Compare view, the text outline.
-- `public/helix.js` + `public/helix/*` — the Three.js helix (contour strands, layout, labels, picking). `helix-stub.js` is a 2D fallback used only if the helix fails to load (or with `?helix=stub`).
+- `public/chat.js`, `threads.js` — conversation column, method picker and the thin threads from chat lines to the map.
+- `public/inspector.js`, `compare-view.js`, `outline.js` — item card with core and method controls, the flat Compare view, the text outline.
+- `public/helix.js`, `public/helix/*`, `public/view/*`, `public/ui/*` — the Three.js helix and untwisted 2D tree (`view/tree-layout.js`, `helix/morph.js`), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `helix/cards.js`), 3D/2D switch and zoom controls. `helix-stub.js` is a 2D fallback used only if the helix fails to load (or with `?helix=stub`).
 
 ## The first minute
 
@@ -64,8 +65,8 @@ Live runs had no agent lines rejected by the store.
 ## Not built yet
 
 - Real source retrieval: the Scout cannot browse, so live signals are unverified search leads and a live first draft never has a supporting passage.
-- Flat-map unrolling of a selected neighbourhood, Futures Wheel, cone, scenario board and backcast timeline views.
-- Show all now, Follow presenter, the Polak opening, clustering with counts at a distance, round summaries on the axis.
+- Method-specific views beyond helix, tree, Compare and outline: Futures Wheel, cone, backcast timeline, Decision weighing table, Research evidence matrix.
+- Show all now, Follow presenter, the Polak opening.
 - Undo, threaded comments in the graph, retrieval/duplicate detection, exports (cards, handout, replay).
 - Connect adds the proposed link straight away (as a proposal) instead of after a review step.
-- Rate limiting, auth, dropping idle sessions from memory.
+- Auth / access control.

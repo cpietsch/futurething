@@ -1,6 +1,7 @@
 // Outline: every claim as text, with its relationships and sources, so the argument can be followed
 // without the 3D view. Includes superseded and held items (marked) because nothing is deleted.
 import { FAMILIES, VERB_LABEL, AGENTS } from '/shared/protocol.js';
+import { methodOf, axisPos, axisLabel, agentOf } from '/shared/methods/index.js';
 import { h, clear, typeLabel } from './ui/dom.js';
 
 const FAMILY_TITLE = { premises: 'Premises', context: 'Context', futures: 'Futures', judgement: 'Judgement' };
@@ -11,6 +12,7 @@ export function createOutline(mapEl, o) {
   let el = null;
   let lastSeq = -1;
   let lastSel = '';
+  let lastMethod = '';
 
   function open() {
     if (el) return;
@@ -27,35 +29,38 @@ export function createOutline(mapEl, o) {
     if (!el) return;
     const s = store.state;
     const sel = s.selection.join();
-    if (s.seq === lastSeq && sel === lastSel && el.childElementCount) return;
-    lastSeq = s.seq; lastSel = sel;
+    const m = methodOf(s.settings);
+    if (s.seq === lastSeq && sel === lastSel && m.id === lastMethod && el.childElementCount) return;
+    lastSeq = s.seq; lastSel = sel; lastMethod = m.id;
     const scrollTop = el.querySelector('.panel-body')?.scrollTop || 0;
     clear(el);
     const nodes = [...s.nodes.values()];
     el.append(h('div', { class: 'panel-head' },
-      h('div', {}, h('span', { class: 'mono dim' }, 'Outline'),
+      h('div', {}, h('span', { class: 'mono dim' }, `Outline · ${m.name}`),
         h('p', { style: 'margin:4px 0 0;color:var(--soft)' }, `${nodes.length} claims · ${s.edges.size} links`)),
-      h('button', { type: 'button', class: 'btn-text', onclick: () => o.onClose() }, 'Back to the helix')));
+      h('button', { type: 'button', class: 'btn-text', onclick: () => o.onClose() }, 'Back to the map')));
 
     const body = h('div', { class: 'panel-body' });
     const listEl = h('div', { class: 'outline-list' });
     for (const [family, types] of Object.entries(FAMILIES)) {
       const items = nodes.filter((n) => types.includes(n.type) && n.status !== 'held')
-        .sort((a, b) => (a.year ?? 0) - (b.year ?? 0) || (a._seq ?? 0) - (b._seq ?? 0));
+        .sort((a, b) => (axisPos(a, s.settings, m) ?? 2) - (axisPos(b, s.settings, m) ?? 2) || (a._seq ?? 0) - (b._seq ?? 0));
       if (!items.length) continue;
-      listEl.append(h('div', {}, h('h3', {}, `${FAMILY_TITLE[family]} · ${items.length}`), h('ul', {}, items.map(row))));
+      const heading = m.families?.[family] || FAMILY_TITLE[family];
+      listEl.append(h('div', {}, h('h3', {}, `${heading} · ${items.length}`), h('ul', {}, items.map((n) => row(n, m)))));
     }
     const held = nodes.filter((n) => n.status === 'held');
-    if (held.length) listEl.append(h('div', {}, h('h3', {}, `Held for review · ${held.length}`), h('ul', {}, held.map(row))));
+    if (held.length) listEl.append(h('div', {}, h('h3', {}, `Held for review · ${held.length}`), h('ul', {}, held.map((n) => row(n, m)))));
     body.append(listEl);
     el.append(body);
     body.scrollTop = scrollTop;
   }
 
-  function row(n) {
+  function row(n, m) {
     const s = store.state;
-    const author = n.author?.kind === 'agent' ? (AGENTS[n.author.id]?.name || n.author.name) : n.author?.name;
-    const meta = [typeLabel(n.type), n.status, n.year, author, n.branch !== 'main' ? 'variant' : null, n.band, n.source ? (n.source.state === 'attached' ? 'source attached' : n.source.state) : null]
+    const author = n.author?.kind === 'agent' ? (agentOf(n.author.id, m)?.name || AGENTS[n.author.id]?.name || n.author.name) : n.author?.name;
+    const where = axisLabel(n, s.settings, m);
+    const meta = [typeLabel(n.type, m), n.status, where, author, n.branch !== 'main' ? 'variant' : null, n.band, n.source ? (n.source.state === 'attached' ? 'source attached' : n.source.state) : null]
       .filter(Boolean).join(' · ');
     const out = [...s.edges.values()].filter((e) => e.from === n.id);
     return h('li', { class: `ol-item ${n.status}${s.selection.includes(n.id) ? ' is-sel' : ''}`, 'data-testid': 'outline-item', 'data-id': n.id, 'data-type': n.type },

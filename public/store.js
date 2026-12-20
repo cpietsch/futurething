@@ -1,6 +1,7 @@
 // Client state. Applies S2C envelopes from the server and notifies subscribers once per microtask.
 // Items are replaced, never mutated, so the helix (and anyone else) can diff by reference.
 import { DEFAULT_SETTINGS, familyOf } from '/shared/protocol.js';
+import { methodOf } from '/shared/methods/index.js';
 
 const HIDDEN_STATUSES = new Set(['superseded', 'held']);
 
@@ -287,8 +288,9 @@ export function createStore() {
     const nodes = [];
     for (const n of state.nodes.values()) if (!HIDDEN_STATUSES.has(n.status) && branchVisible(n.branch)) nodes.push(n);
     if (state.pendingIdea && !state.nodes.has('idea')) {
+      const axis = methodOf(state.settings).axis.kind === 'stages' ? { stage: 0 } : { year: state.settings.now };
       nodes.unshift({ id: 'idea', type: 'idea', text: state.pendingIdea.text, status: 'accepted', version: 0, branch: 'main',
-        author: state.you || { kind: 'person', id: 'me', name: 'You' }, year: state.settings.now, _pending: true });
+        author: state.you || { kind: 'person', id: 'me', name: 'You' }, ...axis, _pending: true });
     }
     const ids = new Set(nodes.map((n) => n.id));
     const edges = [];
