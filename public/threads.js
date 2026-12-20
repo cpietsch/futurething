@@ -1,0 +1,89 @@
+// Threads: faint curves from chat ports to the helix, redrawn every animation frame.
+// Only messages in view are drawn. Threads converge on a shared route just right of the divider
+// and fan out toward their targets; targets outside the view become a count at the map edge.
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * @param {SVGSVGElement} svg  overlay covering the whole app (pointer-events none)
+ * @param {{ getPorts: () => {key, el, targets: string[], focus: boolean, hot: boolean}[],
+ *           project: (id: string) => ({x, y, visible} | null),   // map-relative px
+ *           mapEl: HTMLElement, offscreenEl: HTMLElement, isHot: (id) => boolean, enabled: () => boolean }} o
+ */
+export function createThreads(svg, o) {
+  const paths = new Map(); // key -> { el, d, cls }
+  let raf = 0;
+  let lastCounts = '';
+
+  function frame() {
+    raf = requestAnimationFrame(frame);
+    if (document.hidden) return;
+    draw();
+  }
+
+  function draw() {
+    const used = new Set();
+    let above = 0, below = 0;
+    if (o.enabled()) {
+      const base = svg.getBoundingClientRect();
+      const map = o.mapEl.getBoundingClientRect();
+      const ports = o.getPorts();
+      const anyFocus = ports.some((p) => p.focus);
+      const links = [];
+      for (const p of ports) {
+        const r = p.el.getBoundingClientRect();
+        const s = { x: r.left + r.width / 2 - base.left, y: r.top + r.height / 2 - base.top };
+        for (const id of p.targets) {
+          const q = o.project(id);
+          if (!q) continue;
+          if (!q.visible) { if (q.y < map.height / 2) above++; else below++; continue; }
+          const t = { x: map.left - base.left + q.x, y: map.top - base.top + q.y };
+          if (t.x - s.x < 60) continue; // stacked layout: target not to the right of the port
+          links.push({ key: `${p.key}>${id}`, s, t, p, id });
+        }
+      }
+      // Shared route: every curve leaves its port toward a common height, so the bundle crosses the
+      // divider together, then fans out to its own target.
+      const bundleY = links.length ? links.reduce((a, l) => a + (l.s.y + l.t.y) / 2, 0) / links.length : 0;
+      for (const l of links) {
+        const { s, t } = l;
+        const dx = t.x - s.x;
+        const d = `M${f(s.x)} ${f(s.y)}C${f(s.x + dx * 0.5)} ${f(s.y + (bundleY - s.y) * 0.3)} ${f(t.x - dx * 0.5)} ${f(t.y)} ${f(t.x)} ${f(t.y)}`;
+        const hot = l.p.key !== 'idea' && (o.isHot(l.id) || (l.p.hot && l.p.targets.length === 1));
+        const cls = [l.p.focus ? 'is-focus' : anyFocus ? 'is-faint' : '', hot ? 'is-hot' : ''].join(' ').trim();
+        let rec = paths.get(l.key);
+        if (!rec) {
+          const el = document.createElementNS(SVG_NS, 'path');
+          el.dataset.thread = l.key;
+          svg.append(el);
+          rec = { el, d: '', cls: null };
+          paths.set(l.key, rec);
+        }
+        if (rec.d !== d) { rec.el.setAttribute('d', d); rec.d = d; }
+        if (rec.cls !== cls) { rec.el.setAttribute('class', cls); rec.cls = cls; }
+        used.add(l.key);
+      }
+    }
+    for (const [k, rec] of paths) if (!used.has(k)) { rec.el.remove(); paths.delete(k); }
+    const counts = `${above}|${below}`;
+    if (counts !== lastCounts) {
+      lastCounts = counts;
+      const el = o.offscreenEl;
+      el.textContent = '';
+      if (above) el.append(tag(`↑ ${above} above`, 'top: 64px'));
+      if (below) el.append(tag(`↓ ${below} below`, 'bottom: 20px; top: auto'));
+      el.style.top = '0'; el.style.bottom = '0';
+    }
+  }
+
+  function tag(text, style) { const s = document.createElement('span'); s.textContent = text; s.setAttribute('style', style); return s; }
+
+  return {
+    start() { if (!raf) raf = requestAnimationFrame(frame); },
+    stop() { cancelAnimationFrame(raf); raf = 0; },
+    draw,
+    count: () => paths.size,
+  };
+}
+
+const f = (v) => Math.round(v * 10) / 10;

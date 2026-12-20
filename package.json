@@ -1,0 +1,20 @@
+{
+  "name": "futurescape",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Turn one sentence into a living map of possible futures: a chat on the left, a helix of claims on the right.",
+  "type": "module",
+  "engines": { "node": ">=22.21" },
+  "scripts": {
+    "start": "NODE_USE_ENV_PROXY=1 node server/index.js",
+    "dev": "NODE_USE_ENV_PROXY=1 node --watch server/index.js",
+    "mock": "FS_MOCK=1 node server/index.js",
+    "test": "node --test test/*.test.js",
+    "e2e": "FS_MOCK=1 node test/e2e/run.mjs",
+    "e2e:live": "NODE_USE_ENV_PROXY=1 node test/e2e/run.mjs --live"
+  },
+  "dependencies": {
+    "three": "0.187.0",
+    "ws": "8.23.4"
+  }
+}

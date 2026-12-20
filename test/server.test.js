@@ -1,0 +1,230 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { WebSocket } from 'ws';
+import { startServer } from '../server/index.js';
+import { shortId, nowIso } from '../shared/protocol.js';
+
+const quiet = { log() {}, info() {}, warn() {}, error() {} };
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-server-'));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+/** Tiny stand-in for the AGENTS orchestrator, using only the public Orchestrator API shape. */
+class StubOrchestrator {
+  constructor({ store, emit }) {
+    this.store = store; this.emit = emit; this.messages = []; this.calls = [];
+    this.metrics = { sentAt: null, firstContributionMs: null, firstDraftMs: null };
+  }
+  async send({ text, selection = [], actor, clientId }) {
+    const message = { id: shortId('m'), role: 'person', author: actor, text, selection, contributions: [], at: nowIso() };
+    this.messages.push(message);
+    this.emit('message', { message, clientId });
+    if (!this.store.nodes.has('idea')) {
+      this.store.apply({ opId: `idea_${message.id}`, actor, prompt: message.id, op: { type: 'add_node', node: { id: 'idea', type: 'idea', text } } });
+    }
+  }
+  async action({ kind, actor }) {
+    this.calls.push(['action', kind, actor.id]);
+    if (kind === 'expand') {
+      const agent = { kind: 'agent', id: 'systems', name: 'Systems' };
+      for (let i = 0; i < 3; i++) this.store.apply({ actor: agent, op: { type: 'add_node', node: { type: 'consequence', text: `Effect ${i}` } } });
+    }
+  }
+  pause(actor) { this.calls.push(['pause', actor.id]); this.store.apply({ actor, op: { type: 'set_settings', patch: { paused: true } } }); }
+  resume(actor) { this.calls.push(['resume', actor.id]); this.store.apply({ actor, op: { type: 'set_settings', patch: { paused: false } } }); }
+  settings(patch, actor) { this.calls.push(['settings', patch]); return this.store.apply({ actor, op: { type: 'set_settings', patch } }); }
+}
+
+let lastOrchestrator;
+const createOrchestrator = (ctx) => (lastOrchestrator = new StubOrchestrator(ctx));
+
+/** WebSocket client with an inbox and a wait-for helper. */
+async function client(url) {
+  const ws = new WebSocket(url.replace('http', 'ws') + '/ws');
+  const inbox = [];
+  const waiters = [];
+  ws.on('message', (d) => {
+    const msg = JSON.parse(String(d));
+    inbox.push(msg);
+    for (const w of [...waiters]) if (w.pred(msg)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(msg); }
+  });
+  await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+  return {
+    ws, inbox,
+    send: (m) => ws.send(JSON.stringify(m)),
+    next(pred, ms = 2000) {
+      const hit = inbox.find(pred);
+      if (hit) { inbox.splice(inbox.indexOf(hit), 1); return Promise.resolve(hit); }
+      return new Promise((resolve, reject) => {
+        const w = { pred, resolve: (m) => { clearTimeout(t); inbox.splice(inbox.indexOf(m), 1); resolve(m); } };
+        const t = setTimeout(() => { waiters.splice(waiters.indexOf(w), 1); reject(new Error('timed out waiting for a message')); }, ms);
+        waiters.push(w);
+      });
+    },
+    close: () => new Promise((r) => { ws.once('close', r); ws.close(); }),
+  };
+}
+
+function rawGet(port, p) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: 'localhost', port, path: p }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    }).on('error', reject);
+  });
+}
+
+test('static files: content types, no caching, no path traversal', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, log: quiet });
+  try {
+    const health = await rawGet(srv.port, '/healthz');
+    assert.equal(health.status, 200);
+    assert.equal(JSON.parse(health.body).ok, true);
+    const cases = [
+      ['/', 'text/html'],
+      ['/shared/protocol.js', 'text/javascript'],
+      ['/vendor/three/three.module.js', 'text/javascript'],
+      ['/vendor/three/addons/controls/OrbitControls.js', 'text/javascript'],
+    ];
+    for (const [p, type] of cases) {
+      const r = await rawGet(srv.port, p);
+      assert.equal(r.status, 200, p);
+      assert.ok(r.headers['content-type'].startsWith(type), `${p}: ${r.headers['content-type']}`);
+      assert.equal(r.headers['cache-control'], 'no-store');
+    }
+    for (const p of ['/../package.json', '/%2e%2e/package.json', '/shared/..%2f..%2fpackage.json', '/vendor/three/..%2f..%2f..%2fpackage.json',
+      '/shared/%2e%2e/server/index.js', '/..%5cpackage.json', '/%00', '/nope.js']) {
+      const r = await rawGet(srv.port, p);
+      assert.equal(r.status, 404, p);
+      assert.doesNotMatch(r.body, /futurescape/);
+    }
+  } finally { await srv.close(); }
+});
+
+test('hello, send, ops broadcast, errors, presence, persistence round trip', async () => {
+  let srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, log: quiet });
+  const a = await client(srv.url);
+  a.send({ t: 'send', text: 'too early' });
+  assert.match((await a.next((m) => m.t === 'error')).message, /hello/);
+
+  a.send({ t: 'hello', name: 'Ana', role: 'facilitator' });
+  const w = await a.next((m) => m.t === 'welcome');
+  assert.match(w.session, /^s_[a-z0-9]+$/);
+  assert.equal(w.you.kind, 'person');
+  assert.equal(w.you.name, 'Ana');
+  assert.equal(w.snapshot.seq, 0);
+  assert.deepEqual(w.snapshot.nodes, []);
+  assert.deepEqual(w.messages, []);
+  assert.equal(w.settings.paused, false);
+  const session = w.session;
+
+  const b = await client(srv.url);
+  b.send({ t: 'hello', session, name: 'Ben' });
+  const wb = await b.next((m) => m.t === 'welcome');
+  assert.equal(wb.session, session);
+  const pres = await a.next((m) => m.t === 'presence' && m.people.length === 2);
+  assert.deepEqual(pres.people.map((p) => p.name).sort(), ['Ana', 'Ben']);
+
+  // A chat message: the person's line, then the idea, reach everyone.
+  a.send({ t: 'send', text: 'What if every neighbourhood had a library of things by 2040?', clientId: 'c1' });
+  const msg = await b.next((m) => m.t === 'message');
+  assert.equal(msg.message.role, 'person');
+  const ops = await b.next((m) => m.t === 'ops');
+  assert.equal(ops.batch[0].op.type, 'add_node');
+  assert.equal(ops.batch[0].op.node.id, 'idea');
+  assert.equal(ops.batch[0].seq, 1);
+  await a.next((m) => m.t === 'ops');
+
+  // A direct human edit goes to the store and is broadcast; a bad one errors to the sender only.
+  a.send({ t: 'op', opId: 'edit-1', op: { type: 'update_node', id: 'idea', baseVersion: 1, patch: { text: 'A library of things nearby' } } });
+  const edit = await b.next((m) => m.t === 'ops');
+  assert.equal(edit.batch[0].opId, 'edit-1');
+  assert.equal(edit.batch[0].actor.id, w.you.id);
+  assert.equal(edit.batch[0].effects.nodes[0].protected, true);
+  await a.next((m) => m.t === 'ops');
+  a.send({ t: 'op', opId: 'edit-1', op: { type: 'update_node', id: 'idea', patch: { text: 'again' } } });
+  const dup = await a.next((m) => m.t === 'error');
+  assert.equal(dup.opId, 'edit-1');
+  assert.equal(dup.code, 'duplicate');
+  a.send({ t: 'op', opId: 'edge-1', op: { type: 'add_edge', edge: { from: 'idea', to: 'idea', verb: 'may_lead_to' } } });
+  assert.equal((await a.next((m) => m.t === 'error')).opId, 'edge-1');
+
+  // Ops applied within one tick go out as one batch.
+  b.send({ t: 'action', kind: 'expand', target: 'idea', clientId: 'c2' });
+  const burst = await a.next((m) => m.t === 'ops');
+  assert.equal(burst.batch.length, 3);
+  assert.deepEqual(burst.batch.map((e) => e.seq), [3, 4, 5]);
+  b.send({ t: 'action', kind: 'teleport' });
+  assert.match((await b.next((m) => m.t === 'error')).message, /unknown action/);
+
+  // Pause and settings route through the orchestrator, including set_settings sent as an op.
+  a.send({ t: 'pause' });
+  await b.next((m) => m.t === 'ops' && m.batch.some((e) => e.op.type === 'set_settings' && e.op.patch.paused === true));
+  a.send({ t: 'op', opId: 'resume-op', op: { type: 'set_settings', patch: { paused: false, phase: 'imagine' } } });
+  await b.next((m) => m.t === 'ops' && m.batch.some((e) => e.op.patch?.phase === 'imagine'));
+  assert.deepEqual(lastOrchestrator.calls.filter((c) => c[0] !== 'action').map((c) => c[0]), ['pause', 'resume', 'settings']);
+
+  // Presence is broadcast but never stored.
+  b.send({ t: 'presence', selection: ['idea'] });
+  const p2 = await a.next((m) => m.t === 'presence' && m.people.some((p) => p.selection?.includes('idea')));
+  assert.ok(p2);
+  const seqBefore = srv.sessions.get(session).store.seq;
+  assert.equal(srv.sessions.get(session).store.log.some((e) => JSON.stringify(e).includes('presence')), false);
+
+  // Bad session ids are refused (they name files on disk).
+  const c = await client(srv.url);
+  c.send({ t: 'hello', session: '../../etc/passwd', name: 'Eve' });
+  assert.match((await c.next((m) => m.t === 'error')).message, /invalid session/);
+  await c.close();
+
+  const before = srv.sessions.get(session).store.snapshot();
+  await a.close(); await b.close();
+  await srv.close();
+
+  // Restart on the same data dir: the session comes back from data/<id>.jsonl.
+  assert.ok(fs.existsSync(path.join(tmp, `${session}.jsonl`)));
+  srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, log: quiet });
+  try {
+    const exp = await rawGet(srv.port, `/api/session/${session}/graph`);
+    assert.equal(exp.status, 200);
+    assert.equal(JSON.parse(exp.body).nodes.length, 4);
+    assert.equal((await rawGet(srv.port, '/api/session/s_unknown1/graph')).status, 404);
+    const d = await client(srv.url);
+    d.send({ t: 'hello', session, name: 'Ana' });
+    const w2 = await d.next((m) => m.t === 'welcome');
+    assert.equal(w2.snapshot.seq, seqBefore);
+    assert.deepEqual(w2.snapshot.nodes, before.nodes);
+    assert.deepEqual(w2.settings, before.settings);
+    assert.equal(w2.messages.length, 1);
+    assert.equal(w2.messages[0].text, 'What if every neighbourhood had a library of things by 2040?');
+    // The restored store keeps counting and keeps idempotency.
+    d.send({ t: 'op', opId: 'edit-1', op: { type: 'update_node', id: 'idea', patch: { text: 'again' } } });
+    assert.equal((await d.next((m) => m.t === 'error')).code, 'duplicate');
+    d.send({ t: 'op', opId: 'after-restart', op: { type: 'add_node', node: { type: 'driver', text: 'Budget pressure' } } });
+    assert.equal((await d.next((m) => m.t === 'ops')).batch[0].seq, seqBefore + 1);
+    await d.close();
+  } finally { await srv.close(); }
+});
+
+test('with the real orchestrator in mock mode, a message seeds the idea and agents contribute', async (t) => {
+  try { await import('../server/orchestrator.js'); } catch (err) { return t.skip(`orchestrator not loadable yet: ${err.message}`); }
+  process.env.FS_MOCK = '1';
+  const srv = await startServer({ port: 0, dataDir: tmp, log: quiet });
+  try {
+    const a = await client(srv.url);
+    a.send({ t: 'hello', name: 'Ana' });
+    await a.next((m) => m.t === 'welcome');
+    a.send({ t: 'send', text: 'What if every neighbourhood had a library of things by 2040?', clientId: 'c1' });
+    const idea = await a.next((m) => m.t === 'ops' && m.batch.some((e) => e.op.node?.id === 'idea'), 3000);
+    assert.ok(idea);
+    const agentOp = await a.next((m) => m.t === 'ops' && m.batch.some((e) => e.actor.kind === 'agent' && e.op.type === 'add_node'), 5000);
+    assert.ok(agentOp);
+    a.send({ t: 'pause' });
+    await a.next((m) => m.t === 'ops' && m.batch.some((e) => e.op.type === 'set_settings' && e.op.patch.paused === true), 3000);
+    await a.close();
+  } finally { await srv.close(); }
+});

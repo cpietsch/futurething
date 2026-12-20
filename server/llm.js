@@ -1,0 +1,218 @@
+// LLM client: Fireworks (OpenAI-compatible) streaming chat completions, read as NDJSON.
+// Agents ask for one JSON object per line; models sometimes add fences, prose, trailing
+// commas or pretty-print. The scanner below extracts top-level objects from the raw stream
+// as soon as each one closes, so a line reaches the graph the moment it is complete.
+
+import { createMockLLM } from './mock-llm.js';
+
+const FIRST_TOKEN_MS = Number(process.env.FS_FIRST_TOKEN_MS) || 6000;
+const ENDPOINT = 'https://api.fireworks.ai/inference/v1/chat/completions';
+export const DEFAULT_MODELS = {
+  fast: process.env.FS_MODEL_FAST || 'accounts/fireworks/models/deepseek-v4p1-flash',
+  smart: process.env.FS_MODEL_SMART || 'accounts/fireworks/models/glm-5p3',
+};
+
+/**
+ * Streaming extractor of top-level JSON objects from model text.
+ * push(text) any number of times, then end(). Calls onObject(obj) for each object parsed.
+ * stats: { objects, bad, skippedChars }.
+ */
+export function createLineSplitter(onObject) {
+  const stats = { objects: 0, bad: 0, skippedChars: 0 };
+  let buf = '';           // captured text of the current object
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let pendingCheck = false; // newline inside an object: decide on the next non-space char
+  let lastSig = '';         // last non-whitespace char inside the object
+
+  function abandon() {
+    if (buf.trim()) stats.bad++;
+    buf = ''; depth = 0; inStr = false; esc = false; pendingCheck = false; lastSig = '';
+  }
+
+  function finish() {
+    const text = buf;
+    buf = ''; depth = 0; inStr = false; esc = false; pendingCheck = false; lastSig = '';
+    const obj = parseLoose(text);
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) { stats.objects++; onObject(obj); }
+    else stats.bad++;
+  }
+
+  function feedChar(ch) {
+    if (depth === 0) {
+      if (ch === '{') { buf = '{'; depth = 1; lastSig = '{'; }
+      else stats.skippedChars++;
+      return;
+    }
+    if (pendingCheck && !/\s/.test(ch)) {
+      pendingCheck = false;
+      // A pretty-printed object continues with a closing bracket, a comma or a key.
+      // Anything else means the previous line was cut off: drop it and start fresh here.
+      if (!'}],"'.includes(ch)) { abandon(); feedChar(ch); return; }
+    }
+    buf += ch;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      else if (ch === '\n') { buf = buf.slice(0, -1); abandon(); } // raw newline in a string: truncated line
+      return;
+    }
+    if (ch === '\n') {
+      if (!',{[:'.includes(lastSig)) pendingCheck = true;
+      return;
+    }
+    if (/\s/.test(ch)) return;
+    lastSig = ch;
+    if (ch === '"') inStr = true;
+    else if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') {
+      depth--;
+      if (depth === 0) finish();
+    }
+    if (buf.length > 20000) abandon();
+  }
+
+  return {
+    stats,
+    push(text) { for (const ch of text) feedChar(ch); },
+    end() { if (depth > 0) abandon(); },
+  };
+}
+
+// JSON.parse with repairs for the usual model slips (trailing commas, smart quotes as delimiters).
+export function parseLoose(text) {
+  try { return JSON.parse(text); } catch {}
+  const fixed = text.replace(/,\s*([}\]])/g, '$1');
+  try { return JSON.parse(fixed); } catch {}
+  return null;
+}
+
+/** Parse an SSE byte stream; yields `data:` payload strings. */
+async function* sseEvents(body, signal) {
+  const decoder = new TextDecoder();
+  let rest = '';
+  for await (const chunk of body) {
+    if (signal?.aborted) return;
+    rest += decoder.decode(chunk, { stream: true });
+    let i;
+    while ((i = rest.indexOf('\n')) >= 0) {
+      const line = rest.slice(0, i).replace(/\r$/, '');
+      rest = rest.slice(i + 1);
+      if (line.startsWith('data:')) yield line.slice(5).trim();
+    }
+  }
+  if (rest.startsWith('data:')) yield rest.slice(5).trim();
+}
+
+const sleep = (ms, signal) => new Promise((res) => {
+  const t = setTimeout(res, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true });
+});
+
+class RetryableError extends Error {}
+
+export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, mockOptions } = {}) {
+  if (mock) return createMockLLM(mockOptions);
+  const resolved = { ...DEFAULT_MODELS, ...models };
+
+  /**
+   * Stream one completion. Resolves (never rejects on abort) with
+   * { lines, ttftMs, ms, usage, aborted, bad, text, error? }.
+   */
+  async function streamLines({ model = 'fast', system, user, maxTokens = 700, temperature = 0.7, signal, onLine, agent, onText, firstTokenMs = FIRST_TOKEN_MS } = {}) {
+    const t0 = performance.now();
+    const lines = [];
+    let ttftMs = null;
+    let usage = null;
+    let text = '';
+    const splitter = createLineSplitter((obj) => {
+      if (signal?.aborted) return;
+      lines.push(obj);
+      try { onLine?.(obj); } catch (e) { /* a consumer bug must not kill the stream */ console.error('[llm] onLine', e); }
+    });
+    const bodyFor = (m) => JSON.stringify({
+      model: resolved[m] || m,
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      max_tokens: maxTokens,
+      temperature,
+      stream: true,
+      stream_options: { include_usage: true },
+      reasoning_effort: 'none',
+    });
+
+    let reasoning = 0;
+    let useModel = model;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const body = bodyFor(useModel);
+      if (signal?.aborted) break;
+      // A stream that sends no content within firstTokenMs is stalled: abort it and retry once.
+      const attemptCtl = new AbortController();
+      let stalled = false;
+      const stallTimer = setTimeout(() => { if (ttftMs === null) { stalled = true; attemptCtl.abort(); } }, firstTokenMs);
+      const sig = signal ? AbortSignal.any([signal, attemptCtl.signal]) : attemptCtl.signal;
+      try {
+        const res = await fetch(ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+            Authorization: 'Bearer ' + (process.env.FIREWORKS_API_KEY || 'proxy-injected'),
+          },
+          body,
+          signal: sig,
+        });
+        if (!res.ok) {
+          const detail = (await res.text().catch(() => '')).slice(0, 200);
+          const err = new (res.status === 429 || res.status >= 500 ? RetryableError : Error)(`HTTP ${res.status} ${detail}`);
+          throw err;
+        }
+        for await (const data of sseEvents(res.body, sig)) {
+          if (data === '[DONE]') break;
+          let evt;
+          try { evt = JSON.parse(data); } catch { continue; }
+          if (evt.usage) usage = evt.usage;
+          if (evt.choices?.[0]?.delta?.reasoning_content) reasoning++;
+          const delta = evt.choices?.[0]?.delta?.content;
+          if (delta) {
+            if (ttftMs === null) ttftMs = Math.round(performance.now() - t0);
+            text += delta;
+            onText?.(delta);
+            splitter.push(delta);
+          }
+        }
+        clearTimeout(stallTimer);
+        if (stalled && !signal?.aborted) {
+          if (attempt === 0) { if (useModel === 'smart') useModel = 'fast'; continue; }
+          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: `no content within ${firstTokenMs}ms`, agent };
+        }
+        splitter.end();
+        break;
+      } catch (e) {
+        clearTimeout(stallTimer);
+        if (signal?.aborted) break;
+        if (stalled) {
+          // The smart model occasionally sits silent for many seconds: retry on the fast one.
+          if (attempt === 0) { if (useModel === 'smart') useModel = 'fast'; continue; }
+          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: `no content within ${firstTokenMs}ms${reasoning ? ' (model streamed reasoning)' : ''}`, agent };
+        }
+        if (e.name === 'AbortError') break;
+        const retryable = e instanceof RetryableError || e.name === 'TypeError' || /fetch failed|ECONN|socket/i.test(e.message);
+        // Retry once, but only before the first token: after that, lines may already be applied.
+        if (attempt === 0 && retryable && ttftMs === null) { await sleep(250, signal); continue; }
+        return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: e.message, agent };
+      }
+    }
+    return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: !!signal?.aborted, bad: splitter.stats.bad, text, agent };
+  }
+
+  async function complete({ model = 'smart', system, user, maxTokens = 400, signal, temperature = 0.5 } = {}) {
+    let out = '';
+    const r = await streamLines({ model, system, user, maxTokens, signal, temperature, onText: (d) => { out += d; } });
+    if (r.error) throw new Error(r.error);
+    return out;
+  }
+
+  return { streamLines, complete, models: resolved, mock: false };
+}
