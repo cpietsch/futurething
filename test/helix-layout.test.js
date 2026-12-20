@@ -5,12 +5,15 @@ import assert from 'node:assert/strict';
 import { createLayout, tOfYear } from '../public/helix/layout.js';
 import { fixture, stress } from '../public/helix/fixture.js';
 import { NODE_TYPES, VERBS, isCausal, BANDS } from '../shared/protocol.js';
+import { methodTypes } from '../shared/methods/index.js';
 
 const { nodes, edges, settings } = fixture;
 
 test('fixture is protocol-shaped: all types, valid verbs, causal links name their condition', () => {
   const types = new Set(nodes.map((n) => n.type));
-  for (const t of NODE_TYPES) assert.ok(types.has(t), `fixture lacks a ${t}`);
+  // The fixture is a futures session: it holds every type of that method (other methods add their own).
+  for (const t of methodTypes('futures')) assert.ok(types.has(t), `fixture lacks a ${t}`);
+  for (const t of types) assert.ok(NODE_TYPES.includes(t), `unknown type ${t}`);
   const ids = new Set(nodes.map((n) => n.id));
   for (const e of edges) {
     assert.ok(VERBS.includes(e.verb), e.verb);

@@ -2,43 +2,51 @@
 // store.apply() calls. One AgentRun = one streaming call by one agent for one task, with
 // its own chat line (ChatMessage role 'agent') that grows as items are accepted.
 
-import { AGENTS, NODE_TYPES, VERBS, BANDS, isCausal, shortId, nowIso } from '../shared/protocol.js';
-import { SYSTEM } from './prompts.js';
+import { AGENTS, BANDS, VERBS, isCausal, shortId, nowIso } from '../shared/protocol.js';
+import { methodOf, methodTypes, typeInfo, agentOf, defaultStage, stageIndex } from '../shared/methods/index.js';
+import { systemPrompt as buildPrompt } from './prompts.js';
+import { SERVER_METHODS } from './methods/index.js';
 
 // Task table. key = "<agent>:<task>", also passed to the LLM as `agent` (the mock reads it).
-//   prompt: key into SYSTEM; tier: model tier; limit: new non-assumption nodes; budgetMs: time box.
-export const TASKS = {
-  'orchestrator:frame':  { agent: 'orchestrator', prompt: 'orchestrator_frame', tier: 'smart', limit: 2, budgetMs: 15000, maxTokens: 500 },
-  'scout:signals':       { agent: 'scout', prompt: 'scout', tier: 'fast', limit: 6, budgetMs: 30000, maxTokens: 1100 },
+//   prompt: prompt key (core persona + the session's method fragment, see prompts.js); tier: model
+//   tier; limit: new non-assumption nodes; budgetMs: time box. Core tasks serve every method; method
+//   perspectives add theirs (server/methods/<id>.js tasks); every agent can reply to a comment.
+export const CORE_TASKS = {
+  'orchestrator:frame':  { agent: 'orchestrator', prompt: 'frame', tier: 'smart', limit: 2, budgetMs: 15000, maxTokens: 600 },
+  'scout:evidence':      { agent: 'scout', prompt: 'scout', tier: 'fast', limit: 4, budgetMs: 30000, maxTokens: 1100 },
   'systems:consequences':{ agent: 'systems', prompt: 'systems', tier: 'fast', limit: 5, budgetMs: 30000, maxTokens: 1300 },
   'systems:expand':      { agent: 'systems', prompt: 'systems', tier: 'fast', limit: 5, budgetMs: 30000, maxTokens: 1300 },
   'systems:round':       { agent: 'systems', prompt: 'systems', tier: 'fast', limit: 4, budgetMs: 30000, maxTokens: 1100 },
   'systems:compare':     { agent: 'systems', prompt: 'compare', tier: 'fast', limit: 8, budgetMs: 30000, maxTokens: 1300 },
   'systems:connect':     { agent: 'systems', prompt: 'connect', tier: 'smart', limit: 1, budgetMs: 20000, maxTokens: 500 },
-  'scenarios:matrix':    { agent: 'scenarios', prompt: 'scenarios_matrix', tier: 'fast', limit: 6, budgetMs: 35000, maxTokens: 1500 },
-  'scenarios:arcs':      { agent: 'scenarios', prompt: 'scenarios_arcs', tier: 'fast', limit: 4, budgetMs: 35000, maxTokens: 1500 },
-  'scenarios:wildcard':  { agent: 'scenarios', prompt: 'wildcard', tier: 'fast', limit: 1, budgetMs: 25000, maxTokens: 900 },
   'critic:links':        { agent: 'critic', prompt: 'critic', tier: 'smart', limit: 3, budgetMs: 25000, maxTokens: 900 },
   'critic:critique':     { agent: 'critic', prompt: 'critic', tier: 'smart', limit: 3, budgetMs: 25000, maxTokens: 900 },
   'critic:object':       { agent: 'critic', prompt: 'object', tier: 'smart', limit: 1, budgetMs: 20000, maxTokens: 500 },
-  'narrator:tangible':   { agent: 'narrator', prompt: 'narrator', tier: 'fast', limit: 3, budgetMs: 30000, maxTokens: 1100 },
-  'strategist:backcast': { agent: 'strategist', prompt: 'strategist', tier: 'smart', limit: 5, budgetMs: 30000, maxTokens: 1200 },
-  'scout:reply':         { agent: 'scout', prompt: 'reply', tier: 'fast', limit: 2, budgetMs: 20000, maxTokens: 600 },
-  'systems:reply':       { agent: 'systems', prompt: 'reply', tier: 'fast', limit: 2, budgetMs: 20000, maxTokens: 600 },
-  'scenarios:reply':     { agent: 'scenarios', prompt: 'reply', tier: 'fast', limit: 2, budgetMs: 20000, maxTokens: 600 },
-  'narrator:reply':      { agent: 'narrator', prompt: 'reply', tier: 'fast', limit: 2, budgetMs: 20000, maxTokens: 600 },
-  'critic:reply':        { agent: 'critic', prompt: 'reply', tier: 'smart', limit: 2, budgetMs: 20000, maxTokens: 600 },
-  'strategist:reply':    { agent: 'strategist', prompt: 'reply', tier: 'smart', limit: 2, budgetMs: 20000, maxTokens: 600 },
+};
+const SMART_REPLIERS = new Set(['critic', 'strategist', 'recommender', 'analyst']);
+export const TASKS = {
+  ...CORE_TASKS,
+  ...Object.assign({}, ...Object.values(SERVER_METHODS).map((m) => m.tasks || {})),
+  ...Object.fromEntries(Object.keys(AGENTS).filter((id) => id !== 'orchestrator').map((id) => [`${id}:reply`,
+    { agent: id, prompt: 'reply', tier: SMART_REPLIERS.has(id) ? 'smart' : 'fast', limit: 2, budgetMs: 20000, maxTokens: 600 }])),
 };
 
-export const agentAuthor = (id) => ({ kind: 'agent', id, name: AGENTS[id]?.name || id });
+/** Author record for an agent; the name follows the session's method when it describes the agent. */
+export const agentAuthor = (id, method) => ({ kind: 'agent', id, name: (method && agentOf(id, method)?.name) || AGENTS[id]?.name || id });
 
 export function systemPrompt(taskKey, settings) {
-  return SYSTEM[TASKS[taskKey].prompt](settings);
+  return buildPrompt(TASKS[taskKey].prompt, settings);
 }
 
-const TYPE_NOUN = { consequence: 'consequence', assumption: 'assumption', signal: 'signal', driver: 'driver', stakeholder: 'stakeholder', uncertainty: 'uncertainty', scenario: 'scenario', wildcard: 'wildcard', persona: 'persona', artefact: 'artefact', tension: 'tension', action: 'step' };
 export const plural = (k, noun) => `${k} ${k === 1 ? noun : noun.endsWith('y') ? noun.slice(0, -1) + 'ies' : noun + 's'}`;
+/** "3 options", "1 risk", "2 pieces of evidence" for a node type in a method. */
+export function countLabel(k, type, method) {
+  const t = typeInfo(type, method);
+  const one = (type === 'action' && methodOf(method).id === 'futures') ? 'step' : t.label.toLowerCase();
+  const many = (type === 'action' && methodOf(method).id === 'futures') ? 'steps' : t.plural.toLowerCase();
+  if (one === many) return k === 1 ? `1 piece of ${one}` : `${k} pieces of ${one}`;
+  return `${k} ${k === 1 ? one : many}`;
+}
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
 const normVerb = (v) => str(v).toLowerCase().replace(/[\s-]+/g, '_');
@@ -59,7 +67,9 @@ export class AgentRun {
     if (!def) throw new Error(`unknown task ${task}`);
     Object.assign(this, { store, llm, task, def, user, round, prompt, branch, hooks, log });
     this.agent = def.agent;
-    this.author = agentAuthor(def.agent);
+    this.method = methodOf(store.settings);
+    this.types = new Set(methodTypes(this.method));
+    this.author = agentAuthor(def.agent, this.method);
     this.limit = limit ?? def.limit;
     this.budgetMs = budgetMs ?? def.budgetMs;
     this.controller = new AbortController();
@@ -118,7 +128,7 @@ export class AgentRun {
   summaryText() {
     const by = {};
     for (const id of this.message.contributions) { const n = this.store.node(id); if (n) by[n.type] = (by[n.type] || 0) + 1; }
-    const parts = Object.entries(by).filter(([t]) => t !== 'assumption').map(([t, k]) => plural(k, TYPE_NOUN[t] || t));
+    const parts = Object.entries(by).filter(([t]) => t !== 'assumption').map(([t, k]) => countLabel(k, t, this.method));
     if (by.assumption) parts.push(`${by.assumption} assumption${by.assumption > 1 ? 's' : ''}`);
     return parts.length ? `Added ${parts.join(', ')}.` : '';
   }
@@ -187,6 +197,17 @@ export class AgentRun {
     return null;
   }
 
+  /** The axis field of a new node: { year } on a time axis, { stage } on a stages axis, or {}. */
+  normAxis(type, line) {
+    if (this.method.axis.kind !== 'stages') {
+      const year = this.normYear(type, line.year);
+      return year === undefined ? {} : { year };
+    }
+    if (type === 'assumption') return {};
+    const stage = stageIndex(line.stage, this.method) ?? defaultStage(type, this.method);
+    return stage === undefined ? {} : { stage };
+  }
+
   normYear(type, year) {
     const { now, horizon } = this.store.settings;
     let y = typeof year === 'string' ? parseInt(year, 10) : year;
@@ -200,7 +221,8 @@ export class AgentRun {
   onNode(line) {
     const type = str(line.type).toLowerCase();
     const text = str(line.text);
-    if (!NODE_TYPES.includes(type) || type === 'idea') return this.reject(line, 'invalid', `bad node type ${type}`);
+    // Agents write the session method's types only (a decision has options, not scenarios).
+    if (!this.types.has(type) || type === 'idea') return this.reject(line, 'invalid', `bad node type ${type} for the ${this.method.id} method`);
     if (!text) return this.reject(line, 'invalid', 'empty text');
     const ref = str(line.ref);
     if (type === 'assumption') {
@@ -214,8 +236,7 @@ export class AgentRun {
     const detail = str(line.detail);
     if (detail) node.detail = clip(detail, 1200);
     if ((type === 'persona' || type === 'artefact') && !/fiction/i.test(node.detail || '')) node.detail = `Fiction. ${node.detail || ''}`.trim();
-    const year = this.normYear(type, line.year);
-    if (year !== undefined) node.year = year;
+    Object.assign(node, this.normAxis(type, line));
     if (type === 'assumption' && (line.inferred === true || this.agent === 'critic')) node.inferred = true;
     if (type === 'signal') {
       node.source = this.makeSource(line);

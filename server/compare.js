@@ -11,11 +11,12 @@
 // that do not involve A, starting from everything that does not depend on A. That makes feedback
 // loops safe: support that only circles back through a dependent claim does not rescue it.
 
-import { CAUSAL_VERBS, shortId } from '../shared/protocol.js';
+import { CAUSAL_VERBS, familyOf, shortId } from '../shared/protocol.js';
 
 const SUPPORT = new Set([...CAUSAL_VERBS, 'evidence_for', 'varies', 'part_of']);
-// Premises and present-day observations are not "claims" that can stop following.
-const NOT_CLAIMS = new Set(['idea', 'assumption', 'signal']);
+// Premises (idea, assumption, and method premises such as a decision's criteria) and present-day
+// observations are not "claims" that can stop following.
+const notClaim = (type) => type === 'signal' || familyOf(type) === 'premises';
 
 function liveMain(store) {
   const nodeOk = (n) => n && n.branch === 'main' && n.status !== 'superseded' && n.status !== 'held';
@@ -36,7 +37,7 @@ export function walk(store, assumptionId) {
   const { nodes, edges } = liveMain(store);
   const isClaim = (id) => {
     const n = store.nodes.get(id);
-    return n && !NOT_CLAIMS.has(n.type) && id !== A;
+    return n && !notClaim(n.type) && id !== A;
   };
   const support = edges.filter((e) => SUPPORT.has(e.verb));
   const direct = new Set(support.filter((e) => e.from === A || (e.assumptions || []).includes(A)).map((e) => e.id));

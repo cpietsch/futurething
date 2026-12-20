@@ -5,6 +5,7 @@
 import { EventEmitter } from 'node:events';
 import { OPS, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
 import { HANDLERS } from './graph-ops.js';
+import { methodOf } from '../shared/methods/index.js';
 
 const isStr = (s) => typeof s === 'string' && s.length > 0;
 
@@ -102,6 +103,7 @@ export class GraphStore extends EventEmitter {
   /**
    * Compact text listing of the live main graph for prompts. One line per node:
    *   id [type] text (year) | links: verb->id, verb->id (assumes a1)
+   * On a stages axis (decision, research) the year is replaced by "(stage 1: Options)".
    * Focus ids and their neighbours come first, then the idea, then the rest in creation order.
    */
   summary({ focus = [], limit = 40 } = {}) {
@@ -122,10 +124,12 @@ export class GraphStore extends EventEmitter {
     push('idea');
     for (const n of this.nodes.values()) push(n.id);
 
+    const axis = methodOf(this.settings).axis;
     const lines = order.slice(0, limit).map((id) => {
       const n = this.nodes.get(id);
       let line = `${id} [${n.type}] ${n.text}`;
-      if (n.year !== undefined) line += ` (${n.year})`;
+      if (axis.kind === 'stages') { if (Number.isInteger(n.stage)) line += ` (stage ${n.stage}: ${axis.stops[n.stage] ?? '?'})`; }
+      else if (n.year !== undefined) line += ` (${n.year})`;
       const marks = [];
       if (n.status === 'contested') marks.push('contested');
       if (n.inferred) marks.push('inferred');
