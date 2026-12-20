@@ -74,6 +74,8 @@ Everything that changes the map is an **op** (`add_node`, `add_edge`, `object`, 
     └──► inspector.js, compare-view.js, outline.js
 ```
 
+On Vercel the same flow runs without a long-lived server: the browser streams each request through `api/run.js` (SSE) instead of `/ws`, and keeps the session in `localStorage` instead of `data/` (see [Deploy to Vercel](#deploy-to-vercel)).
+
 `shared/protocol.js` defines every message, op and node type on both sides. `shared/methods/*` holds the method packs, which are data: axis, type names, perspectives, actions and what counts as a first draft.
 
 **Where to start reading:** `shared/protocol.js` (the vocabulary) → `server/orchestrator.js` (what happens after you press Send) → `server/graph-ops.js` (the rules every change must pass) → `public/app.js` (how the browser is wired). The map renderer (`public/graph.js`, `public/graph/*`) can be treated as a black box behind its public API.
@@ -89,17 +91,29 @@ npm run e2e               # Chromium end to end on the mock, screenshots in test
 npm run e2e:live          # the same against Fireworks
 ```
 
-Environment:
+### Environment
 
-| Variable | Meaning |
-| --- | --- |
-| `FIREWORKS_API_KEY` | Fireworks key (set in `.env` or the shell; loaded automatically by `npm start`, `npm run dev`, `npm run e2e:live`). |
-| `NODE_USE_ENV_PROXY=1` | Required for Node's `fetch` to go through the HTTPS proxy. The npm scripts set it; without it Fireworks answers 401. |
-| `FS_MODEL_FAST` | Model for proposals (default `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast`; falls back to `accounts/fireworks/models/deepseek-v4p1-flash`). |
-| `FS_MODEL_SMART` | Model for framing, critique and summaries (default `accounts/fireworks/routers/kimi-k3p1-pro-ultrafast`, a preview; falls back to DeepSeek ultra-fast, then `accounts/fireworks/models/glm-5p3`). |
-| `FS_FIRST_TOKEN_MS` | A model silent this long is skipped for the next in its tier's chain (default 6000). A 404, 429 or 5xx also moves down the chain. |
-| `FS_MOCK=1` | Use the mock LLM. |
-| `PORT` | HTTP port (default 8787). `FS_DATA_DIR` moves the session files (default `data/`). `FS_IDLE_SESSION_MS` drops idle sessions from memory (default 30 min, restored from disk on return). |
+**The only setting you need is `FIREWORKS_API_KEY`**, and only for live models. The mock (`npm run mock`) needs nothing at all.
+
+```sh
+cp .env.example .env      # then paste your key from https://fireworks.ai
+```
+
+`npm start`, `npm run dev` and `npm run e2e:live` load `.env` automatically. A variable set in the shell works too.
+
+Everything else is **optional** and has a working default:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FS_MOCK=1` | off | Use the offline mock LLM instead of Fireworks (`npm run mock` sets it). `FS_MOCK_SPEED` speeds it up or slows it down (default 1). |
+| `PORT` | 8787 | HTTP port. |
+| `FS_DATA_DIR` | `data/` | Where session files are saved. |
+| `FS_IDLE_SESSION_MS` | 30 min | Drops idle sessions from memory; they are restored from disk on return. |
+| `FS_MODEL_FAST` | `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast` | Model for proposals; falls back to `accounts/fireworks/models/deepseek-v4p1-flash`. |
+| `FS_MODEL_SMART` | `accounts/fireworks/routers/kimi-k3p1-pro-ultrafast` (a preview) | Model for framing, critique and summaries; falls back to DeepSeek ultra-fast, then `accounts/fireworks/models/glm-5p3`. |
+| `FS_FIRST_TOKEN_MS` | 6000 | A model silent this long is skipped for the next in its tier's chain. A 404, 429 or 5xx also moves down the chain. |
+| `FS_VERCEL_TIMEOUT_MS` | 54000 | Vercel only: how long one `/api/run` stream may run. |
+| `NODE_USE_ENV_PROXY=1` | set by the npm scripts | Makes Node's `fetch` use the HTTPS proxy. Only matters if you run `node server/index.js` directly behind a proxy; without it Fireworks answers 401. |
 
 The e2e runner loads `playwright`, which is not a dependency of this repo. Install it once (`npm i --no-save playwright && npx playwright install chromium`) or point `NODE_PATH` at an existing install.
 
