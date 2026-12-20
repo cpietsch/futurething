@@ -7,9 +7,18 @@ import { createMockLLM } from './mock-llm.js';
 
 const FIRST_TOKEN_MS = Number(process.env.FS_FIRST_TOKEN_MS) || 6000;
 const ENDPOINT = 'https://api.fireworks.ai/inference/v1/chat/completions';
+// Ultra-fast routers first: measured on an 8-item NDJSON reply, DeepSeek ultra-fast streams
+// ~1000 tok/s (0.9 s total) against ~170 tok/s for the standard deployment, and Kimi K3.1 Pro
+// ultra-fast ~420 tok/s. The Kimi router is a preview, so each tier falls back down a chain.
+const DEEPSEEK_ULTRA = 'accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast';
 export const DEFAULT_MODELS = {
-  fast: process.env.FS_MODEL_FAST || 'accounts/fireworks/models/deepseek-v4p1-flash',
-  smart: process.env.FS_MODEL_SMART || 'accounts/fireworks/models/glm-5p3',
+  fast: process.env.FS_MODEL_FAST || DEEPSEEK_ULTRA,
+  smart: process.env.FS_MODEL_SMART || 'accounts/fireworks/routers/kimi-k3p1-pro-ultrafast',
+};
+// Tried in order when a model is refused (404, 429, 5xx), unreachable, or silent past firstTokenMs.
+export const DEFAULT_FALLBACKS = {
+  fast: ['accounts/fireworks/models/deepseek-v4p1-flash'],
+  smart: [DEEPSEEK_ULTRA, 'accounts/fireworks/models/glm-5p3'],
 };
 
 /**
@@ -113,9 +122,16 @@ const sleep = (ms, signal) => new Promise((res) => {
 
 class RetryableError extends Error {}
 
-export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, mockOptions } = {}) {
+export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, fallbacks = {}, mockOptions } = {}) {
   if (mock) return createMockLLM(mockOptions);
   const resolved = { ...DEFAULT_MODELS, ...models };
+  const chains = { ...DEFAULT_FALLBACKS, ...fallbacks };
+  /** The models to try for a tier, in order. A lone model is tried twice (one plain retry). */
+  function chainFor(tier) {
+    const first = resolved[tier] || tier;
+    const chain = [first, ...(chains[tier] || [])].filter((m, i, all) => all.indexOf(m) === i);
+    return chain.length > 1 ? chain : [first, first];
+  }
 
   /**
    * Stream one completion. Resolves (never rejects on abort) with
@@ -133,7 +149,7 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, moc
       try { onLine?.(obj); } catch (e) { /* a consumer bug must not kill the stream */ console.error('[llm] onLine', e); }
     });
     const bodyFor = (m) => JSON.stringify({
-      model: resolved[m] || m,
+      model: m,
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
       max_tokens: maxTokens,
       temperature,
@@ -143,9 +159,12 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, moc
     });
 
     let reasoning = 0;
-    let useModel = model;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const body = bodyFor(useModel);
+    const chain = chainFor(model);
+    let served = chain[0];
+    for (let attempt = 0; attempt < chain.length; attempt++) {
+      served = chain[attempt];
+      const last = attempt === chain.length - 1;
+      const body = bodyFor(served);
       if (signal?.aborted) break;
       // A stream that sends no content within firstTokenMs is stalled: abort it and retry once.
       const attemptCtl = new AbortController();
@@ -165,7 +184,8 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, moc
         });
         if (!res.ok) {
           const detail = (await res.text().catch(() => '')).slice(0, 200);
-          const err = new (res.status === 429 || res.status >= 500 ? RetryableError : Error)(`HTTP ${res.status} ${detail}`);
+          // 404: a preview router can be withdrawn; the next model in the chain still answers.
+          const err = new (res.status === 404 || res.status === 429 || res.status >= 500 ? RetryableError : Error)(`HTTP ${res.status} ${detail}`);
           throw err;
         }
         for await (const data of sseEvents(res.body, sig)) {
@@ -184,8 +204,8 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, moc
         }
         clearTimeout(stallTimer);
         if (stalled && !signal?.aborted) {
-          if (attempt === 0) { if (useModel === 'smart') useModel = 'fast'; continue; }
-          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: `no content within ${firstTokenMs}ms`, agent };
+          if (!last) continue;
+          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: `no content within ${firstTokenMs}ms`, agent, model: served };
         }
         splitter.end();
         break;
@@ -193,18 +213,21 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, moc
         clearTimeout(stallTimer);
         if (signal?.aborted) break;
         if (stalled) {
-          // The smart model occasionally sits silent for many seconds: retry on the fast one.
-          if (attempt === 0) { if (useModel === 'smart') useModel = 'fast'; continue; }
-          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: `no content within ${firstTokenMs}ms${reasoning ? ' (model streamed reasoning)' : ''}`, agent };
+          // A model that sits silent past firstTokenMs: move on to the next one in the chain.
+          if (!last) continue;
+          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: `no content within ${firstTokenMs}ms${reasoning ? ' (model streamed reasoning)' : ''}`, agent, model: served };
         }
         if (e.name === 'AbortError') break;
         const retryable = e instanceof RetryableError || e.name === 'TypeError' || /fetch failed|ECONN|socket/i.test(e.message);
-        // Retry once, but only before the first token: after that, lines may already be applied.
-        if (attempt === 0 && retryable && ttftMs === null) { await sleep(250, signal); continue; }
-        return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: e.message, agent };
+        // Fall back only before the first token: after that, lines may already be applied.
+        if (!last && retryable && ttftMs === null) {
+          if (chain[attempt + 1] === served) await sleep(250, signal);
+          continue;
+        }
+        return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: e.message, agent, model: served };
       }
     }
-    return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: !!signal?.aborted, bad: splitter.stats.bad, text, agent };
+    return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: !!signal?.aborted, bad: splitter.stats.bad, text, agent, model: served };
   }
 
   async function complete({ model = 'smart', system, user, maxTokens = 400, signal, temperature = 0.5 } = {}) {
@@ -214,5 +237,5 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, moc
     return out;
   }
 
-  return { streamLines, complete, models: resolved, mock: false };
+  return { streamLines, complete, models: resolved, chainFor, mock: false };
 }

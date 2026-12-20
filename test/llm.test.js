@@ -142,6 +142,39 @@ test('a stream with no content before firstTokenMs is abandoned and retried once
   assert.ok(Date.now() - started < 1000);
 });
 
+test('the smart tier falls down its chain on 404 and on a stall, without waiting', async (t) => {
+  const realFetch = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (url, init) => {
+    const { model } = JSON.parse(init.body);
+    asked.push(model);
+    if (asked.length === 1) return new Response('model not found', { status: 404 });
+    if (asked.length === 2) {
+      const body = new ReadableStream({ start(c) { init.signal.addEventListener('abort', () => c.error(Object.assign(new Error('aborted'), { name: 'AbortError' }))); } });
+      return new Response(body, { status: 200 });
+    }
+    return sseResponse(['{"t":"say","text":"third model"}\n']);
+  };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const llm = createLLM({ mock: false, models: { smart: 'a/smart' }, fallbacks: { smart: ['b/ultra', 'c/standard'] } });
+  const r = await llm.streamLines({ model: 'smart', system: 's', user: 'u', firstTokenMs: 150 });
+  assert.deepEqual(asked, ['a/smart', 'b/ultra', 'c/standard']);
+  assert.deepEqual(r.lines, [{ t: 'say', text: 'third model' }]);
+  assert.equal(r.model, 'c/standard');
+  assert.equal(r.error, undefined);
+});
+
+test('default tiers start on the ultra-fast routers and end on standard deployments', () => {
+  const llm = createLLM({ mock: false });
+  const fast = llm.chainFor('fast');
+  const smart = llm.chainFor('smart');
+  if (!process.env.FS_MODEL_FAST) assert.match(fast[0], /routers\/.*ultrafast$/);
+  if (!process.env.FS_MODEL_SMART) assert.match(smart[0], /routers\/.*ultrafast$/);
+  assert.match(fast.at(-1), /models\//);
+  assert.match(smart.at(-1), /models\//);
+  assert.deepEqual(llm.chainFor('some/custom-model'), ['some/custom-model', 'some/custom-model'], 'an unknown model gets one plain retry');
+});
+
 // --- mock ----------------------------------------------------------------------------------------
 
 test('mock streams idea-aware lines with the right pacing and honours abort', async () => {

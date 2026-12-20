@@ -19,8 +19,9 @@ Environment:
 | --- | --- |
 | `FIREWORKS_API_KEY` | Fireworks key. In this sandbox a proxy injects it; the default header value is a placeholder. |
 | `NODE_USE_ENV_PROXY=1` | Required for Node's `fetch` to go through the HTTPS proxy. The npm scripts set it; without it Fireworks answers 401. |
-| `FS_MODEL_FAST` | Model for proposals (default `accounts/fireworks/models/deepseek-v4p1-flash`). |
-| `FS_MODEL_SMART` | Model for framing, critique and summaries (default `accounts/fireworks/models/glm-5p3`). |
+| `FS_MODEL_FAST` | Model for proposals (default `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast`; falls back to `accounts/fireworks/models/deepseek-v4p1-flash`). |
+| `FS_MODEL_SMART` | Model for framing, critique and summaries (default `accounts/fireworks/routers/kimi-k3p1-pro-ultrafast`, a preview; falls back to DeepSeek ultra-fast, then `accounts/fireworks/models/glm-5p3`). |
+| `FS_FIRST_TOKEN_MS` | A model silent this long is skipped for the next in its tier's chain (default 6000). A 404, 429 or 5xx also moves down the chain. |
 | `FS_MOCK=1` | Use the mock LLM. |
 | `PORT` | HTTP port (default 8787). `FS_DATA_DIR` moves the session files (default `data/`). |
 
