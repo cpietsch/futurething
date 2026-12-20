@@ -11,6 +11,11 @@ export const HINT = {
   '3d': 'Drag to turn · Scroll to travel in time · Pinch to zoom',
   '2d': 'Drag to pan · Scroll to travel in time · Pinch to zoom',
 };
+export const HINT_STAGES = {
+  '3d': 'Drag to turn · Scroll through stages · Pinch to zoom',
+  '2d': 'Drag to pan · Scroll through stages · Pinch to zoom',
+};
+export const hintFor = (mode, axisKind) => (axisKind === 'stages' ? HINT_STAGES : HINT)[mode === '2d' ? '2d' : '3d'];
 const KEY = 'fs-view';
 const norm = (v) => (String(v || '').toLowerCase() === '2d' ? '2d' : String(v || '').toLowerCase() === '3d' ? '3d' : null);
 

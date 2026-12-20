@@ -228,3 +228,47 @@ test('with the real orchestrator in mock mode, a message seeds the idea and agen
     await a.close();
   } finally { await srv.close(); }
 });
+
+test('server hardening: idle session eviction restores from disk, rate limits bursts, rejects malformed frames', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, idleSessionMs: 60, rateLimit: { burst: 3, perSec: 1 }, log: quiet });
+  try {
+    const a = await client(srv.url);
+    a.send({ t: 'hello', name: 'Ana' });
+    const w = await a.next((m) => m.t === 'welcome');
+    const session = w.session;
+
+    // Malformed payloads are rejected cleanly without crashing (and still count toward the rate limit).
+    a.ws.send('[]');
+    assert.match((await a.next((m) => m.t === 'error')).message, /JSON objects/);
+    a.send({ t: 'send', text: 'x'.repeat(2500), clientId: 'long' });
+    assert.match((await a.next((m) => m.t === 'error')).message, /exceeds/);
+    a.send({ t: 'settings', patch: ['bad'] });
+    assert.match((await a.next((m) => m.t === 'error')).message, /object/);
+
+    // Burst past the rate limit (burst: 3; 2 consumed above -> 3rd succeeds, 4th is rate_limited).
+    a.send({ t: 'settings', patch: { intent: 'critique' } });
+    a.send({ t: 'settings', patch: { intent: 'innovation' } });
+    const limited = await a.next((m) => m.t === 'error' && m.code === 'rate_limited');
+    assert.equal(limited.code, 'rate_limited');
+
+    // Seed an item through a fresh client, disconnect, let the session go idle and get evicted,
+    // then reconnect and confirm it restores transparently from disk.
+    const b = await client(srv.url);
+    b.send({ t: 'hello', session, name: 'Ben' });
+    await b.next((m) => m.t === 'welcome');
+    b.send({ t: 'send', text: 'Should we merge the clinics?', clientId: 'm1' });
+    await b.next((m) => m.t === 'ops' && m.batch.some((e) => e.op.node?.id === 'idea'));
+    await a.close();
+    await b.close();
+
+    // Wait for the idle sweeper to evict the session from memory.
+    for (let i = 0; i < 30 && srv.sessions.has(session); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(srv.sessions.has(session), false, 'idle session was evicted from memory');
+
+    const c = await client(srv.url);
+    c.send({ t: 'hello', session, name: 'Ana' });
+    const w2 = await c.next((m) => m.t === 'welcome');
+    assert.equal(w2.snapshot.nodes.find((n) => n.id === 'idea')?.text, 'Should we merge the clinics?');
+    await c.close();
+  } finally { await srv.close(); }
+});

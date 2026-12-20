@@ -15,6 +15,7 @@
 // and arrivals only take free lanes, so nothing people are reading shuffles. Deterministic.
 
 import { familyOf, STRAND_OF_FAMILY, BANDS, DEFAULT_SETTINGS } from '../../shared/protocol.js';
+import { methodOf, axisTicks } from '../../shared/methods/index.js';
 import { yOf, ease, clamp } from '../helix/geometry.js';
 import { createLayout } from '../helix/layout.js';
 
@@ -61,7 +62,8 @@ export function createTreeLayout() {
    */
   function compute(nodes, edges, settings, helixPlaces) {
     const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
-    const key = `${s.now}|${s.horizon}`;
+    const m = methodOf(s);
+    const key = `${m.id}|${s.now}|${s.horizon}`;
     if (key !== lastKey) { cache.clear(); cellOf.clear(); rowSlot.clear(); boardKey = ''; lastKey = key; }
     const hp = helixPlaces || helix.compute(nodes, edges, s).places;
     const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -152,10 +154,16 @@ export function createTreeLayout() {
     const inColumns = new Set(seq);
     for (const id of cache.keys()) if (!inColumns.has(id)) cache.delete(id); // gone, or now on a rail / board
 
-    // ---- year rows and bounds ---------------------------------------------------------------
+    // ---- axis rows (years on a time axis, named stops on a stages axis) and bounds -----------
     const rows = [];
-    for (let year = s.now; year <= s.horizon; year++) {
-      rows.push({ year, y: nz(yOfYear(year, s)), major: year === s.now || year === s.horizon || year % 5 === 0 });
+    if (m.axis.kind === 'stages') {
+      for (const tick of axisTicks(s, m)) {
+        rows.push({ stage: tick.key, label: tick.label, t: tick.pos, y: nz(yOf(tick.pos)), major: true });
+      }
+    } else {
+      for (let year = s.now; year <= s.horizon; year++) {
+        rows.push({ year, y: nz(yOfYear(year, s)), major: year === s.now || year === s.horizon || year % 5 === 0 });
+      }
     }
     const bounds = boundsOf(places, board, trayIds.length, horizonY);
     // the tray's frame (centre, size): marks at TRAY_X with labels running left, a heading line on top

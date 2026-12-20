@@ -2,6 +2,7 @@
 // summaries, chips for the selection and the composer. Rows are keyed by message id and only
 // rebuilt when their content changes, so focus and scroll survive streaming updates.
 import { AGENTS, VERB_LABEL, INTENTS } from '/shared/protocol.js';
+import { METHODS, methodOf, agentOf } from '/shared/methods/index.js';
 import { h, clear, typeLabel, truncate } from './ui/dom.js';
 
 const NEAR_BOTTOM = 48;
@@ -24,7 +25,10 @@ export function createChat(root, o) {
   const agentsLine = root.querySelector('.agents-line');
   const live = root.querySelector('[aria-live]');
   const horizonSel = root.querySelector('select[name="horizon"]');
+  const horizonWrap = root.querySelector('.horizon-wrap');
   const intentBox = root.querySelector('.intent');
+  const methodPicker = root.querySelector('.method-picker');
+  const methodSelect = root.querySelector('.method-select');
 
   const rows = new Map();        // message id -> { el, sig }
   const expanded = new Set();    // agent message ids opened by the reader
@@ -41,6 +45,34 @@ export function createChat(root, o) {
     stick = true;
     o.onSend(text);
   });
+
+  const methodList = Object.values(METHODS);
+  if (methodPicker) {
+    for (const m of methodList) {
+      methodPicker.append(h('button', {
+        type: 'button', role: 'radio', 'data-method': m.id, 'data-testid': `method-${m.id}`,
+        title: m.tagline, 'aria-checked': 'false', tabindex: '-1',
+      }, m.name));
+    }
+    methodPicker.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-method]');
+      if (b && b.dataset.method !== store.state.settings.method) o.onSettings({ method: b.dataset.method });
+    });
+    methodPicker.addEventListener('keydown', (ev) => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(ev.key)) return;
+      const ids = methodList.map((m) => m.id);
+      const i = Math.max(0, ids.indexOf(store.state.settings.method));
+      const next = ids[(i + (ev.key === 'ArrowRight' ? 1 : ids.length - 1)) % ids.length];
+      o.onSettings({ method: next });
+      queueMicrotask(() => methodPicker.querySelector(`[data-method="${next}"]`)?.focus());
+    });
+  }
+  if (methodSelect) {
+    for (const m of methodList) methodSelect.append(h('option', { value: m.id }, m.name));
+    methodSelect.addEventListener('change', () => {
+      if (methodSelect.value !== store.state.settings.method) o.onSettings({ method: methodSelect.value });
+    });
+  }
 
   for (const y of [2030, 2035, 2040, 2045, 2050, 2060]) horizonSel.append(h('option', { value: y }, String(y)));
   horizonSel.addEventListener('change', () => o.onSettings({ horizon: Number(horizonSel.value) }));
@@ -80,13 +112,24 @@ export function createChat(root, o) {
   function render(changes) {
     const s = store.state;
     if (!changes || changes.has('settings')) renderSettings(s.settings);
-    if (!changes || changes.has('selection') || changes.has('graph')) renderChips();
+    if (!changes || changes.has('selection') || changes.has('graph') || changes.has('settings')) renderChips();
     if (!changes || changes.has('agents') || changes.has('settings')) renderAgents();
-    if (!changes || changes.has('messages') || changes.has('graph') || changes.has('focus')) renderMessages();
+    if (!changes || changes.has('messages') || changes.has('graph') || changes.has('focus') || changes.has('settings')) renderMessages();
   }
 
   function renderSettings(st) {
+    const m = methodOf(st);
     horizonSel.value = String(st.horizon);
+    if (horizonWrap) horizonWrap.hidden = m.axis.kind !== 'time';
+    input.placeholder = m.seedPrompt || 'What if…';
+    if (methodSelect) methodSelect.value = m.id;
+    if (methodPicker) {
+      for (const b of methodPicker.querySelectorAll('[data-method]')) {
+        const on = b.dataset.method === m.id;
+        b.setAttribute('aria-checked', String(on));
+        b.tabIndex = on ? 0 : -1;
+      }
+    }
     for (const b of intentBox.querySelectorAll('[data-intent]')) {
       const on = b.dataset.intent === st.intent;
       b.setAttribute('aria-checked', String(on));
@@ -98,16 +141,17 @@ export function createChat(root, o) {
     const s = store.state;
     if (s.settings.paused) { agentsLine.textContent = 'Paused'; return; }
     const busy = Object.values(s.agents).filter((a) => a.state === 'thinking' || a.state === 'writing');
-    agentsLine.textContent = busy.map((a) => `${AGENTS[a.agent]?.name || a.agent} ${a.state}`).join(' · ');
+    agentsLine.textContent = busy.map((a) => `${agentOf(a.agent, s.settings)?.name || AGENTS[a.agent]?.name || a.agent} ${a.state}`).join(' · ');
   }
 
   function renderChips() {
     clear(chips);
+    const st = store.state.settings;
     for (const id of store.state.selection) {
       const it = store.item(id);
       if (!it) continue;
       const hot = it.status === 'contested';
-      const name = it.from ? `link: ${VERB_LABEL[it.verb] || it.verb}` : typeLabel(it.type);
+      const name = it.from ? `link: ${VERB_LABEL[it.verb] || it.verb}` : typeLabel(it.type, st);
       chips.append(h('li', { class: `chip${hot ? ' hot' : ''}`, 'data-testid': 'chip', title: store.label(id) },
         h('span', { class: 't' }, `${name} · ${truncate(it.from ? store.label(id) : it.text, 48)}`),
         h('button', { type: 'button', 'aria-label': `Remove ${truncate(store.label(id), 40)} from the next message`,
@@ -171,7 +215,8 @@ export function createChat(root, o) {
     const sel = (m.selection || []).map((id) => store.item(id)?.status || '').join();
     const branches = (m.actions || []).map((a) => store.state.branches.get(a.params?.branch)?.resolved || '');
     return JSON.stringify([m.text, m.state, m.role, contribs, sel, m.actions, branches, m._local,
-      expanded.has(m.id), store.state.focusMessage === m.id, [...usedActions].filter((k) => k.startsWith(m.id + ':'))]);
+      store.state.settings.method, expanded.has(m.id), store.state.focusMessage === m.id,
+      [...usedActions].filter((k) => k.startsWith(m.id + ':'))]);
   }
 
   function build(m) {
@@ -187,7 +232,8 @@ export function createChat(root, o) {
   }
 
   function buildAgent(m) {
-    const name = m.author?.name || AGENTS[m.author?.id]?.name || 'Agent';
+    const st = store.state.settings;
+    const name = m.author?.name || agentOf(m.author?.id, st)?.name || AGENTS[m.author?.id]?.name || 'Agent';
     const contribs = (m.contributions || []).filter((id) => store.item(id));
     const isOpen = expanded.has(m.id);
     const isFocus = store.state.focusMessage === m.id;
@@ -213,7 +259,7 @@ export function createChat(root, o) {
       li.append(h('div', { class: 'detail' },
         contribs.map((id) => {
           const it = store.item(id);
-          const tag = it.from ? (VERB_LABEL[it.verb] || it.verb) : typeLabel(it.type);
+          const tag = it.from ? (VERB_LABEL[it.verb] || it.verb) : typeLabel(it.type, st);
           const label = it.from ? `${truncate(store.item(it.from)?.text, 30)} → ${truncate(store.item(it.to)?.text, 30)}` : it.text;
           return h('button', { type: 'button', class: 'contrib', onclick: () => o.onSelectItem(id) },
             h('span', { class: `tag${it.status === 'contested' ? ' contested' : ''}` }, tag), h('span', {}, label));

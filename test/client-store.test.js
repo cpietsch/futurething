@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = fs.readFileSync(path.join(ROOT, 'public/store.js'), 'utf8')
-  .replace("'/shared/protocol.js'", `'${pathToFileURL(path.join(ROOT, 'shared/protocol.js')).href}'`);
+  .replace(/(['"])\/shared\/([^'"]+)\1/g, (_, q, p) => `${q}${pathToFileURL(path.join(ROOT, 'shared', p)).href}${q}`);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-store-'));
 const tmp = path.join(dir, 'store.mjs');
 fs.writeFileSync(tmp, src);
@@ -100,9 +100,17 @@ test('the idea shows instantly as a pending node until the server adds it', () =
   s.setPendingIdea('What if every neighbourhood had a library of things?');
   assert.equal(s.liveGraph().nodes[0].id, 'idea');
   assert.equal(s.liveGraph().nodes[0]._pending, true);
+  assert.equal(s.liveGraph().nodes[0].year, 2026);
   s.applyOps([env(1, { type: 'add_node', node: { id: 'idea', type: 'idea', text: 'What if…' } }, { actor: me })]);
   assert.equal(s.state.pendingIdea, null);
   assert.equal(s.liveGraph().nodes.filter((n) => n.id === 'idea').length, 1);
+
+  // On a stages axis (decision / research), a pending idea gets stage 0 instead of a year.
+  const d = createStore();
+  d.applyWelcome({ session: 's_dec', you: me, settings: { method: 'decision', phase: 'frame' }, snapshot: { seq: 0, nodes: [], edges: [] }, messages: [] });
+  d.setPendingIdea('Should our surgeries merge?');
+  assert.equal(d.liveGraph().nodes[0].stage, 0);
+  assert.equal(d.liveGraph().nodes[0].year, undefined);
 });
 
 test('an optimistic message is replaced in place by the server echo', () => {

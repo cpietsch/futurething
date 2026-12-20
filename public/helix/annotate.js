@@ -3,7 +3,8 @@
 // cluster or edge is under the pointer. Read-only over the helix state (ctx).
 
 import { RAD, clamp } from './geometry.js';
-import { nodeSize, nodeTag, labelPriority, verbText, VERBS_WITH_LABEL, isContested, isPreferred } from './look.js';
+import { nodeSize, nodeTag, labelPriority, verbText, VERBS_WITH_LABEL, isContested, isPreferred, isAnchorType } from './look.js';
+import { methodOf, axisTicks, typeInfo } from '../../shared/methods/index.js';
 import { cardModel } from './cards.js';
 import { railX, TREE } from '../view/tree-layout.js';
 
@@ -49,7 +50,7 @@ export function annotate(ctx) {
     if (recent.has(id)) pri = Math.max(pri, 30);
     // during the morph the always-named labels ride along on their moving marks, so the eye can
     // follow which helix item became which tree item; the rest come back when the form settles
-    if (morphing && pri < 95 && !named && id !== 'idea' && n.type !== 'scenario') continue;
+    if (morphing && pri < 95 && !named && id !== 'idea' && !isAnchorType(n.type)) continue;
     if (!reduced && clock() - (ctx.birth(id) ?? -1e9) < 120) continue; // let the mark start to appear first
     // behind the helix: unnamed at a distance; up close (Claims, Detail) the camera sits inside the
     // lattice, so items at the back keep a dimmer label that yields to the front
@@ -66,7 +67,7 @@ export function annotate(ctx) {
   }
 
   // which nodes get text at this level
-  const always = (c) => c.pinned || c.id === 'idea' || c.n.type === 'scenario' || isContested(c.n) || isPreferred(c.n) || near.has(c.id);
+  const always = (c) => c.pinned || c.id === 'idea' || isAnchorType(c.n.type) || isContested(c.n) || isPreferred(c.n) || near.has(c.id);
   // 'none': marks only (except what is always named); 'short': today's labels, the strongest
   // maxLabels of them; 'line' and 'card': every visible item can carry text
   let chosen;
@@ -91,7 +92,7 @@ export function annotate(ctx) {
   const colW = flatForm ? Math.max(110, Math.min(300, TREE.COL_W * s - 30)) : null;
   for (const c of chosen) {
     const { id, n, p, q, pri, back } = c;
-    const { tag, tone } = nodeTag(n);
+    const { tag, tone } = nodeTag(n, settings);
     let side, avoid = null, leaderX = null, outward = false;
     if (flatForm) {
       // every label reads outward, the way its branch grows: the ground family to the left
@@ -115,7 +116,7 @@ export function annotate(ctx) {
     }
     const pl3 = places.get(id);
     const r = (id === 'idea' ? 13 : pl3?.on ? 6 : nodeSize(n, pl3) + (isPreferred(n) ? 7 : 0)) * sm;
-    const strong = id === 'idea' || n.type === 'scenario' || !!pl3?.on || pri >= 95;
+    const strong = id === 'idea' || isAnchorType(n.type) || n.type === 'recommendation' || n.type === 'finding' || !!pl3?.on || pri >= 95;
     if (cardIds.has(id)) {
       // a card with no room (it would cover a better card) steps down to its one-line label
       const alt = { key: id, kind: 'label', id, text: pri >= 95 ? n.text : trunc(n.text, LINE_CHARS), tag, tone, strong: strong && !back, line: pri < 95, back,
@@ -127,7 +128,7 @@ export function annotate(ctx) {
     const line = (mode === 'line' || mode === 'card') && pri < 95 && id !== 'idea';
     const maxChars = mode === 'card' ? LINE_CHARS : budget.maxChars;
     const text = pri >= 95 || id === 'idea' ? n.text : trunc(n.text, maxChars);
-    let lineTag = line && mode !== 'card' && !(isContested(n) || isPreferred(n) || n.type === 'scenario') ? '' : tag;
+    let lineTag = line && mode !== 'card' && !(isContested(n) || isPreferred(n) || isAnchorType(n.type)) ? '' : tag;
     // a small scenario card keeps just the band (the gold ring already says preferred)
     const inCard = flatForm && flat.get(id)?.kind === 'scenario' && flat.get(id).w;
     const cardW = inCard ? flat.get(id).w * s - 18 * s - r - 17 : 0;
@@ -154,7 +155,7 @@ export function annotate(ctx) {
       const hot = cl.id === hoverCl;
       cands.push({
         key: 'cl:' + cl.id, kind: 'count', cluster: cl.id, id: null, text: `+${cl.count}`,
-        tag: hot ? `${clusterNoun(cl)}${yrs}` : '', tone: cl.contested ? 'hot' : '',
+        tag: hot ? `${clusterNoun(cl, settings)}${yrs}` : '', tone: cl.contested ? 'hot' : '',
         priority: hot ? 96 : 88, x: b.x, y: b.y, r: b.r, side: b.side,
         oneSide: flatForm && nodes.get(cl.root)?.type === 'scenario',   // stays inside the card
       });
@@ -208,23 +209,29 @@ export function annotate(ctx) {
     }
   }
 
-  // ---- year ruler -------------------------------------------------------------------------------
+  // ---- axis ruler (years on a time axis, named stops on a stages axis) ------------------------
   const ticks = [];
-  const { now: y0, horizon: y1 } = settings;
-  for (let y = y0; y <= y1; y++) {
-    const t = (y - y0) / Math.max(1, y1 - y0);
-    const label = y === y0 ? 'Now' : (y % 5 === 0 || y === y1) ? String(y) : null;
-    ticks.push({ key: y, y: ctx.axisPx(t).y, label });
+  const method = methodOf(settings);
+  if (method.axis.kind === 'stages') {
+    for (const tk of axisTicks(settings, method)) {
+      ticks.push({ key: `st:${method.id}:${tk.key}`, y: ctx.axisPx(tk.pos).y, label: tk.label });
+    }
+  } else {
+    const { now: y0, horizon: y1 } = settings;
+    for (let y = y0; y <= y1; y++) {
+      const t = (y - y0) / Math.max(1, y1 - y0);
+      const label = y === y0 ? 'Now' : (y % 5 === 0 || y === y1) ? String(y) : null;
+      ticks.push({ key: y, y: ctx.axisPx(t).y, label });
+    }
   }
   return { cands, verbs, ticks, brackets, pulse, obstacles: flatForm && !morphing ? ctx.obstacles() : [] };
 }
 
-function clusterNoun(cl) {
+function clusterNoun(cl, settings) {
   const types = Object.keys(cl.types || {});
   if (types.length === 1) {
-    const t = types[0];
-    if (cl.count === 1) return t;
-    return t === 'consequence' ? 'consequences' : t === 'assumption' ? 'assumptions' : t === 'signal' ? 'signals' : t === 'persona' ? 'personas' : t + 's';
+    const info = typeInfo(types[0], settings);
+    return (cl.count === 1 ? info.label : info.plural).toLowerCase();
   }
   return cl.count === 1 ? 'claim' : 'claims';
 }

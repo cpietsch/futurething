@@ -96,7 +96,7 @@ export function createCompareView(mapEl, o) {
   /** pairs (server extension): original id -> regenerated id, shown as "under the change" / "instead of". */
   function card(it, isNew, pairs = {}) {
     const isEdge = !!it.from;
-    const tag = isEdge ? (VERB_LABEL[it.verb] || it.verb) : typeLabel(it.type);
+    const tag = isEdge ? (VERB_LABEL[it.verb] || it.verb) : typeLabel(it.type, store.state.settings);
     const text = isEdge ? `${truncate(store.item(it.from)?.text, 50)} → ${truncate(store.item(it.to)?.text, 50)}` : it.text;
     const formOpen = openForms.has(it.id);
     const enter = !seenCards.has(it.id);

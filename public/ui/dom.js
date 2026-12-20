@@ -1,4 +1,5 @@
 // Tiny DOM helpers. Text always goes in through textContent, never innerHTML.
+import { typeInfo } from '/shared/methods/index.js';
 
 /**
  * h('button', { class: 'x', onclick, 'data-testid': 'y' }, 'text', childNode, [more])
@@ -29,8 +30,8 @@ function append(el, children) {
 
 export function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
 
-/** Visible type names: 'artefact' -> 'artefact', 'may_lead_to' handled by VERB_LABEL elsewhere. */
-export const typeLabel = (t) => (t || '').replace(/_/g, ' ');
+/** Visible type names: follows the session method when given (e.g. 'signal' -> 'evidence' in decision). */
+export const typeLabel = (t, method) => (method ? typeInfo(t, method).label.toLowerCase() : (t || '').replace(/_/g, ' '));
 
 export function truncate(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; }
 

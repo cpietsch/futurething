@@ -21,7 +21,10 @@
 
   <section class="chat" aria-label="Conversation">
     <header class="chat-head">
-      <span class="mono dim">Futurescape</span>
+      <span class="head-left">
+        <span class="mono dim">Futurescape</span>
+        <select class="method-select mono" aria-label="Method" data-testid="method-select"></select>
+      </span>
       <span class="head-right">
         <span class="presence mono dim" data-testid="presence"></span>
         <span class="conn mono" data-testid="connection" role="status"></span>
@@ -51,13 +54,16 @@
         </button>
       </form>
       <div class="setup" data-testid="setup">
-        <label class="mono dim">Horizon
-          <select name="horizon" data-testid="horizon"></select>
-        </label>
-        <div class="intent" role="radiogroup" aria-label="Intent" data-testid="intent">
-          <button type="button" role="radio" data-intent="speculation">Speculation</button>
-          <button type="button" role="radio" data-intent="critique">Critique</button>
-          <button type="button" role="radio" data-intent="innovation">Innovation</button>
+        <div class="method-picker" role="radiogroup" aria-label="Method" data-testid="method-picker"></div>
+        <div class="setup-row">
+          <label class="mono dim horizon-wrap">Horizon
+            <select name="horizon" data-testid="horizon"></select>
+          </label>
+          <div class="intent" role="radiogroup" aria-label="Intent" data-testid="intent">
+            <button type="button" role="radio" data-intent="speculation">Speculation</button>
+            <button type="button" role="radio" data-intent="critique">Critique</button>
+            <button type="button" role="radio" data-intent="innovation">Innovation</button>
+          </div>
         </div>
       </div>
     </div>
@@ -68,9 +74,11 @@
     <div class="map-empty" aria-hidden="true"><span class="mono dim">Now</span></div>
     <span class="hint mono dim" data-testid="map-hint">Drag to turn · Scroll to travel in time · Pinch to zoom</span>
     <nav class="phase-nav mono" aria-label="Phase">
-      <button type="button" data-phase="explore">Explore</button>
-      <button type="button" data-phase="imagine">Imagine</button>
-      <button type="button" data-phase="strategise">Strategise</button>
+      <span class="phase-steps" data-testid="phase-steps">
+        <button type="button" data-phase="explore">Explore</button>
+        <button type="button" data-phase="imagine">Imagine</button>
+        <button type="button" data-phase="strategise">Strategise</button>
+      </span>
       <span class="nav-sep" aria-hidden="true"></span>
       <button type="button" class="outline-toggle" aria-pressed="false" data-testid="outline-toggle">Outline</button>
       <button type="button" class="pause" aria-label="Pause agents" aria-pressed="false" data-testid="pause">

@@ -6,6 +6,8 @@
 // clusters with counts. Selecting a cluster reveals its members."): far away you see the shape of
 // the argument, close up you read it. Disagreement is never folded away at any level.
 
+import { preferable } from '../../shared/methods/index.js';
+
 export const LEVELS = [
   { id: 'overview', name: 'Overview' },
   { id: 'structure', name: 'Structure' },
@@ -51,12 +53,14 @@ const FOLD_DEPTH = { overview: 0, structure: 1, claims: Infinity, detail: Infini
 
 const parentOf = (p) => (p ? (p.parentId !== undefined ? p.parentId : p.parent) ?? null : null);
 const nodeOf = (p) => p?.node || null;
-// Structural anchors are never folded: the idea, the claims on the strands and the scenarios.
-// Scenarios also anchor their own branch (persona, artefact, wildcard responses fold into the
-// scenario they belong to, not into a strand claim several causal steps up).
+// Structural anchors are never folded: the idea, the claims on the strands and each method's
+// anchors (scenarios in futures, options in decision, hypotheses in research). Each anchor also
+// anchors its own branch (persona, artefact, consequences or risks fold into the scenario, option
+// or hypothesis they belong to, not into a strand claim several steps up).
+const ANCHOR_TYPES = new Set(preferable());
 function isAnchor(id, p) {
   const t = nodeOf(p)?.type;
-  return id === 'idea' || t === 'idea' || !!p.on || !!p.scenario || t === 'scenario';
+  return id === 'idea' || t === 'idea' || !!p.on || !!p.scenario || ANCHOR_TYPES.has(t);
 }
 const isContestedNode = (p) => nodeOf(p)?.status === 'contested';
 const isPreferredNode = (p) => (nodeOf(p)?.prefs?.length || 0) > 0;

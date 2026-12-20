@@ -191,3 +191,45 @@ test('fold is fast enough to run on every pin change (300 nodes)', () => {
   const ms = (performance.now() - t0) / 50;
   assert.ok(ms < 5, `${ms.toFixed(2)}ms per fold`);
 });
+
+test('method anchors: options in decision and hypotheses in research never fold at Overview', () => {
+  const dec = {
+    settings: { method: 'decision', now: 2026, horizon: 2040 },
+    nodes: [
+      { id: 'idea', type: 'idea', text: 'Should we merge?', stage: 0, branch: 'main' },
+      { id: 'o1', type: 'option', text: 'Merge', stage: 1, branch: 'main' },
+      { id: 'c1', type: 'consequence', text: 'Same-day slots', stage: 2, branch: 'main' },
+      { id: 'c2', type: 'consequence', text: 'Pharmacy loses trade', stage: 2, branch: 'main' },
+    ],
+    edges: [
+      { id: 'e1', from: 'o1', to: 'idea', verb: 'responds_to' },
+      { id: 'e2', from: 'o1', to: 'c1', verb: 'may_lead_to' },
+      { id: 'e3', from: 'c1', to: 'c2', verb: 'may_lead_to' },
+    ],
+  };
+  const P = places(dec);
+  const ov = fold(P, dec.edges, { level: 'overview' });
+  assert.ok(ov.visible.has('idea') && ov.visible.has('o1'), 'option stays visible at Overview');
+  assert.equal(ov.clusterOf.get('c1'), 'cl_o1');
+  assert.equal(ov.clusterOf.get('c2'), 'cl_o1');
+
+  const res = {
+    settings: { method: 'research', now: 2026, horizon: 2040 },
+    nodes: [
+      { id: 'idea', type: 'idea', text: 'Why do starters leave?', stage: 0, branch: 'main' },
+      { id: 'h1', type: 'hypothesis', text: 'Night shifts drive leaving', stage: 1, branch: 'main' },
+      { id: 'i1', type: 'consequence', text: 'Peak after week three', stage: 2, branch: 'main' },
+      { id: 't1', type: 'test', text: 'Delay night shifts', stage: 3, branch: 'main' },
+    ],
+    edges: [
+      { id: 'e1', from: 'h1', to: 'idea', verb: 'responds_to' },
+      { id: 'e2', from: 'h1', to: 'i1', verb: 'may_lead_to' },
+      { id: 'e3', from: 't1', to: 'h1', verb: 'tests' },
+    ],
+  };
+  const P2 = places(res);
+  const ov2 = fold(P2, res.edges, { level: 'overview' });
+  assert.ok(ov2.visible.has('idea') && ov2.visible.has('h1'), 'hypothesis stays visible at Overview');
+  assert.equal(ov2.clusterOf.get('i1'), 'cl_h1');
+  assert.equal(ov2.clusterOf.get('t1'), 'cl_h1');
+});

@@ -252,3 +252,36 @@ test('changing the horizon relays everything on the new time scale', () => {
   assert.ok(b.places.get('c_fares').y > a.places.get('c_fares').y, '2033 is nearer the top of a longer map');
   assert.equal(b.rows.length, 25);
 });
+
+test('stages axis (decision and research): named stage rows and non-overlapping tree columns', () => {
+  const dec = {
+    settings: { method: 'decision', now: 2026, horizon: 2040 },
+    nodes: [
+      { id: 'idea', type: 'idea', text: 'Should we merge?', stage: 0, branch: 'main' },
+      { id: 'k1', type: 'criterion', text: 'Reach within 30 minutes', stage: 0, branch: 'main' },
+      { id: 'o1', type: 'option', text: 'Merge into one centre', stage: 1, branch: 'main' },
+      { id: 'o2', type: 'option', text: 'Hub and spokes', stage: 1, branch: 'main' },
+      { id: 'c1', type: 'consequence', text: 'More same-day slots', stage: 2, branch: 'main' },
+      { id: 'r1', type: 'risk', text: 'Bus route cut', stage: 2, branch: 'main' },
+      { id: 'rec', type: 'recommendation', text: 'Pilot hub and spokes', stage: 3, branch: 'main' },
+      { id: 'unplaced', type: 'risk', text: 'Unplaced risk', branch: 'main' },
+    ],
+    edges: [
+      { id: 'e1', from: 'k1', to: 'idea', verb: 'part_of' },
+      { id: 'e2', from: 'o1', to: 'idea', verb: 'responds_to' },
+      { id: 'e3', from: 'o2', to: 'idea', verb: 'responds_to' },
+      { id: 'e4', from: 'o1', to: 'c1', verb: 'may_lead_to' },
+      { id: 'e5', from: 'o1', to: 'r1', verb: 'may_lead_to' },
+      { id: 'e6', from: 'rec', to: 'o2', verb: 'favours' },
+    ],
+  };
+  const { tree } = run(dec);
+  assert.deepEqual(tree.rows.map((r) => r.label), ['Frame', 'Options', 'Consequences', 'Choice']);
+  assert.equal(tree.rows[0].y, 0);
+  assert.equal(tree.rows.at(-1).y, yOf(1));
+  assert.equal(tree.board, null);
+  assert.deepEqual(tree.tray, ['unplaced']);
+  assert.deepEqual(overlaps(tree.places), []);
+  assert.ok(tree.places.get('c1').y < tree.places.get('o1').y);
+  assert.ok(tree.places.get('rec').y < tree.places.get('c1').y);
+});

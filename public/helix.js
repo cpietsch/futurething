@@ -10,13 +10,14 @@
 
 import * as THREE from 'three';
 import { DEFAULT_SETTINGS } from '../shared/protocol.js';
+import { methodOf } from '../shared/methods/index.js';
 import { AX, AZ, H, RAD, TH, yOf, cyl, strandPoint, STRAND_OFF, tubeRadius, shortAngle, clamp, TAU, TOKENS } from './helix/geometry.js';
 import { createLayout, edgePath, BAND_RADII, SCENARIO_T } from './helix/layout.js';
 import { createStrands } from './helix/strands.js';
 import { createRibbons } from './helix/ribbons.js';
 import { createMarks } from './helix/marks.js';
 import { createLabels } from './helix/labels.js';
-import { C, nodeSize, nodeTag, labelPriority, edgeLook, isGhost, isContested, isPreferred, isFaded } from './helix/look.js';
+import { C, nodeSize, nodeTag, labelPriority, edgeLook, isGhost, isContested, isPreferred, isFaded, isAnchorType } from './helix/look.js';
 import { attachControls } from './helix/controls.js';
 import { annotate, pickAt } from './helix/annotate.js';
 import { morph, createMorphState, untwistTarget, easeInOut } from './helix/morph.js';
@@ -240,7 +241,7 @@ export function createHelix(container, {
 
   // ---- updates from the shell ------------------------------------------------------------
   function lookSig(n) {
-    return [n.version, n.status, n.text, n.year, n.band, n.prefs?.length || 0, n.objections?.length || 0, n.source?.state, n.source?.passage ? 1 : 0, n.inferred ? 1 : 0, n.branch].join('|');
+    return [settings.method, n.version, n.status, n.text, n.year, n.stage, n.band, n.prefs?.length || 0, n.objections?.length || 0, n.source?.state, n.source?.passage ? 1 : 0, n.inferred ? 1 : 0, n.branch].join('|');
   }
 
   function update({ nodes: ns = [], edges: es = [], settings: s, selection: sel, rounds: rs } = {}) {
@@ -411,7 +412,7 @@ export function createHelix(container, {
     const size = Math.min(n?.type === 'scenario' ? 13 : 22, 4.5 + 3.1 * Math.sqrt(cl.count));
     if (!p) return { p3: [0, 0, 0], p2: [0, 0], size, side: 1, badge: true, root: cl.root };
     const f2 = flatPt(cl.root, false, [0, 0]);
-    const anchor = cl.root === 'idea' || p.on || n?.type === 'scenario';
+    const anchor = cl.root === 'idea' || p.on || isAnchorType(n?.type);
     if (!anchor) return { p3: [p.x, p.y, p.z], p2: f2, size: nodeSize(n, p), side: f?.side || 1, badge: true, root: cl.root };
     let p3, p2, side = f?.side || 1;
     if (cl.root === 'idea') {
@@ -420,10 +421,13 @@ export function createHelix(container, {
       const r = RAD(p.t) + tubeRadius(p.t, STRAND_OFF[p.strand]) + 12 + size;
       p3 = cyl(p.t, p.a, r);
       p2 = [f2[0] + side * (size + 22), f2[1]];
-    } else { // a scenario: outward on the helix, in its card's top-right corner on the flat map
+    } else if (n?.type === 'scenario') { // a scenario: outward on the helix, in its card's top-right corner on the flat map
       p3 = cyl(p.t, p.a, p.r + size + 14);
       p2 = f && f.w ? [f.x + f.w / 2 - size - 10, f.y - f.h / 2 + size + 8] : [f2[0] + 30, f2[1]];
       side = -1;
+    } else { // an option or hypothesis off the strand: outward in both forms
+      p3 = cyl(p.t, p.a, p.r + size + 14);
+      p2 = [f2[0] + side * (size + 22), f2[1]];
     }
     return { p3, p2, size, side, badge: false, root: cl.root };
   }
@@ -580,12 +584,12 @@ export function createHelix(container, {
         staticRibbons.add(pts, { color: C.dim, alpha: 0.22, width: 0.8, dash: [2, 6], fade: true, group: 1 });
       }
     }
-    // year rings (helix, at a distance) that flatten into the year rows of the flat map:
+    // axis rings (helix, at a distance) that flatten into the axis rows of the flat map:
     // a ring seen edge-on is a line, stretched across the whole width
     if (tree && relNodes.size) {
       const bx0 = tree.bounds.minX - 80, bx1 = tree.bounds.maxX + 80, cxm = (bx0 + bx1) / 2, hw = (bx1 - bx0) / 2;
       for (const row of tree.rows) {
-        const t = clamp((row.year - settings.now) / Math.max(1, settings.horizon - settings.now), 0, 1);
+        const t = row.t !== undefined ? row.t : clamp((row.year - settings.now) / Math.max(1, settings.horizon - settings.now), 0, 1);
         const m = 72, pts = new Float32Array((m + 1) * 3), fp = new Float32Array((m + 1) * 2);
         const R = RAD(t) + 64, U = ms.k - TH(t) + view.rot;
         for (let i = 0; i <= m; i++) {
@@ -1061,7 +1065,7 @@ export function createHelix(container, {
     }
     if (tree.trayBox && [...relNodes.keys()].some((id) => flat.get(id)?.tray)) {
       const tb = tree.trayBox, q = at(tb.x - tb.w / 2, tb.y + tb.h / 2);
-      out.push({ key: 'tray', text: 'Undated', x: q.x + 4, y: q.y - 20, side: 1, priority: 71 });
+      out.push({ key: 'tray', text: methodOf(settings).axis.kind === 'stages' ? 'Unplaced' : 'Undated', x: q.x + 4, y: q.y - 20, side: 1, priority: 71 });
     }
     return out;
   }
@@ -1092,7 +1096,12 @@ export function createHelix(container, {
   };
   function renderLabels() {
     const a = annotate(ctx);
-    labels.render({ cands: a.cands, verbs: a.verbs, ruler: { x: view.w - insets.right - 64, ticks: a.ticks }, size: { w: view.w, h: view.h }, obstacles: a.obstacles, brackets: a.brackets, pulse: a.pulse });
+    const rulerPad = methodOf(settings).axis.kind === 'stages' ? 124 : 64;
+    labels.render({
+      cands: a.cands, verbs: a.verbs, ruler: { x: view.w - insets.right - rulerPad, ticks: a.ticks },
+      size: { w: view.w, h: view.h }, obstacles: a.obstacles, brackets: a.brackets, pulse: a.pulse,
+      top: insets.top, plate: ms.m >= 0.5,
+    });
   }
   const pick = (x, y) => pickAt(ctx, x, y);
 
@@ -1289,7 +1298,7 @@ export function createHelix(container, {
       focusId = id; dirty.hl = true;
       if (id) {
         if (!vis.has(id)) dirty.fold = true;
-        const n = nodes.get(id); live.textContent = n ? `${n.text}${nodeTag(n).tag ? ', ' + nodeTag(n).tag : ''}` : '';
+        const n = nodes.get(id); live.textContent = n ? `${n.text}${nodeTag(n, settings).tag ? ', ' + nodeTag(n, settings).tag : ''}` : '';
         const q = project(id);
         if (q && !q.visible) frame(id);
       }

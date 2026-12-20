@@ -95,3 +95,28 @@ test('nodes keep apart (300-node stress graph)', () => {
   }
   assert.ok(close < off.length * 0.05, `${close} near-collisions`);
 });
+
+test('stages axis (decision and research): stages run downwards; unplaced orphans go to the tray', () => {
+  const decNodes = [
+    { id: 'idea', type: 'idea', text: 'Should our surgeries merge?', stage: 0, branch: 'main' },
+    { id: 'k1', type: 'criterion', text: 'Reach within 30 minutes', stage: 0, branch: 'main' },
+    { id: 'o1', type: 'option', text: 'Merge into one centre', stage: 1, branch: 'main' },
+    { id: 'c1', type: 'consequence', text: 'Holiday cover needs no locums', stage: 2, branch: 'main' },
+    { id: 'r1', type: 'recommendation', text: 'Hub and spokes', stage: 3, branch: 'main' },
+    { id: 'loose', type: 'risk', text: 'Unplaced risk', branch: 'main' },
+  ];
+  const decEdges = [
+    { id: 'e1', from: 'k1', to: 'idea', verb: 'part_of' },
+    { id: 'e2', from: 'o1', to: 'idea', verb: 'responds_to' },
+    { id: 'e3', from: 'o1', to: 'c1', verb: 'may_lead_to', because: 'larger team', assumptions: [] },
+    { id: 'e4', from: 'r1', to: 'o1', verb: 'favours', because: 'best fit' },
+  ];
+  const { places, tray } = createLayout().compute(decNodes, decEdges, { method: 'decision', now: 2026, horizon: 2040 });
+  assert.deepEqual(tray, ['loose']);
+  assert.equal(places.get('idea').t, 0);
+  assert.ok(places.get('o1').y < places.get('k1').y, 'Options sit below Frame');
+  assert.ok(places.get('c1').y < places.get('o1').y, 'Consequences sit below Options');
+  assert.ok(places.get('r1').y < places.get('c1').y, 'Choice sits below Consequences');
+  assert.equal(places.get('k1').strand, 'ground');
+  assert.equal(places.get('o1').strand, 'future');
+});

@@ -3,18 +3,27 @@
 // from, how plausible a scenario is, who disputes or prefers it. Quick actions are routed by the shell.
 
 import { VERB_LABEL, isCausal } from '../../shared/protocol.js';
+import { methodOf, typeInfo, preferable } from '../../shared/methods/index.js';
 import { isContested, isPreferred, isGhost } from './look.js';
 
-const CAN_EXPAND = new Set(['idea', 'assumption', 'signal', 'driver', 'stakeholder', 'consequence', 'uncertainty', 'tension', 'action', 'wildcard']);
+const CAN_EXPAND = new Set([
+  'idea', 'assumption', 'signal', 'driver', 'stakeholder', 'consequence', 'uncertainty', 'tension', 'action', 'wildcard',
+  'criterion', 'option', 'risk', 'recommendation', 'hypothesis', 'test', 'finding',
+]);
 const trunc = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
 
 /** Which quick actions a card offers for a node. */
-export function cardActions(n) {
+export function cardActions(n, settings) {
+  const m = methodOf(settings);
+  const has = (a) => m.actions.includes(a);
   const acts = [];
   if (CAN_EXPAND.has(n.type)) acts.push(['expand', 'Expand']);
   if (n.type !== 'idea') acts.push(['critique', 'Critique']);
   if (n.type === 'assumption') acts.push(['compare', 'Compare']);
-  if (n.type === 'scenario') { acts.push(['tangible', 'Make tangible']); acts.push(['prefer', isPreferred(n) ? 'Preferred' : 'Prefer']); }
+  if (n.type === 'scenario' && has('tangible')) acts.push(['tangible', 'Make tangible']);
+  if (n.type === 'option' && has('premortem')) acts.push(['premortem', 'Pre-mortem']);
+  if (n.type === 'hypothesis' && has('design-test')) acts.push(['design-test', 'Design a test']);
+  if (preferable(m).includes(n.type) || preferable().includes(n.type)) acts.push(['prefer', isPreferred(n) ? 'Preferred' : 'Prefer']);
   return acts;
 }
 
@@ -35,7 +44,8 @@ export function cardModel(id, ctx) {
   for (const e of incoming) for (const a of e.assumptions || []) restsOn.add(a);
   const chips = [...restsOn].map((a) => ctx.nodes.get(a)).filter(Boolean).slice(0, 2).map((a) => ({ id: a.id, text: trunc(a.text, 34), hot: isContested(a) }));
   const status = isGhost(n) ? 'proposed' : n.status || 'proposed';
-  const tag = [n.type === 'idea' ? 'idea' : n.type, n.inferred ? 'inferred' : null, status, n.author?.name].filter(Boolean).join(' · ');
+  const typeLabel = typeInfo(n.type, ctx.settings).label.toLowerCase();
+  const tag = [typeLabel, n.inferred ? 'inferred' : null, status, n.author?.name].filter(Boolean).join(' · ');
   const m = {
     id, tag, hot: isContested(n), gold: isPreferred(n), text: n.text,
     via: main ? `← ${trunc(ctx.nodes.get(main.from)?.text, 38)} · ${VERB_LABEL[main.verb] || main.verb}` : '',
@@ -45,7 +55,7 @@ export function cardModel(id, ctx) {
     band: n.type === 'scenario' && n.band ? { band: n.band, reason: trunc(n.bandReason || '', 120) } : null,
     objections: n.objections?.length || 0,
     stars: n.prefs?.length || 0,
-    actions: cardActions(n),
+    actions: cardActions(n, ctx.settings),
   };
   m.sig = JSON.stringify(m);
   return m;

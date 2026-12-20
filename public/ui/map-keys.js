@@ -17,10 +17,10 @@ export function attachMapKeys(o, target = window) {
   function onKey(ev) {
     if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
     if (isTyping(ev.target)) return;
+    if (o.enabled && !o.enabled()) return;
     const k = ev.key;
     let handled = true;
     if (k === 'v' || k === 'V') o.toggleForm();
-    else if (o.enabled && !o.enabled()) handled = false;
     else if (k === '+' || k === '=' || ev.code === 'NumpadAdd') o.zoomBy(step);
     else if (k === '-' || k === '_' || k === '−' || ev.code === 'NumpadSubtract') o.zoomBy(1 / step);
     else if (k === '0' || ev.code === 'Numpad0') o.fit();

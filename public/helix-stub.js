@@ -1,6 +1,7 @@
 // Stand-in for helix.js with the same API, drawn on a 2D canvas. Used when helix.js is missing or
 // fails to start (and with ?helix=stub), so the shell and its tests run on their own.
 import { STRAND_OF_FAMILY, familyOf, BANDS } from '/shared/protocol.js';
+import { methodOf, axisPos, axisTicks, typeInfo } from '/shared/methods/index.js';
 
 const C = { ink: '#F1EADD', soft: '#D2CABB', dim: '#A39A8C', line: '#28231D', hot: '#FF6B5E', hotText: '#FF8E84', gold: '#F2C94C', ground: '#0F0D0B' };
 const TURNS = 2.4;
@@ -35,10 +36,12 @@ export function createHelix(container, { onSelect, onHover, reducedMotion = fals
   const top = () => 96, bottom = () => H - 80;
   const cx = () => W * 0.47;
   const R = () => Math.min(W * 0.14, 130);
+  function yOfPos(t) {
+    return top() + Math.max(-0.08, Math.min(1.05, t)) * (bottom() - top()) + scroll;
+  }
   function yOfYear(year) {
     const span = Math.max(1, settings.horizon - settings.now);
-    const t = Math.max(-0.08, Math.min(1.05, ((year ?? settings.now) - settings.now) / span));
-    return top() + t * (bottom() - top()) + scroll;
+    return yOfPos(((year ?? settings.now) - settings.now) / span);
   }
   function strandAt(y, strand) {
     const t = (y - scroll - top()) / Math.max(1, bottom() - top());
@@ -48,22 +51,27 @@ export function createHelix(container, { onSelect, onHover, reducedMotion = fals
 
   function layout() {
     pos = new Map();
-    const parentYear = new Map();
-    for (const e of edges) { const f = nodes.find((n) => n.id === e.from); if (f?.year && !parentYear.has(e.to)) parentYear.set(e.to, f.year); }
+    const isStages = methodOf(settings).axis.kind === 'stages';
+    const parentPos = new Map();
+    for (const e of edges) {
+      const f = nodes.find((n) => n.id === e.from);
+      const fp = f ? axisPos(f, settings) : null;
+      if (fp != null && !parentPos.has(e.to)) parentPos.set(e.to, fp);
+    }
     const direct = new Set(edges.filter((e) => e.from === 'idea' || e.to === 'idea').flatMap((e) => [e.from, e.to]));
     const slots = new Map();
     let sc = 0;
     for (const n of nodes) {
       if (n.id === 'idea') { pos.set(n.id, { x: cx(), y: top() - 34 + scroll, z: 1 }); continue; }
-      const year = n.year ?? parentYear.get(n.id) ?? settings.now + 1;
-      let y = yOfYear(year);
+      const ap = axisPos(n, settings);
+      let y = ap != null ? yOfPos(ap) : parentPos.has(n.id) ? yOfPos(parentPos.get(n.id) + 0.04) : (isStages ? yOfPos(0.1) : yOfYear(settings.now + 1));
       const key = Math.round(y / 22);
       const k = slots.get(key) || 0; slots.set(key, k + 1);
       y += k * 20;
       if (n.type === 'scenario') {
         const band = Math.max(0, BANDS.indexOf(n.band));
         const side = sc++ % 2 ? -1 : 1;
-        pos.set(n.id, { x: cx() + side * R() * (1.15 + band * 0.45), y: yOfYear(settings.horizon) - 30 + (sc % 3) * 26, z: 1 });
+        pos.set(n.id, { x: cx() + side * R() * (1.15 + band * 0.45), y: yOfPos(1) - 30 + (sc % 3) * 26, z: 1 });
         continue;
       }
       const strand = STRAND_OF_FAMILY[familyOf(n.type)] || 'future';
@@ -141,20 +149,17 @@ export function createHelix(container, { onSelect, onHover, reducedMotion = fals
   function maxY() { let m = top() + scroll + 80; for (const p of pos.values()) m = Math.max(m, p.y); return Math.min(m + 40, yOfYear(settings.horizon) + 20); }
 
   function drawRuler() {
-    const x = W - 110;
+    const m = methodOf(settings);
+    const x = W - (m.axis.kind === 'stages' ? 140 : 110);
     ctx.save();
     ctx.strokeStyle = C.dim; ctx.globalAlpha = 0.35; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(x, yOfYear(settings.now)); ctx.lineTo(x, yOfYear(settings.horizon)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x, yOfPos(0)); ctx.lineTo(x, yOfPos(1)); ctx.stroke();
     ctx.globalAlpha = 1; ctx.fillStyle = C.dim; ctx.font = '500 12px "DM Mono", ui-monospace, monospace';
-    const span = settings.horizon - settings.now;
-    const step = span > 20 ? 10 : 5;
-    const ticks = [settings.now];
-    for (let y = Math.ceil((settings.now + 1) / step) * step; y < settings.horizon; y += step) ticks.push(y);
-    ticks.push(settings.horizon);
-    for (const yr of ticks) {
-      const y = yOfYear(yr);
+    for (const tk of axisTicks(settings, m)) {
+      if (!tk.label) continue;
+      const y = yOfPos(tk.pos);
       ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 10, y); ctx.stroke();
-      ctx.fillText(yr === settings.now ? 'Now' : String(yr), x + 20, y + 4);
+      ctx.fillText(tk.label, x + 20, y + 4);
     }
     ctx.restore();
   }
@@ -169,7 +174,8 @@ export function createHelix(container, { onSelect, onHover, reducedMotion = fals
       labels.append(el);
       labelEls.set(n.id, el);
     }
-    const tag = n.status === 'contested' ? 'contested' : (n.prefs || []).length ? 'preferred' : n.type === 'idea' ? '' : n.type + (n.inferred ? ' · inferred' : '') + (n.source ? ' · ' + (n.source.state === 'attached' ? 'source attached' : n.source.state) : '');
+    const label = typeInfo(n.type, settings).label.toLowerCase();
+    const tag = n.status === 'contested' ? 'contested' : (n.prefs || []).length ? 'preferred' : n.type === 'idea' ? '' : label + (n.inferred ? ' · inferred' : '') + (n.source ? ' · ' + (n.source.state === 'attached' ? 'source attached' : n.source.state) : '');
     const sig = n.text + '|' + tag + '|' + selected.has(n.id);
     if (el.dataset.sig !== sig) {
       el.dataset.sig = sig;

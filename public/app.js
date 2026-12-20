@@ -1,6 +1,7 @@
 // Futurescape browser shell: wires the store, the socket, the chat, the threads, the panels and
 // the helix (through its public API only).
 import { C2S, S2C, PHASES, AGENTS } from '/shared/protocol.js';
+import { METHODS, methodOf, axisTicks, phaseIds } from '/shared/methods/index.js';
 import { createStore } from './store.js';
 import { connect, sessionFromUrl, writeSessionToUrl } from './ws.js';
 import { createChat } from './chat.js';
@@ -8,8 +9,8 @@ import { createThreads } from './threads.js';
 import { createInspector } from './inspector.js';
 import { createCompareView } from './compare-view.js';
 import { createOutline } from './outline.js';
-import { clientId } from './ui/dom.js';
-import { createFormSwitch, initialForm, rememberForm, HINT } from './ui/form-switch.js';
+import { h, clear, clientId } from './ui/dom.js';
+import { createFormSwitch, initialForm, rememberForm, hintFor } from './ui/form-switch.js';
 import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
 import { attachMapKeys } from './ui/map-keys.js';
 
@@ -17,6 +18,8 @@ const $ = (sel) => document.querySelector(sel);
 const appEl = $('.app');
 const mapEl = $('.map');
 const pauseBtn = $('.pause');
+const phaseStepsEl = $('.phase-steps');
+const mapEmptyLabel = $('.map-empty span');
 const outlineBtn = $('.outline-toggle');
 const modeHint = $('.mode-hint');
 const hintEl = $('.hint');
@@ -34,6 +37,8 @@ let inspectorDismissed = null;    // selection signature the reader closed with 
 const closedCompares = new Set(); // branches the reader closed: later updates do not reopen them
 let form = initialForm();         // '3d' | '2d': the map's form, from ?view= or this person's last choice
 let zoomState = { z: 1, level: 'structure' };
+let renderedMethod = '';
+let appliedUrlMethod = false;
 
 // ---- socket ----------------------------------------------------------------------------------------
 const myName = params.get('name') || localStorage.getItem('fs-name') || (params.get('role') === 'participant' ? 'Participant' : 'Facilitator');
@@ -51,6 +56,13 @@ function handle(msg) {
       store.applyWelcome(msg);
       writeSessionToUrl(msg.session);
       if (msg.you?.id) sessionStorage.setItem('fs-person', msg.you.id);
+      if (!appliedUrlMethod) {
+        appliedUrlMethod = true;
+        const urlMethod = params.get('method');
+        if (urlMethod && METHODS[urlMethod] && !store.state.nodes.size && store.state.settings.method !== urlMethod) {
+          settings({ method: urlMethod });
+        }
+      }
       break;
     case S2C.ops:
       if (store.applyOps(msg.batch).gap) ws.rehello();
@@ -116,7 +128,12 @@ function op(o) {
 }
 
 function settings(patch) {
-  store.setSettingsLocal(patch); // optimistic; the server's set_settings op confirms
+  const local = { ...patch };
+  if (local.method && !local.phase) {
+    const phases = phaseIds(local.method);
+    if (!phases.includes(store.state.settings.phase)) local.phase = phases[0];
+  }
+  store.setSettingsLocal(local); // optimistic; the server's set_settings op confirms
   ws.send({ t: C2S.settings, patch });
 }
 
@@ -255,7 +272,10 @@ function setForm(mode) {
 function reflectForm(mode) {
   form = mode === '2d' ? '2d' : '3d';
   formSwitch.set(form);
-  hintEl.textContent = HINT[form];
+  const axisKind = methodOf(store.state.settings).axis.kind;
+  hintEl.textContent = helix && typeof helix.getZoom !== 'function'
+    ? (axisKind === 'stages' ? 'Drag to turn · Scroll through stages' : 'Drag to turn · Scroll to travel in time')
+    : hintFor(form, axisKind);
   mapEl.dataset.form = form;
   appEl.dataset.form = form;
 }
@@ -325,6 +345,8 @@ function onMapAction({ kind, id } = {}) {
   const openForm = (target, formKind) => { select([target]); queueMicrotask(() => inspector.openForm(formKind)); };
   switch (kind) {
     case 'expand': case 'critique': case 'tangible': case 'backcast':
+    case 'premortem': case 'options': case 'weigh': case 'recommend':
+    case 'hypotheses': case 'design-test': case 'synthesise': case 'scenarios':
       action(kind, id); break;
     case 'prefer': {
       const mine = (it.prefs || []).some((p) => p.by?.id === store.state.you?.id);
@@ -421,7 +443,7 @@ store.subscribe((changes) => {
   appEl.dataset.started = String(s.messages.length > 0 || s.nodes.size > 0 || !!s.pendingIdea);
   if (helix && (changes.has('graph') || changes.has('settings') || changes.has('selection') || changes.has('focus') || changes.has('branches') || changes.has('rounds'))) pushToHelix(changes);
   if (changes.has('selection') && s.session) ws.send({ t: C2S.presence, selection: s.selection }); // never in the history
-  if (changes.has('selection') || changes.has('graph')) {
+  if (changes.has('selection') || changes.has('graph') || changes.has('settings')) {
     const last = s.selection[s.selection.length - 1];
     if (last && s.selection.join() !== inspectorDismissed) { if (inspector.id !== last) inspector.show(last); else inspector.render(); }
     else if (!last) inspector.hide();
@@ -435,6 +457,18 @@ store.subscribe((changes) => {
 
 function renderSettings() {
   const st = store.state.settings;
+  const m = methodOf(st);
+  if (phaseStepsEl && renderedMethod !== m.id) {
+    renderedMethod = m.id;
+    clear(phaseStepsEl);
+    for (const p of m.phases) {
+      phaseStepsEl.append(h('button', { type: 'button', 'data-phase': p.id, title: p.hint }, p.name));
+    }
+    if (mapEmptyLabel) mapEmptyLabel.textContent = axisTicks(st, m)[0]?.label || 'Now';
+    reflectForm(form);
+    fitHint();
+  }
+  appEl.dataset.method = m.id;
   for (const b of document.querySelectorAll('[data-phase]')) {
     if (b.dataset.phase === st.phase) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
   }
@@ -552,7 +586,7 @@ function projectAny(id) {
     if (typeof helix.getZoom === 'function') {
       zoomCtl.el.hidden = false;
       onHelixZoom(helix.getZoom(), { quiet: true });
-    } else hintEl.textContent = 'Drag to turn · Scroll to travel in time'; // the stub cannot zoom
+    } else reflectForm('3d'); // the stub cannot zoom
     syncInsets();
     pushToHelix(new Set(['graph']));
   }

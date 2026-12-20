@@ -7,10 +7,13 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { C2S, S2C, ACTIONS, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
+import { methodOf } from '../shared/methods/index.js';
 import { GraphStore } from './graph.js';
 import { SessionLog, loadSession, isValidSessionId } from './persist.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MAX_TEXT_LEN = 2000;
+const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 // Longest prefix first: /vendor/three/addons/ must win over /vendor/three/.
 const MOUNTS = [
@@ -44,7 +47,12 @@ export function resolveStatic(urlPath) {
 }
 
 function sendJson(res, status, body) {
-  res.writeHead(status, { 'content-type': TYPES['.json'], 'cache-control': 'no-store' });
+  res.writeHead(status, {
+    'content-type': TYPES['.json'],
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  });
   res.end(JSON.stringify(body));
 }
 
@@ -63,6 +71,7 @@ function serveStatic(req, res) {
       'content-length': st.size,
       'cache-control': 'no-store', // dev: always fresh
       'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
     });
     if (req.method === 'HEAD') { res.end(); return; }
     fs.createReadStream(file).pipe(res);
@@ -80,7 +89,8 @@ export class FallbackOrchestrator {
     this.messages.push(msg);
     this.emit(S2C.message, { message: msg });
     if (!this.store.nodes.has('idea')) {
-      this.store.apply({ opId: `idea_${msg.id}`, actor, prompt: msg.id, op: { type: 'add_node', node: { id: 'idea', type: 'idea', text, year: this.store.settings.now } } });
+      const axis = methodOf(this.store.settings).axis.kind === 'stages' ? { stage: 0 } : { year: this.store.settings.now };
+      this.store.apply({ opId: `idea_${msg.id}`, actor, prompt: msg.id, op: { type: 'add_node', node: { id: 'idea', type: 'idea', text, ...axis } } });
     }
   }
   async action({ kind }) { this.emit(S2C.error, { message: `action ${kind} needs the agents (orchestrator not loaded)` }); }
@@ -102,18 +112,40 @@ async function defaultOrchestratorFactory(log) {
 
 /**
  * Start the server.
- * @param {{ port?: number, dataDir?: string, createOrchestrator?: ({store, emit, session}) => object, log?: Console }} opts
+ * @param {{ port?: number, dataDir?: string, createOrchestrator?: ({store, emit, session}) => object,
+ *           idleSessionMs?: number, rateLimit?: { burst?: number, perSec?: number } | false, log?: Console }} opts
  * @returns {Promise<{ port: number, url: string, sessions: Map, server: http.Server, close: () => Promise<void> }>}
  */
 export async function startServer({
   port = Number(process.env.PORT || 8787),
   dataDir = process.env.FS_DATA_DIR || path.join(ROOT, 'data'),
   createOrchestrator,
+  idleSessionMs = Number(process.env.FS_IDLE_SESSION_MS ?? 30 * 60 * 1000),
+  rateLimit = { burst: 60, perSec: 20 },
   log = console,
 } = {}) {
   const makeOrchestrator = createOrchestrator || await defaultOrchestratorFactory(log);
-  /** @type {Map<string, {id, store, orchestrator, clients: Map, persist: SessionLog, pending: object[], timer}>} */
+  /** @type {Map<string, {id, store, orchestrator, clients: Map, persist: SessionLog, pending: object[], timer, lastActive: number}>} */
   const sessions = new Map();
+
+  function evictSession(session) {
+    flushOps(session);
+    session.persist.flush();
+    try { session.orchestrator.close?.(); } catch { /* stopping anyway */ }
+    sessions.delete(session.id);
+  }
+
+  let sweepTimer = null;
+  if (idleSessionMs > 0) {
+    const interval = Math.max(25, Math.min(idleSessionMs, 60 * 1000));
+    sweepTimer = setInterval(() => {
+      const cutoff = Date.now() - idleSessionMs;
+      for (const s of [...sessions.values()]) {
+        if (s.clients.size === 0 && s.lastActive <= cutoff) evictSession(s);
+      }
+    }, interval);
+    sweepTimer.unref?.();
+  }
 
   function broadcast(session, msg) {
     const data = JSON.stringify(msg);
@@ -138,7 +170,7 @@ export async function startServer({
   }
 
   function openSession(id, { create = true } = {}) {
-    if (sessions.has(id)) return sessions.get(id);
+    if (sessions.has(id)) { const s = sessions.get(id); s.lastActive = Date.now(); return s; }
     const saved = loadSession(dataDir, id);
     if (!saved && !create) return null;
     const persist = new SessionLog(dataDir, id);
@@ -149,7 +181,7 @@ export async function startServer({
       store = new GraphStore({ session: id, settings: DEFAULT_SETTINGS });
       persist.writeMeta({ session: id, settings: store.initialSettings, at: nowIso() });
     }
-    const session = { id, store, clients: new Map(), persist, pending: [], timer: null };
+    const session = { id, store, clients: new Map(), persist, pending: [], timer: null, lastActive: Date.now() };
     const emit = (type, payload = {}) => {
       flushOps(session); // a message may name items from ops still queued: send those first
       if (type === S2C.message && payload.message) persist.upsertMessage(payload.message);
@@ -198,13 +230,25 @@ export async function startServer({
 
   wss.on('connection', (ws) => {
     const client = { you: null, role: 'participant', selection: [], camera: undefined, session: null };
+    const rl = rateLimit ? { burst: rateLimit.burst ?? 60, perSec: rateLimit.perSec ?? 20, tokens: rateLimit.burst ?? 60, at: Date.now() } : null;
     const reply = (msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
     const error = (message, extra = {}) => reply({ t: S2C.error, message, ...extra });
+
+    function allow() {
+      if (!rl) return true;
+      const now = Date.now();
+      rl.tokens = Math.min(rl.burst, rl.tokens + ((now - rl.at) / 1000) * rl.perSec);
+      rl.at = now;
+      if (rl.tokens < 1) return false;
+      rl.tokens -= 1;
+      return true;
+    }
 
     function leave() {
       const s = client.session;
       if (!s) return;
       s.clients.delete(ws);
+      s.lastActive = Date.now();
       client.session = null;
       presence(s);
     }
@@ -238,22 +282,32 @@ export async function startServer({
     }
 
     async function route(msg) {
+      if (typeof msg.t !== 'string') return error('message type must be a string');
       if (msg.t === C2S.hello) return hello(msg);
       const s = client.session;
       if (!s) return error('say hello first');
+      s.lastActive = Date.now();
+      if (msg.t !== C2S.presence && !allow()) {
+        return error('rate limit exceeded', { code: 'rate_limited', opId: msg.opId, clientId: msg.clientId });
+      }
       const o = s.orchestrator;
       const you = client.you;
       switch (msg.t) {
-        case C2S.send:
+        case C2S.send: {
           if (typeof msg.text !== 'string' || !msg.text.trim()) return error('empty message', { clientId: msg.clientId });
-          return o.send({ text: msg.text.trim(), selection: Array.isArray(msg.selection) ? msg.selection : [], actor: you, clientId: msg.clientId });
+          if (msg.text.length > MAX_TEXT_LEN) return error(`message exceeds ${MAX_TEXT_LEN} characters`, { clientId: msg.clientId });
+          const sel = Array.isArray(msg.selection) ? msg.selection.filter((x) => typeof x === 'string').slice(0, 50) : [];
+          return o.send({ text: msg.text.trim(), selection: sel, actor: you, clientId: msg.clientId });
+        }
         case C2S.action:
-          if (!ACTIONS.includes(msg.kind)) return error(`unknown action ${msg.kind}`, { clientId: msg.clientId });
+          if (typeof msg.kind !== 'string' || !ACTIONS.includes(msg.kind)) return error(`unknown action ${msg.kind}`, { clientId: msg.clientId });
+          if (msg.params !== undefined && !isPlainObject(msg.params)) return error('action params must be an object', { clientId: msg.clientId });
           return o.action({ kind: msg.kind, target: msg.target, params: msg.params || {}, actor: you, clientId: msg.clientId });
         case C2S.op: {
           const op = msg.op;
+          if (!isPlainObject(op)) return error('op must be an object', { opId: msg.opId });
           // Pausing must also abort streams in flight, which only the orchestrator can do.
-          if (op && op.type === 'set_settings' && op.patch && typeof op.patch === 'object') {
+          if (op.type === 'set_settings' && isPlainObject(op.patch)) {
             const { paused, ...rest } = op.patch;
             if (paused === true) o.pause(you);
             if (paused === false) o.resume(you);
@@ -263,20 +317,21 @@ export async function startServer({
             }
             return;
           }
-          const r = s.store.apply({ opId: msg.opId, actor: you, branch: msg.branch || 'main', op });
+          const r = s.store.apply({ opId: msg.opId, actor: you, branch: typeof msg.branch === 'string' ? msg.branch : 'main', op });
           if (!r.ok) error(r.error, { opId: msg.opId, code: r.code });
           return;
         }
         case C2S.pause: return o.pause(you);
         case C2S.resume: return o.resume(you);
         case C2S.settings: {
+          if (msg.patch !== undefined && !isPlainObject(msg.patch)) return error('settings patch must be an object');
           const r = await o.settings(msg.patch || {}, you);
           if (r && r.ok === false) error(r.error, { code: r.code });
           return;
         }
         case C2S.presence:
           if (Array.isArray(msg.selection)) client.selection = msg.selection.filter((x) => typeof x === 'string').slice(0, 50);
-          if (msg.camera && typeof msg.camera === 'object') client.camera = msg.camera;
+          if (isPlainObject(msg.camera)) client.camera = msg.camera;
           return presence(s); // never stored
         default:
           return error(`unknown message type ${msg.t}`);
@@ -286,7 +341,7 @@ export async function startServer({
     ws.on('message', async (data) => {
       let msg;
       try { msg = JSON.parse(String(data)); } catch { return error('frames must be JSON'); }
-      if (!msg || typeof msg !== 'object') return error('frames must be JSON objects');
+      if (!isPlainObject(msg)) return error('frames must be JSON objects');
       try {
         await route(msg);
       } catch (err) {
@@ -305,12 +360,9 @@ export async function startServer({
   const actualPort = server.address().port;
 
   async function close() {
-    for (const s of sessions.values()) {
-      flushOps(s);
-      s.persist.flush();
-      // Not pause(): that would be logged and restore the session paused. close() is optional.
-      try { s.orchestrator.close?.(); } catch { /* stopping anyway */ }
-    }
+    clearInterval(sweepTimer);
+    sweepTimer = null;
+    for (const s of [...sessions.values()]) evictSession(s);
     for (const ws of wss.clients) ws.terminate();
     await new Promise((r) => wss.close(() => r()));
     await new Promise((r) => server.close(() => r()));
