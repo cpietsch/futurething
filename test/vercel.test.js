@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { Readable } from 'node:stream';
 import { GraphStore } from '../server/graph.js';
 import healthHandler from '../api/health.js';
@@ -158,6 +159,35 @@ test('api/run refuses oversized bodies, other content types and too many runs', 
     assert.ok(Number(limited.header('retry-after')) >= 1);
     assert.match(limited.json().error, /Try again in/);
   });
+});
+
+test('api/run: leaving the page stops the model calls', async () => {
+  const signals = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url, o) => new Promise((_, no) => { // a model that never answers
+    signals.push(o.signal);
+    o.signal.addEventListener('abort', () => no(o.signal.reason));
+  });
+  let done;
+  const server = http.createServer((req, res) => { req.headers['x-vercel-forwarded-for'] = '203.0.113.40'; done = runHandler(req, res); });
+  await new Promise((r) => server.listen(0, r));
+  try {
+    await withEnv({ ...LIVE, FS_OPEN: '1' }, async () => {
+      const req = http.request({ port: server.address().port, method: 'POST', headers: { 'content-type': 'application/json' } });
+      req.on('error', () => {});
+      req.end(JSON.stringify({ request: { t: 'send', text: 'What if every street had shade?' } }));
+      for (let i = 0; i < 100 && !signals.length; i++) await new Promise((r) => setTimeout(r, 20));
+      assert.ok(signals.length > 0, 'the model was asked');
+      req.destroy();
+      const left = Date.now();
+      await Promise.race([done, new Promise((r) => setTimeout(r, 1500))]);
+      const asked = signals.length;
+      assert.ok(Date.now() - left < 1000, 'the run ended at once');
+      assert.ok(signals.every((s) => s.aborted), 'and with it every open call');
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(signals.length, asked, 'no call was made afterwards');
+    });
+  } finally { globalThis.fetch = realFetch; server.closeAllConnections(); server.close(); }
 });
 
 test('api/run: a class behind one router can all ask at once', async () => {

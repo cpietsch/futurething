@@ -33,7 +33,8 @@ export function accessConfig(env = process.env, { vercel = !!env.VERCEL } = {}) 
   if (passcode.length >= MIN_PASSCODE) return { ...base, mode: 'passcode', passcode };
   if (passcode) return { ...base, mode: 'closed', reason: SHORT_PASSCODE };
   if (env.FS_OPEN === '1' || env.FS_MOCK === '1') return { ...base, mode: 'open' }; // the mock costs nothing
-  return { ...base, mode: base.vercel ? 'closed' : 'local', reason: NO_PASSCODE };
+  // Behind a proxy nobody can be told apart from "this computer", so there it is closed as on Vercel.
+  return { ...base, mode: base.vercel || base.trustProxy ? 'closed' : 'local', reason: NO_PASSCODE };
 }
 
 const header = (req, name) => { const v = req.headers?.[name]; return Array.isArray(v) ? v[0] : v; };
@@ -128,7 +129,7 @@ function cookieOf(req) {
 export function checkAccess(req, config) {
   if (config.mode === 'open') return 'ok';
   if (config.mode === 'passcode') return validToken(config, cookieOf(req)) ? 'ok' : 'passcode';
-  return config.mode === 'local' && !config.trustProxy && isLocal(req) ? 'ok' : 'closed';
+  return config.mode === 'local' && isLocal(req) ? 'ok' : 'closed';
 }
 
 /** What /api/health tells the browser, so it can ask for the passcode before anything else. */

@@ -90,9 +90,11 @@ async function stream(res, body, request) {
   }, timeoutMs);
   safetyTimer.unref?.();
 
+  // Nobody waits for the answer any more: stop the model calls.
   res.on('close', () => {
     if (!finished) orchestrator.close();
   });
+  if (res.destroyed) { finished = true; clearTimeout(safetyTimer); orchestrator.close(); return; }
 
   try {
     switch (request.t) {

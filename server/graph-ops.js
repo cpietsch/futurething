@@ -505,6 +505,7 @@ export const HANDLERS = {
       if ('mode' in p && !MODES.includes(p.mode)) return fail('invalid', `mode must be one of ${MODES.join(', ')}`);
       if ('paused' in p && typeof p.paused !== 'boolean') return fail('invalid', 'paused must be a boolean');
       if ('muted' in p && !(Array.isArray(p.muted) && p.muted.length <= LIMITS.refs && p.muted.every(isAgentId))) return fail('invalid', 'muted must be an array of agent ids');
+      if (p.muted) p.muted = [...new Set(p.muted)];
       // People steer: an agent may pause itself into silence, never resume or unmute.
       if (isAgent(actor)) {
         if (p.paused === false) return fail('forbidden', 'only a person can resume');

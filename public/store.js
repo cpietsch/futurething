@@ -65,7 +65,8 @@ export function createStore() {
     const local = state.messages.filter((m) => m._local);
     state.messages = [];
     for (const m of w.messages || []) upsertMessage(m, true);
-    for (const m of local) if (!state.messages.some((x) => matchesLocal(x, m))) state.messages.push(m);
+    const known = state.messages.slice(); // what the server has, not the other waiting ones
+    for (const m of local) if (!known.some((x) => matchesLocal(x, m))) state.messages.push(m);
     if (state.nodes.has('idea')) state.pendingIdea = null;
     state.presence = (w.presence && w.presence.people) || w.presence || [];
     // Drop selections that point at nothing.

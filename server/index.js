@@ -4,7 +4,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pipeline } from 'node:stream';
+import v8 from 'node:v8';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { C2S, S2C, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
@@ -18,7 +18,11 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_SESSIONS = 1000;          // held in memory at once
 const MAX_SOCKETS = 100;            // open connections from one address (a class behind one router)
 const BATCH_CHARS = 1 << 20;        // send edits at once when this much has queued up
-const MAX_BUFFERED = 32 << 20;      // bytes waiting for a browser that does not read; then it is dropped
+// Bytes waiting for browsers that do not read. Over either limit the connection is dropped.
+const MAX_BUFFERED = 8 << 20;       // for one connection, on top of the map it was sent when it joined
+const MAX_QUEUED = 1000;            // the same in messages: each costs memory, however short
+const MISSED_PINGS = 4;             // in a row; a large map on a slow line holds up the answers for a while
+const MAX_CONNECTIONS = 5000;       // of any kind, before anybody has signed in
 // Close codes the browser understands (public/ws.js).
 const CLOSE_ORIGIN = 4400;          // the page's address is not the server's
 const CLOSE_PASSCODE = 4401;        // ask for the passcode
@@ -61,6 +65,16 @@ function parseUrl(raw) {
   try { return new URL(raw, 'http://x'); } catch { return null; }
 }
 
+// The few files of the page, read once and again when they change. All downloads share the copy, so
+// thousands of visitors who never finish theirs hold neither open files nor buffers of their own.
+const files = new Map();
+function readStatic(file, st) {
+  const stamp = `${st.mtimeMs}:${st.size}`;
+  let hit = files.get(file);
+  if (hit?.stamp !== stamp) files.set(file, hit = { stamp, data: fs.readFileSync(file) });
+  return hit.data;
+}
+
 function serveStatic(req, res, url) {
   let file = resolveStatic(url.pathname);
   if (!file) { res.writeHead(404, { 'content-type': TYPES['.txt'] }); res.end('not found'); return; }
@@ -69,16 +83,17 @@ function serveStatic(req, res, url) {
       file = path.join(file, 'index.html');
       try { st = fs.statSync(file); err = null; } catch (e) { err = e; }
     }
-    if (err || !st.isFile()) { res.writeHead(404, { 'content-type': TYPES['.txt'] }); res.end('not found'); return; }
+    let data;
+    if (!err && st.isFile()) try { data = readStatic(file, st); } catch { /* gone since */ }
+    if (!data) { res.writeHead(404, { 'content-type': TYPES['.txt'] }); res.end('not found'); return; }
     res.writeHead(200, {
       'content-type': TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
-      'content-length': st.size,
+      'content-length': data.length,
       'cache-control': 'no-store', // dev: always fresh
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
     });
-    if (req.method === 'HEAD') { res.end(); return; }
-    pipeline(fs.createReadStream(file), res, () => {}); // unlike pipe(), closes the file when the visitor leaves
+    res.end(req.method === 'HEAD' ? undefined : data);
   });
 }
 
@@ -118,32 +133,37 @@ async function defaultOrchestratorFactory(log) {
  * Start the server.
  * @param {{ port?: number, dataDir?: string, createOrchestrator?: ({store, emit, session}) => object,
  *           idleSessionMs?: number, rateLimit?: { burst?: number, perSec?: number } | false,
- *           access?: object, limits?: object, maxSessions?: number, heartbeatMs?: number, log?: Console }} opts
+ *           access?: object, limits?: object, maxSessions?: number, maxHeld?: number, heartbeatMs?: number, log?: Console }} opts
+ *   maxHeld: size of all maps in memory together (GraphStore.size), about a third of the heap once parsed
  *   rateLimit: messages per connection; limits: runs and sign-ins per address (guard.js createLimits)
  * @returns {Promise<{ port: number, url: string, sessions: Map, server: http.Server, close: () => Promise<void> }>}
  */
 export async function startServer({
   port = Number(process.env.PORT || 8787),
   // The mock lets everybody in, so it gets a folder of its own and not the real maps.
-  dataDir = process.env.FS_DATA_DIR || path.join(ROOT, process.env.FS_MOCK === '1' ? 'data/mock' : 'data'),
+  dataDir = path.join(process.env.FS_DATA_DIR || path.join(ROOT, 'data'), process.env.FS_MOCK === '1' ? 'mock' : ''),
   createOrchestrator,
   idleSessionMs = Number(process.env.FS_IDLE_SESSION_MS ?? 30 * 60 * 1000),
   rateLimit = { burst: 60, perSec: 20 },
   access = accessConfig(),
   limits = createLimits(),
   maxSessions = MAX_SESSIONS,
+  maxHeld = v8.getHeapStatistics().heap_size_limit / 8, // also for all that waits for slow browsers
   heartbeatMs = 30000,
   log = console,
 } = {}) {
   const makeOrchestrator = createOrchestrator || await defaultOrchestratorFactory(log);
-  /** @type {Map<string, {id, store, orchestrator, clients: Map, persist: SessionLog, pending: string[], pendingChars: number, timer, lastActive: number}>} */
+  /** @type {Map<string, {id, store, orchestrator, clients: Map, persist: SessionLog, pending: string[], pendingChars: number, timer, lastActive: number, counted: number}>} */
   const sessions = new Map();
+  let held = 0; // size of all their maps together
 
   function evictSession(session) {
+    if (sessions.get(session.id) !== session) return;
     flushOps(session);
     session.persist.flush();
     try { session.orchestrator.close?.(); } catch { /* stopping anyway */ }
     sessions.delete(session.id);
+    held -= session.counted;
   }
 
   let sweepTimer = null;
@@ -158,22 +178,40 @@ export async function startServer({
     sweepTimer.unref?.();
   }
 
-  /** Make room for one more session: drop the one that has been empty the longest. */
-  function makeRoom() {
-    if (sessions.size < maxSessions) return true;
-    let oldest = null;
-    for (const s of sessions.values()) if (s.clients.size === 0 && (!oldest || s.lastActive < oldest.lastActive)) oldest = s;
-    if (oldest) evictSession(oldest);
-    return !!oldest;
+  /** Room for `more` sessions and for what is on the maps: drops those nobody is in, longest empty first. */
+  function makeRoom(more = 0) {
+    const fits = () => sessions.size + more <= maxSessions && held <= maxHeld;
+    if (fits()) return true;
+    const empty = [...sessions.values()].filter((s) => s.clients.size === 0).sort((a, b) => a.lastActive - b.lastActive);
+    for (const s of empty) { evictSession(s); if (fits()) return true; }
+    return false;
   }
 
-  function broadcastRaw(session, data) {
-    for (const ws of session.clients.keys()) {
-      if (ws.readyState !== 1) continue;
-      if (ws.bufferedAmount > MAX_BUFFERED) ws.terminate(); // it reconnects and gets the whole map
-      else ws.send(data);
-    }
+  /** Note how large this map is now. */
+  function recount(session) {
+    if (sessions.get(session.id) !== session) return; // dropped already
+    held += session.store.size - session.counted;
+    session.counted = session.store.size;
   }
+
+  const queues = new WeakMap(); // connection -> { n: messages not yet sent, room: bytes that may wait }
+  /** Send, or drop a browser that is too far behind: it reconnects and gets the whole map. */
+  function push(ws, data, room = 0) {
+    if (ws.readyState !== 1) return;
+    let q = queues.get(ws);
+    if (!q) queues.set(ws, q = { n: 0, room: MAX_BUFFERED });
+    let behind = q.n > MAX_QUEUED || ws.bufferedAmount > q.room;
+    if (!behind && ws.bufferedAmount > 1 << 20) { // rare
+      let all = 0;
+      for (const c of wss.clients) all += c.bufferedAmount;
+      behind = all > maxHeld;
+    }
+    if (behind) { ws.terminate(); return; }
+    if (room) q.room = MAX_BUFFERED + room;
+    q.n++;
+    ws.send(data, () => { q.n--; });
+  }
+  function broadcastRaw(session, data) { for (const ws of session.clients.keys()) push(ws, data); }
   const broadcast = (session, msg) => broadcastRaw(session, JSON.stringify(msg));
 
   // Envelopes applied within the same 16ms tick go out as one S2C.ops batch. They are written out one
@@ -208,7 +246,7 @@ export async function startServer({
       store = new GraphStore({ session: id, settings: DEFAULT_SETTINGS });
       persist.writeMeta({ session: id, settings: store.initialSettings, at: nowIso() });
     }
-    const session = { id, store, clients: new Map(), persist, pending: [], pendingChars: 0, timer: null, lastActive: Date.now() };
+    const session = { id, store, clients: new Map(), persist, pending: [], pendingChars: 0, timer: null, lastActive: Date.now(), counted: 0 };
     const emit = (type, payload = {}) => {
       flushOps(session); // a message may name items from ops still queued: send those first
       if (type === S2C.message && payload.message) persist.upsertMessage(payload.message);
@@ -221,6 +259,7 @@ export async function startServer({
       else o.messages = saved.messages;
     }
     store.on('op', (env) => {
+      recount(session);
       persist.appendOp(env);
       const data = JSON.stringify(env);
       session.pending.push(data);
@@ -229,6 +268,7 @@ export async function startServer({
       else if (!session.timer) session.timer = setTimeout(() => flushOps(session), 16);
     });
     sessions.set(id, session);
+    recount(session);
     return session;
   }
 
@@ -248,7 +288,7 @@ export async function startServer({
       const no = refusal(req, access);
       if (no) return sendJson(res, no.status, no.body);
       const id = m[1]; // valid ids need no decoding
-      if (!sessions.has(id)) makeRoom();
+      if (!sessions.has(id)) makeRoom(1);
       const session = isValidSessionId(id) ? openSession(id, { create: false }) : null;
       if (!session) return sendJson(res, 404, { error: 'no such session' });
       const body = { session: id, exportedAt: nowIso(), ...session.store.snapshot(), messages: session.orchestrator.messages || [] };
@@ -269,12 +309,16 @@ export async function startServer({
   }
 
   // One request must never take down every session: an unexpected error costs only its own reply.
+  // `server` also gives up on a visitor who stops reading (setTimeout below).
   const server = http.createServer((req, res) => {
     try { handle(req, res); } catch (err) {
       log.error('[server]', req.method, req.url, err);
       if (res.headersSent) res.destroy(); else sendJson(res, 500, { error: 'internal error' });
     }
   });
+
+  server.maxConnections = MAX_CONNECTIONS;
+  server.setTimeout(30000); // without any traffic; WebSockets leave this rule when they open
 
   // ------------------------------------------------------------------------------------------
   // WebSocket
@@ -287,11 +331,12 @@ export async function startServer({
   let toldOrigin = false;
 
   // A laptop that goes to sleep never says goodbye: ask every connection for a sign of life.
-  const alive = new WeakSet();
+  const missed = new WeakMap(); // connection -> pings without an answer
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
-      if (!alive.has(ws)) { ws.terminate(); continue; }
-      alive.delete(ws);
+      const n = missed.get(ws) || 0;
+      if (n >= MISSED_PINGS) { ws.terminate(); continue; }
+      missed.set(ws, n + 1);
       ws.ping();
     }
   }, heartbeatMs);
@@ -299,8 +344,7 @@ export async function startServer({
 
   wss.on('connection', (ws, req) => {
     ws.on('error', () => {});
-    alive.add(ws);
-    ws.on('pong', () => alive.add(ws));
+    ws.on('pong', () => missed.delete(ws));
     if (!sameOrigin(req)) {
       if (!toldOrigin) log.warn(`[server] refused a page from ${String(req.headers.origin).slice(0, 200)}: this server knows itself as ${String(req.headers.host).slice(0, 200)}. Behind a proxy, pass on the Host header.`);
       toldOrigin = true;
@@ -315,7 +359,7 @@ export async function startServer({
     ws.on('close', () => { const n = sockets.get(address) - 1; if (n > 0) sockets.set(address, n); else sockets.delete(address); });
 
     const client = { you: null, role: 'participant', selection: [], camera: undefined, session: null };
-    const reply = (msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
+    const reply = (msg) => { const data = JSON.stringify(msg); push(ws, data, msg.t === S2C.welcome ? Buffer.byteLength(data) : 0); };
     const error = (message, extra = {}) => reply({ t: S2C.error, message, ...extra });
 
     /** A token bucket for this connection. */
@@ -331,6 +375,7 @@ export async function startServer({
         return true;
       };
     }
+    const allowFrame = bucket(400, 100);   // of any kind, readable or not: far more than the page ever sends
     const allow = rateLimit ? bucket(rateLimit.burst ?? 60, rateLimit.perSec ?? 20) : () => true;
     const allowHello = bucket(20, 1);      // each hello may read or create a file
     const allowPresence = bucket(60, 20);  // each one goes to everybody in the session
@@ -348,7 +393,7 @@ export async function startServer({
       leave();
       let id = msg.session;
       if (id !== undefined && id !== null && id !== '' && !isValidSessionId(id)) return error('invalid session id');
-      if (!sessions.has(id) && !makeRoom()) { ws.close(CLOSE_BUSY, 'The server is full.'); return; }
+      if (!sessions.has(id) && !makeRoom(1)) { ws.close(CLOSE_BUSY, 'The server is full.'); return; }
       if (!id) { do id = shortId('s'); while (sessions.has(id) || loadSession(dataDir, id)); }
       const session = openSession(id);
       flushOps(session); // the snapshot below must not miss or repeat queued envelopes
@@ -388,6 +433,7 @@ export async function startServer({
       s.lastActive = Date.now();
       if (msg.t === C2S.presence) return allowPresence() ? presenceOf(msg, s) : undefined;
       if (!allow()) return error('rate limit exceeded', { ...back, code: 'rate_limited' });
+      if ([C2S.send, C2S.action, C2S.op].includes(msg.t) && held > maxHeld && !makeRoom()) return error('The server is full. Try again later.', { ...back, code: 'full' });
       if (msg.t === C2S.send || msg.t === C2S.action) {
         const run = limits.run(address);
         if (!run.ok) return error(run.error, { ...back, code: 'rate_limited' });
@@ -435,6 +481,7 @@ export async function startServer({
     }
 
     ws.on('message', async (data) => {
+      if (!allowFrame()) { ws.terminate(); return; }
       let msg;
       try { msg = JSON.parse(String(data)); } catch { return error('frames must be JSON'); }
       if (!isObj(msg)) return error('frames must be JSON objects');

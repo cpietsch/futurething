@@ -27,7 +27,7 @@ export class GraphStore extends EventEmitter {
     this.edges = new Map();
     this.branches = new Map();
     this.log = [];
-    this.size = 0; // characters of all ops so far
+    this.size = 0; // of all ops so far, in characters
     this.opIds = new Set();
   }
 
@@ -67,7 +67,8 @@ export class GraphStore extends EventEmitter {
       err = { code: 'invalid', error: `malformed op: ${e.message}` };
     }
     if (err) return { ok: false, code: err.code, error: err.error };
-    if (this.size > LIMITS.session && op.type !== 'set_settings') return { ok: false, code: 'full', error: 'this map has reached its size limit' };
+    // Settings get a little more room, so that a full map can still be paused.
+    if (this.size > LIMITS.session * (op.type === 'set_settings' ? 1.25 : 1)) return { ok: false, code: 'full', error: 'this map has reached its size limit' };
     return { ok: true, envelope: this.#commit(env) };
   }
 
@@ -79,7 +80,7 @@ export class GraphStore extends EventEmitter {
   #commit(op) {
     const env = { ...op, effects: HANDLERS[op.op.type].run(this, op) };
     this.seq = op.seq;
-    this.size += JSON.stringify(op.op).length;
+    this.size += JSON.stringify(op.op).length + LIMITS.perOp;
     this.opIds.add(op.opId);
     this.log.push(op);
     this.emit('op', env);

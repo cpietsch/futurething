@@ -16,7 +16,7 @@ test('without a passcode only this computer gets in, unless the owner opens it',
   }
   assert.equal(checkAccess(req({ origin: 'https://ft.example', 'sec-fetch-site': 'same-origin' }), local), 'closed', 'a page with a public address');
   assert.equal(checkAccess(req({ origin: 'http://localhost:8787' }), local), 'ok');
-  assert.equal(checkAccess(req(), accessConfig({ FS_TRUST_PROXY: '1' })), 'closed', 'the owner says there is a proxy');
+  assert.equal(accessConfig({ FS_TRUST_PROXY: '1' }).mode, 'closed', 'the owner says there is a proxy');
   assert.equal(checkAccess(req({ host: 'rebound.example' }), local), 'closed', 'a foreign name that resolves to 127.0.0.1');
   assert.equal(checkAccess(req({ host: 'localhost.evil.example' }), local), 'closed');
   assert.equal(checkAccess(req(), accessConfig({ VERCEL: '1' })), 'closed', 'on Vercel nothing is local');

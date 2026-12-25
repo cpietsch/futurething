@@ -24,6 +24,7 @@ export const LIMITS = {
   edges: 4000,
   branches: 200,
   session: 20 * 1024 * 1024, // characters of all edits together on the Node server, kept in memory and on disk
+  perOp: 300,            // counted for each edit on top of its text: who, when, which
 };
 
 export const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);

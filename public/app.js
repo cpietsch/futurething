@@ -75,7 +75,7 @@ function handle(msg) {
       if (store.applyOps(msg.batch).gap) ws.rehello();
       break;
     case S2C.message:
-      typed.delete(msg.message.clientId); // it arrived: nothing to give back
+      asked.delete(msg.message.clientId); // it arrived: nothing to give back
       store.upsertMessage(msg.message);
       break;
     case S2C.agent:
@@ -128,15 +128,13 @@ function sendText(text) {
   store.setSelection([]);
 }
 
-const typed = new Map(); // clientId -> the action whose text would be lost if the server refuses it
+const asked = new Map(); // clientId -> an action on its way: its text and its button come back if the server refuses it
 
 function action(kind, target, params = {}) {
   if (kind === 'compare') askedCompare = true;
   const id = clientId('a');
-  if (['object', 'compare', 'comment', 'wildcard'].includes(kind) && (params.text || params.replacement)) {
-    typed.set(id, { kind, target, params });
-    if (typed.size > 20) typed.delete(typed.keys().next().value);
-  }
+  asked.set(id, { kind, target, params });
+  if (asked.size > 20) asked.delete(asked.keys().next().value);
   ws.send({ t: C2S.action, kind, ...(target !== undefined ? { target } : {}), params, clientId: id });
 }
 
@@ -145,9 +143,11 @@ function giveBack(id) {
   if (!id) return;
   const m = store.dropLocalMessage(id);
   if (m) { chat.restore(m.text); if (m.selection?.length && !store.state.selection.length) store.setSelection(m.selection); }
-  const a = typed.get(id);
-  typed.delete(id);
-  if (!a || typeof a.target !== 'string') return;
+  const a = asked.get(id);
+  asked.delete(id);
+  if (a?.kind === 'compare') askedCompare = false;
+  if (a?.params.message) { chat.reoffer(a.params.message); return; } // it came from a button in the chat
+  if (!a || typeof a.target !== 'string' || !(a.params.text || a.params.replacement)) return;
   if (compare.isOpen && a.kind === 'object') { compare.restore(a.target, a.params.text); return; }
   if (compare.isOpen || inspector.typing) return; // never over something being typed now
   select([a.target]);

@@ -133,7 +133,13 @@ export function createCompareView(mapEl, o) {
   }
 
   /** Put a refused objection back into its card. */
-  function restore(id, text) { openForms.set(id, text); lastSig = ''; render(); }
+  function restore(id, text) {
+    const open = [...(el?.querySelectorAll('textarea[data-for]') || [])].find((t) => t.dataset.for === id);
+    if (open) open.value = [text, open.value.trim()].filter(Boolean).join(' '); // render() reads it from there
+    openForms.set(id, open ? open.value : text);
+    lastSig = '';
+    render();
+  }
 
   return { open, close, render, restore, get isOpen() { return !!el; }, get branch() { return branchId; } };
 }

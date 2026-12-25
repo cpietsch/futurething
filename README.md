@@ -109,11 +109,11 @@ Everything else is **optional** and has a working default:
 | `FS_MOCK=1` | off | Use the offline mock LLM instead of Fireworks (`npm run mock` sets it). `FS_MOCK_SPEED` speeds it up or slows it down (default 1). |
 | `FS_PASSCODE` | none | What visitors must enter once per browser, at least 8 characters. Without it, only the computer the server runs on gets in. Always set it behind a proxy or tunnel. See [Who can use it](#who-can-use-it). |
 | `FS_OPEN=1` | off | No passcode, on purpose: anyone who can reach the page can spend your Fireworks credit. |
-| `FS_RUNS_PER_MIN` | 30 | Messages and actions that may start agents, per address and minute. `0` means no limit. A class behind one router counts as one address. |
+| `FS_RUNS_PER_MIN` | 30 | Messages and actions that may start agents, per address: this many at once, then this many per minute. `0` means no limit. A class behind one router counts as one address. |
 | `FS_RUNS_PER_HOUR` | none | The same, for all visitors together, in any 60 minutes. Set it when you use `FS_OPEN=1`. A value that is not a plain number closes the server instead of lifting the limit. |
-| `FS_TRUST_PROXY=1` | off | Behind your own reverse proxy: count the address the proxy adds to `X-Forwarded-For`. Never set it without such a proxy. |
+| `FS_TRUST_PROXY=1` | off | Behind your own reverse proxy: count the address the proxy adds to `X-Forwarded-For`. Never set it without such a proxy. It needs `FS_PASSCODE` (or `FS_OPEN=1`): without one, nobody gets in. |
 | `PORT` | 8787 | HTTP port. |
-| `FS_DATA_DIR` | `data/` | Where session files are saved. The mock, which lets everybody in, uses `data/mock/`. |
+| `FS_DATA_DIR` | `data/` | Where session files are saved. The mock lets everybody in, so it uses the folder `mock` inside it. (Maps you made with an earlier version of the mock are still in `data/`; move the ones you want into `data/mock/`.) |
 | `FS_IDLE_SESSION_MS` | 30 min | Drops idle sessions from memory; they are restored from disk on return. |
 | `FS_MODEL_FAST` | `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast` | Model for proposals; falls back to `accounts/fireworks/models/deepseek-v4p1-flash`. |
 | `FS_MODEL_SMART` | `accounts/fireworks/routers/kimi-k3p1-pro-ultrafast` (a preview) | Model for framing, critique and summaries; falls back to DeepSeek ultra-fast, then `accounts/fireworks/models/glm-5p3`. |
@@ -136,14 +136,14 @@ Every message starts several model calls on your Fireworks account, so the serve
 
 Whoever is in still meets limits: requests from other websites are refused, runs are counted per address, a message or a claim has at most 2,000 characters, a map at most 2,000 items, and what a browser sends is rebuilt field by field before it reaches the map or a prompt (`server/validate.js`). The agents are told to turn down work that is not about the map. That last one is a rule for a language model, not a lock: someone with the passcode may still talk it round. Set a spending limit at Fireworks as the last line.
 
-**Behind your own reverse proxy**, pass the address of the page and of the visitor on, and set `FS_TRUST_PROXY=1`. For nginx:
+**Behind your own reverse proxy**, set a passcode and `FS_TRUST_PROXY=1`, and pass on the address of the page and of the visitor. For nginx:
 
 ```nginx
 proxy_pass http://127.0.0.1:8787;
 proxy_http_version 1.1;
 proxy_set_header Upgrade $http_upgrade;
 proxy_set_header Connection "upgrade";
-proxy_set_header Host $host;
+proxy_set_header Host $http_host;
 proxy_set_header X-Forwarded-Proto $scheme;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```

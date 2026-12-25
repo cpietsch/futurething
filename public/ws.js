@@ -41,10 +41,12 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
   /** What the server says about this visitor: its transport, and whether a passcode is needed. */
   const health = () => fetch('/api/health', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
-  /** Ask for the passcode if the server still wants one (another tab may have signed in). */
+  /** Ask for the passcode if the server still wants one (another tab may have signed in). True when it was asked. */
   async function unlock(info) {
     const now = info || await health();
-    if (now && now.access !== 'ok') await onLocked(now);
+    if (!now || now.access === 'ok') return false;
+    await onLocked(now);
+    return true;
   }
 
   function rawWs(obj) { sock.send(JSON.stringify(obj)); }
@@ -73,7 +75,7 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
       if (ev.code === CLOSE_ORIGIN) await onLocked({ access: 'closed', reason: WRONG_ORIGIN });
       if (ev.code === CLOSE_BUSY) onMessage({ t: S2C.error, message: `${ev.reason || 'The server is busy.'} Trying again.`, opId: 'busy' });
       if (ev.code === CLOSE_PASSCODE || ev.code === CLOSE_REFUSED) {
-        await unlock();
+        if (await unlock()) delay = 250; // signed in just now: go on at once
         if (closed) return;
       }
       timer = setTimeout(openWs, delay);

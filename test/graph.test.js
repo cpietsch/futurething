@@ -66,7 +66,7 @@ test('structure validation', () => {
 test('agents cannot create accepted items or author as a person', () => {
   const { s } = base();
   assert.equal(addNode(s, scout, { type: 'driver', text: 'x', status: 'accepted' }).code, 'forbidden');
-  assert.equal(addNode(s, scout, { type: 'driver', text: 'x', author: ana }).code, 'forbidden');
+  assert.match(addNode(s, scout, { type: 'driver', text: 'x', status: 'proposed', author: ana }).error, /as a person/);
   assert.equal(addNode(s, scout, { type: 'driver', text: 'late', status: 'held' }).ok, true);
 });
 

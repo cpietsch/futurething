@@ -348,7 +348,7 @@ export function createInspector(mapEl, o) {
       // the latest, which on a contested link is the premise the objection brought out.
       const options = it.type === 'assumption' ? [it.id]
         : (it.assumptions || []).filter((a) => { const n = store.item(a); return n && n.status !== 'superseded'; });
-      let assumptionId = options[options.length - 1];
+      let assumptionId = options.includes(values.assumption) ? values.assumption : options[options.length - 1];
       const original = () => (assumptionId ? store.item(assumptionId)?.text : null);
       const ta = textarea('replacement', 'What if instead…', original() || '');
       const picker = options.length > 1 ? h('div', { class: 'sec', role: 'radiogroup', 'aria-label': 'Which assumption changes' },
@@ -388,7 +388,9 @@ export function createInspector(mapEl, o) {
     for (const t of f.querySelectorAll('textarea')) if (typeof values[t.name] === 'string') t.value = values[t.name];
     if (values.ask && f.elements.ask) f.elements.ask.checked = true;
     formSlot.append(f);
-    f.querySelector('textarea')?.focus();
+    // A form that comes back by itself must not catch what is being typed elsewhere.
+    const busy = document.activeElement?.closest?.('input, textarea') && !card.contains(document.activeElement);
+    if (!busy) f.querySelector('textarea')?.focus();
   }
 
   function textarea(name, placeholder, value = '') {

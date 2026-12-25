@@ -181,6 +181,41 @@ test('the lock: passcode for the socket and the export, foreign websites refused
   } finally { await srv.close(); }
 });
 
+test('a visitor who floods the socket without reading is dropped', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, log: quiet });
+  try {
+    for (const frame of ['x', '{"t":"x"}', '[]']) {
+      const c = await client(srv.url);
+      const gone = new Promise((r) => c.ws.once('close', r));
+      c.ws.on('error', () => {});
+      for (let i = 0; i < 1000; i++) c.ws.send(frame);
+      await gone;
+      assert.ok(c.inbox.length <= 420, `${c.inbox.length} answers`);
+    }
+  } finally { await srv.close(); }
+});
+
+test('maps that together outgrow the memory: empty ones go first, then edits are refused', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, maxHeld: 30_000, log: quiet });
+  const add = (c) => c.send({ t: 'op', opId: shortId('op'), op: { type: 'add_node', node: { type: 'driver', text: 'x', detail: 'x'.repeat(7000) } } });
+  const join = async () => { const c = await client(srv.url); c.send({ t: 'hello', name: 'Ana' }); c.id = (await c.next((m) => m.t === 'welcome')).session; return c; };
+  try {
+    const a = await join();
+    for (let i = 0; i < 3; i++) { add(a); await a.next((m) => m.t === 'ops'); }
+    await a.close();
+    const b = await join();
+    for (let i = 0; i < 5; i++) { add(b); await b.next((m) => m.t === 'ops'); }
+    assert.equal(srv.sessions.has(a.id), false, 'nobody was in this one');
+    add(b);
+    assert.equal((await b.next((m) => m.t === 'error')).code, 'full');
+    await b.close();
+    const c = await join(); // the large map goes to disk
+    add(c);
+    await c.next((m) => m.t === 'ops');
+    await c.close();
+  } finally { await srv.close(); }
+});
+
 test('downloads that are cut off do not keep files open', { skip: process.platform !== 'linux' }, async () => {
   const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, log: quiet });
   const open = () => fs.readdirSync('/proc/self/fd').filter((fd) => { try { return fs.readlinkSync(`/proc/self/fd/${fd}`).endsWith('three.core.js'); } catch { return false; } }).length;
@@ -208,7 +243,7 @@ test('large items: edits go out in several frames, and the log keeps no copies',
     const long = 'x'.repeat(2000);
     for (let i = 0; i < 50; i++) ok({ type: 'object', target: { kind: 'node', id: 'n_1' }, objection: { text: long, premise: long } });
     assert.equal(store.apply({ actor: ana, op: { type: 'object', target: { kind: 'node', id: 'n_1' }, objection: { text: 'one more' } } }).code, 'full');
-    for (let i = 0; i < 100; i++) ok({ type: 'prefer', id: 'n_1', on: i % 2 === 0 });
+    for (let i = 0; i < 100; i++) { ok({ type: 'prefer', id: 'n_1', on: i % 2 === 0 }); await new Promise((r) => setImmediate(r)); }
     let seq = 0;
     let frames = 0;
     while (seq < 151) { const m = await c.next((x) => x.t === 'ops'); for (const e of m.batch) assert.equal(e.seq, ++seq); frames++; }
@@ -218,6 +253,9 @@ test('large items: edits go out in several frames, and the log keeps no copies',
     c.send({ t: 'op', opId: 'op_x', op: { type: 'prefer', id: 'n_1', on: true, junk: 'JUNK', target: { junk: 'JUNK' } } });
     const { batch } = await c.next((x) => x.t === 'ops');
     assert.deepEqual(batch[0].op, { type: 'prefer', id: 'n_1', on: true });
+    ok({ type: 'add_node', node: { id: 'n_2', type: 'driver', text: 'Rent' } });
+    const r = store.apply({ actor: ana, op: { type: 'object', target: { kind: 'node', id: 'n_2', junk: 'JUNK' }, objection: { text: 'no', junk: 'JUNK' } } });
+    assert.doesNotMatch(JSON.stringify(r.envelope), /JUNK/);
     await c.close();
   } finally { await srv.close(); }
 });

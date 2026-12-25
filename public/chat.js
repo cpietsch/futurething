@@ -545,8 +545,18 @@ export function createChat(root, o) {
   }
 
   function focusComposer() { input.focus(); }
-  /** Put back a message the server refused, in front of anything typed since. */
-  function restore(text) { input.value = [text, input.value.trim()].filter(Boolean).join(' '); }
+  /** Put back a message the server refused: after others that came back, in front of anything typed since. */
+  let returned = '';
+  function restore(text) {
+    const rest = returned && input.value.startsWith(returned) ? input.value.slice(returned.length) : input.value;
+    returned = [returned && input.value.startsWith(returned) ? returned : '', text].filter(Boolean).join(' ');
+    input.value = [returned, rest.trim()].filter(Boolean).join(' ');
+  }
+  /** The server refused what a message's button asked for: the buttons work again. */
+  function reoffer(msgId) {
+    for (const k of [...usedActions]) if (k.startsWith(`${msgId}:`)) usedActions.delete(k);
+    render(new Set(['messages']), { preserveScroll: true });
+  }
 
-  return { render, ports, scrollToMessage, focusComposer, restore, announce, get ideaMsgId() { return ideaMsgId; } };
+  return { render, ports, scrollToMessage, focusComposer, restore, reoffer, announce, get ideaMsgId() { return ideaMsgId; } };
 }
