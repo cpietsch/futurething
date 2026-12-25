@@ -13,6 +13,7 @@ import { startCompare } from './compare.js';
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
 const live = (x) => x && x.status !== 'superseded' && x.status !== 'held';
 const SUPPORT = new Set(['may_lead_to', 'affects', 'requires', 'amplifies', 'dampens', 'evidence_for', 'varies', 'part_of']);
+export const FULL = 'This map is full. Start a new one with New.';
 const PERSON_ONLY = new Set(['object', 'keep', 'prefer', 'comment']);
 const CORE_REPLIER = { assumption: 'critic', tension: 'critic', signal: 'scout', stakeholder: 'systems', consequence: 'systems' };
 
@@ -26,10 +27,8 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
     return err(`${kind} is not part of the ${method.name.toLowerCase()} method`);
   }
   const needsAgent = !PERSON_ONLY.has(kind) && kind !== 'keep';
-  if (needsAgent && store.settings.paused) {
-    o.say('Paused. Resume to let the agents work on this.', { role: 'system' });
-    return { ok: false, error: 'paused' };
-  }
+  if (needsAgent && store.settings.paused) return err('Paused. Resume to let the agents work on this.');
+  if (needsAgent && store.full) return err(FULL);
   const targets = [].concat(target ?? []).filter(Boolean);
   const t0 = targets[0];
   const needsTarget = ['expand', 'critique', 'object', 'prefer', 'comment'].includes(kind) || (spec?.target && !spec.targetOptional);
@@ -38,7 +37,7 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
   }
   // Preferences and keep decisions are not rounds of agent work.
   const round = kind === 'prefer' || kind === 'keep' ? o.roundNo ?? 0 : o.nextRound();
-  const ask = (text) => o.personMessage({ text, selection: targets, actor, round });
+  const ask = (text) => o.personMessage({ text, selection: targets, actor, round, clientId });
   const label = (id) => clip(store.node(id)?.text || (store.edge(id) ? 'this link' : id), 60);
 
   // A new focus for the same kind of task makes the previous one obsolete.
@@ -64,7 +63,7 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
       const links = e ? [o.linkLine(e)] : store.edgesOf(t0).in.filter((x) => live(x) && isCausal(x.verb)).slice(0, 4).map((x) => o.linkLine(x));
       return start('critic:critique', { prompt: m.id, user: user({ target: o.describe(t0), links, limit: 3, extra: [`CLAIM: ${e ? e.to : t0}`], task: 'Give a counterexample, a missing stakeholder or a condition under which the TARGET fails. Record hidden premises as inferred assumptions.' }) });
     }
-    case 'object': return object(o, { t0, params, actor, round, ask, start, user });
+    case 'object': return object(o, { t0, params, actor, clientId, round, ask, start, user });
     case 'compare': return compare(o, { t0, params, actor, round, ask, err });
     case 'keep': {
       const branch = params.branch || t0;
@@ -107,7 +106,7 @@ function methodAction(o, spec, { t0, params, ask, start, user, label, err }) {
   const task = val(spec.task, params, ctx);
   const m = ask(val(spec.say, node ? label(t0) : '', params, ctx));
   const limit = val(spec.limit, params, ctx);
-  const target = node ? o.describe(t0) + (spec.withDetail ? ` | ${node.detail || ''}` : '') : undefined;
+  const target = node ? o.describe(t0) + (spec.withDetail ? ` | ${clip(node.detail, 1200)}` : '') : undefined;
   return start(task, { prompt: m.id, user: user({ target, limit, extra: val(spec.extra, params, ctx) || [], task: val(spec.ask, params, ctx) }) });
 }
 
@@ -120,14 +119,14 @@ function replier(o, id) {
 }
 
 // "I don't think that follows."
-async function object(o, { t0, params, actor, round, ask, start, user }) {
+async function object(o, { t0, params, actor, clientId, round, ask, start, user }) {
   const { store } = o;
   const kind = store.edge(t0) ? 'edge' : 'node';
   const text = String(params.text || "I don't think that follows.").trim();
   const m = ask(text);
   const premise = String(params.premise || '').trim();
   const r = store.apply({ opId: shortId('op'), actor, prompt: m.id, round, op: { type: 'object', target: { kind, id: t0 }, objection: { text, ...(premise ? { premise } : {}) } } });
-  if (!r.ok) { o.emit(S2C.error, { message: r.error }); return r; }
+  if (!r.ok) { o.emit(S2C.error, { message: r.error, clientId }); return r; }
   const edge = store.edge(t0);
   const claim = edge ? edge.to : t0;
   if (premise) {
@@ -189,22 +188,26 @@ async function compare(o, { t0, params, actor, round, ask, err }) {
 
   const regen = order(store, [...groups.fails, ...groups.review], branch.changed).slice(0, 8);
   const regenerated = [];
+  const ctl = new AbortController();
   const finish = (run) => {
-    o.emit(S2C.compare, { ...base, regenerated, pairs: run?.pairs || {}, state: 'ready' });
+    // Pausing (or muting Systems) ends the rewriting, not the comparison: the three groups stand and
+    // the person can still choose, so say how far it got instead of leaving it "regenerating".
+    const stopped = ctl.signal.aborted || !!run?.cancelled;
+    o.emit(S2C.compare, { ...base, regenerated, pairs: run?.pairs || {}, state: 'ready', ...(stopped ? { stopped } : {}) });
     const n = (k) => groups[k].length;
-    o.say(`${n('holds')} still hold, ${n('review')} need review, ${n('fails')} no longer follow. Both versions stay until you choose.`, {
+    const cut = stopped ? ` Stopped after rewriting ${Math.min(regenerated.length, regen.length)} of ${regen.length}.` : '';
+    o.say(`${n('holds')} still hold, ${n('review')} need review, ${n('fails')} no longer follow.${cut} Both versions stay until you choose.`, {
       round, anchor: variantAssumptionId, contributions: regenerated,
       actions: [
-        { kind: 'keep', label: 'Keep as it is', params: { branch: branch.id, keep: 'original' } },
-        { kind: 'keep', label: 'Keep the change', params: { branch: branch.id, keep: 'variant' } },
         { kind: 'keep', label: 'Keep both', params: { branch: branch.id, keep: 'both' } },
+        { kind: 'keep', label: 'Keep the original', params: { branch: branch.id, keep: 'original' } },
+        { kind: 'keep', label: 'Keep the change', params: { branch: branch.id, keep: 'variant' } },
       ],
     });
   };
   if (!regen.length) { finish(null); return { ok: true, branch: branch.id }; }
   o.emit(S2C.compare, { ...base, regenerated, state: 'regenerating' });
   const lines = regen.map(({ id, parent }) => `- ${id} [${groups.fails.includes(id) ? 'fails' : 'review'}] ${store.node(id).text} | parent ${parent}`);
-  const ctl = new AbortController();
   o.compareCtl = ctl;
   const p = o.runAgent({
     task: 'systems:compare', round, prompt: m.id, branch: branch.id, signal: ctl.signal, limit: regen.length + 1,
@@ -219,7 +222,7 @@ async function compare(o, { t0, params, actor, round, ask, err }) {
         o.emit(S2C.compare, { ...base, regenerated: [...regenerated], pairs: run.pairs, state: 'regenerating' });
       }
     },
-  }).then((run) => { if (!ctl.signal.aborted) finish(run); return run; });
+  }).then((run) => { if (!o.closed) finish(run); return run; });
   return o.track(p);
 }
 

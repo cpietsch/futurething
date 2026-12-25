@@ -1,8 +1,7 @@
-// Vercel health endpoint: advertises SSE transport so the browser switches off WebSockets.
+// Vercel health endpoint: advertises SSE transport so the browser switches off WebSockets, and says
+// whether this visitor may start, must enter the passcode, or finds the copy closed.
+import { accessConfig, accessInfo, sendJson } from '../server/guard.js';
+
 export default function handler(req, res) {
-  res.setHeader('content-type', 'application/json; charset=utf-8');
-  res.setHeader('cache-control', 'no-store');
-  res.setHeader('x-content-type-options', 'nosniff');
-  res.statusCode = 200;
-  res.end(JSON.stringify({ ok: true, transport: 'sse' }));
+  sendJson(res, 200, { ok: true, transport: 'sse', ...accessInfo(req, accessConfig(process.env, { vercel: true })) });
 }

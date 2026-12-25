@@ -6,7 +6,7 @@ import { methodOf, axisTicks, typeInfo } from '../../shared/methods/index.js';
 import { nodeSize, nodeTag, labelPriority, verbText, VERBS_WITH_LABEL, isContested, isPreferred, isAnchorType } from './look.js';
 import { cardModel } from './cards.js';
 import { GRAPH } from './layout.js';
-import { RAD } from './helix-layout.js';
+import { helixColumns } from './columns.js';
 
 const trunc = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -47,6 +47,15 @@ export function annotate(ctx) {
   const mode = budget.textMode;
   const closeUp = level === 'claims' || level === 'detail';
 
+  // Helix at a distance: names stand in columns beside the strands, not on top of them.
+  const columns = { [-1]: null, 1: null };
+  if (helixForm && !morphing && !closeUp) {
+    const ax = ctx.axisPx(0.5).x;
+    const plan = helixColumns({ x0: free.x0, x1: free.x1, ruler: ctx.rulerPad(), pxPerUnit: ctx.pxPerUnit() });
+    if (plan.left) columns[-1] = { x: ax - plan.reach, end: ax - plan.reach - plan.left, maxW: plan.left - 18 };
+    if (plan.right) columns[1] = { x: ax + plan.reach, end: ax + plan.reach + plan.right, maxW: plan.right - 18 };
+  }
+
   // ---- node labels and Detail cards ---------------------------------------------------------
   const pool = [];
   for (const id of vis) {
@@ -69,9 +78,9 @@ export function annotate(ctx) {
     let back = false;
     if (helixForm && id !== 'idea' && !p.tray) {
       if (q.front < -0.15) {
-        if (!closeUp && !pinned && !isContested(n) && !isPreferred(n)) continue;
+        if (!closeUp && !columns[1] && !pinned && !isContested(n) && !isPreferred(n)) continue;
         back = !pinned;
-        if (back) pri -= 24;
+        if (back) pri -= closeUp ? 24 : 12;
       }
     }
     pool.push({ id, n, p, q, pri, base, pinned, back });
@@ -98,6 +107,8 @@ export function annotate(ctx) {
   }
 
   const colW = Math.max(115, Math.min(240, GRAPH.NODE_W * s - 28));
+  const narrow = free.x1 - free.x0 < 560;
+  const ideaRoom = helixForm ? free.x1 - ctx.rulerPad() - ctx.axisPx(0).x - 40 : 240;
   for (const c of chosen) {
     const { id, n, p, q, pri, back } = c;
     const { tag, tone } = nodeTag(n, settings);
@@ -106,16 +117,13 @@ export function annotate(ctx) {
     const r = (id === 'idea' ? 14 : nodeSize(n, p) + (isPreferred(n) ? 6 : 0)) * sm;
     const strong = (id === 'idea' || isAnchorType(n.type) || n.type === 'recommendation' || n.type === 'finding' || !!p.on || pri >= 95) && !back;
 
-    let side, leaderX = null;
+    let side, column = null, loose = false;
     if (helixForm && id !== 'idea' && !p.tray) {
-      const t = clamp(p.t >= 0 ? p.t : 0.1, 0, 1);
-      const ax = ctx.axisPx(t).x;
-      side = q.x >= ax - 4 ? 1 : -1;
-      const spanR = (RAD(t) + 28) * s;
-      const wide = spanR * 2 > 0.52 * (free.x1 - free.x0);
-      if (!wide && !closeUp) {
-        leaderX = side > 0 ? Math.max(q.x + r + 16, ax + spanR + 18) : Math.min(q.x - r - 16, ax - spanR - 18);
-      }
+      const ax = ctx.axisPx(clamp(p.t >= 0 ? p.t : 0.1, 0, 1)).x;
+      side = q.x >= ax ? 1 : -1;
+      if (columns[1] && !columns[-1]) side = 1; // one column names both halves
+      else loose = Math.abs(q.x - ax) < 22;     // near the axis a name keeps the side it is on
+      column = columns[side];
     } else {
       side = p.kind === 'scenario' ? 1 : (p.side < 0 ? -1 : 1);
     }
@@ -134,7 +142,8 @@ export function annotate(ctx) {
     }
 
     const line = (mode === 'line' || mode === 'card') && pri < 95 && id !== 'idea';
-    const maxChars = mode === 'card' ? LINE_CHARS : budget.maxChars;
+    // In a slim column a long name would take the place of two others.
+    const maxChars = mode === 'card' ? LINE_CHARS : column && column.maxW < 150 && !near.has(id) ? 50 : budget.maxChars;
     const text = pri >= 95 || id === 'idea' ? n.text : trunc(n.text, maxChars);
     let lineTag = line && mode !== 'card' && !(isContested(n) || isPreferred(n) || isAnchorType(n.type)) ? '' : tag;
     const inCard = !helixForm && p.kind === 'scenario' && p.w;
@@ -144,10 +153,11 @@ export function annotate(ctx) {
     cands.push({
       key: id, kind: 'label', id, text, tag: id === 'idea' ? '' : lineTag, tone, accent,
       strong, line, sel: selection.has(id), dimmed: isDimmed, back,
-      maxW: inCard ? Math.max(104, cardW) : (id === 'idea' ? 240 : colW),
+      maxW: inCard ? Math.max(104, cardW) : id === 'idea' ? clamp(ideaRoom, 116, 240) : column ? column.maxW : helixForm ? (narrow ? 128 : Math.max(colW, 170)) : colW,
+      columns: column && !morphing ? columns : null, loose,
       small: !!inCard && cardW < 118,
       priority: inCard ? Math.max(pri, 92) : pri,
-      x: q.x, y: q.y, r, side: inCard ? 1 : side, leaderX,
+      x: q.x, y: q.y, r, side: inCard ? 1 : side,
       oneSide: !!inCard, topAlign: !!inCard, focus: id === focusId,
     });
   }
@@ -175,16 +185,24 @@ export function annotate(ctx) {
     }
   }
 
-  // ---- round summaries along the left margin ------------------------------------------------
+  // ---- round marks along the left margin: where on the axis each round worked -----------------
+  // The summary itself is in the chat; the mark carries it as a tooltip.
   let brackets = '';
-  if (!morphing && (level === 'overview' || level === 'structure')) {
-    const bx = Math.max(16, free.x0 + 18);
+  if (!morphing && !closeUp) {
+    const lanes = [];
     for (const rd of ctx.rounds) {
       const a = ctx.axisPx(rd.t), a0 = ctx.axisPx(rd.t0), a1 = ctx.axisPx(rd.t1);
       if (a.y < 52 || a.y > Hh - 54) continue;
+      // Rounds that worked on the same stretch get brackets side by side, not on top of each other.
+      const from = Math.min(a0.y, a1.y) - 14, to = Math.max(a0.y, a1.y) + 14;
+      let lane = lanes.findIndex((l) => l.every((o) => to < o.from || from > o.to));
+      if (lane < 0) { lane = lanes.length; lanes.push([]); }
+      lanes[lane].push({ from, to });
+      if (lane > 2) continue;
+      const bx = Math.max(12, free.x0 + 12) + lane * 11;
       cands.push({
-        key: 'rd:' + rd.round, kind: 'round', round: `R${rd.round}`, text: trunc(rd.text, 56),
-        maxW: 210, priority: 84, x: bx, y: a.y, r: 0, side: 1, leaderX: bx + 10, oneSide: true,
+        key: 'rd:' + rd.round, kind: 'round', round: `R${rd.round}`, text: rd.text,
+        priority: 84, x: bx + 4, y: a.y - lane * 18, r: 0, side: 1, oneSide: true,
       });
       if (Math.abs(a1.y - a0.y) > 6) {
         brackets += `M${(bx + 5).toFixed(1)} ${a0.y.toFixed(1)}h-5V${a1.y.toFixed(1)}h5`;

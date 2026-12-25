@@ -4,16 +4,29 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import v8 from 'node:v8';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { C2S, S2C, ACTIONS, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
+import { C2S, S2C, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
 import { methodOf } from '../shared/methods/index.js';
 import { GraphStore } from './graph.js';
+import { createOutbox } from './outbox.js';
 import { SessionLog, loadSession, isValidSessionId } from './persist.js';
+import { accessConfig, accessInfo, checkAccess, clientAddress, createLimits, login, readJson, refusal, sameOrigin, sendJson } from './guard.js';
+import { cleanAction, cleanSend, echo, ids, isObj } from './validate.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MAX_TEXT_LEN = 2000;
-const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const MAX_SESSIONS = 1000;          // held in memory at once
+const MAX_SOCKETS = 100;            // open connections from one address (a class behind one router)
+const BATCH_CHARS = 1 << 20;        // send edits at once when this much has queued up
+const MISSED_PINGS = 4;             // in a row, then the connection is dropped; a large map on a slow line takes a while
+const MAX_CONNECTIONS = 5000;       // of any kind, before anybody has signed in
+// Close codes the browser understands (public/ws.js).
+const CLOSE_ORIGIN = 4400;          // the page's address is not the server's
+const CLOSE_PASSCODE = 4401;        // ask for the passcode
+const CLOSE_REFUSED = 4403;         // this copy is closed
+const CLOSE_BUSY = 1013;            // try again later
 
 // Longest prefix first: /vendor/three/addons/ must win over /vendor/three/.
 const MOUNTS = [
@@ -46,18 +59,27 @@ export function resolveStatic(urlPath) {
   return null;
 }
 
-function sendJson(res, status, body) {
-  res.writeHead(status, {
-    'content-type': TYPES['.json'],
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-    'referrer-policy': 'no-referrer',
-  });
-  res.end(JSON.stringify(body));
+/** The request target as a URL, or null when it is malformed ("//"). */
+function parseUrl(raw) {
+  try { return new URL(raw, 'http://x'); } catch { return null; }
 }
 
-function serveStatic(req, res) {
-  const url = new URL(req.url, 'http://x');
+// The few files of the page, read once and again when they change. All downloads share the copy, so
+// thousands of visitors who never finish theirs hold neither open files nor buffers of their own.
+const files = new Map();
+function readStatic(file, st) {
+  const stamp = `${st.mtimeMs}:${st.size}`;
+  let hit = files.get(file);
+  if (hit?.stamp !== stamp) files.set(file, hit = { stamp, data: fs.readFileSync(file) });
+  return hit.data;
+}
+
+/** What this process may use: the heap, the machine or the container, whichever is smallest. */
+function memory() {
+  return Math.min(v8.getHeapStatistics().heap_size_limit, os.totalmem(), process.constrainedMemory?.() || Infinity);
+}
+
+function serveStatic(req, res, url) {
   let file = resolveStatic(url.pathname);
   if (!file) { res.writeHead(404, { 'content-type': TYPES['.txt'] }); res.end('not found'); return; }
   fs.stat(file, (err, st) => {
@@ -65,16 +87,17 @@ function serveStatic(req, res) {
       file = path.join(file, 'index.html');
       try { st = fs.statSync(file); err = null; } catch (e) { err = e; }
     }
-    if (err || !st.isFile()) { res.writeHead(404, { 'content-type': TYPES['.txt'] }); res.end('not found'); return; }
+    let data;
+    if (!err && st.isFile()) try { data = readStatic(file, st); } catch { /* gone since */ }
+    if (!data) { res.writeHead(404, { 'content-type': TYPES['.txt'] }); res.end('not found'); return; }
     res.writeHead(200, {
       'content-type': TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
-      'content-length': st.size,
+      'content-length': data.length,
       'cache-control': 'no-store', // dev: always fresh
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
     });
-    if (req.method === 'HEAD') { res.end(); return; }
-    fs.createReadStream(file).pipe(res);
+    res.end(req.method === 'HEAD' ? undefined : data);
   });
 }
 
@@ -113,26 +136,39 @@ async function defaultOrchestratorFactory(log) {
 /**
  * Start the server.
  * @param {{ port?: number, dataDir?: string, createOrchestrator?: ({store, emit, session}) => object,
- *           idleSessionMs?: number, rateLimit?: { burst?: number, perSec?: number } | false, log?: Console }} opts
+ *           idleSessionMs?: number, rateLimit?: { burst?: number, perSec?: number } | false,
+ *           access?: object, limits?: object, maxSessions?: number, maxHeld?: number, heartbeatMs?: number, log?: Console }} opts
+ *   maxHeld: size of all maps in memory together (GraphStore.size), about a third of the memory once
+ *   parsed; and again for all that waits to be read by browsers (outbox.js)
+ *   rateLimit: messages per connection; limits: runs and sign-ins per address (guard.js createLimits)
  * @returns {Promise<{ port: number, url: string, sessions: Map, server: http.Server, close: () => Promise<void> }>}
  */
 export async function startServer({
   port = Number(process.env.PORT || 8787),
-  dataDir = process.env.FS_DATA_DIR || path.join(ROOT, 'data'),
+  // The mock lets everybody in, so it gets a folder of its own and not the real maps.
+  dataDir = path.join(process.env.FS_DATA_DIR || path.join(ROOT, 'data'), process.env.FS_MOCK === '1' ? 'mock' : ''),
   createOrchestrator,
   idleSessionMs = Number(process.env.FS_IDLE_SESSION_MS ?? 30 * 60 * 1000),
   rateLimit = { burst: 60, perSec: 20 },
+  access = accessConfig(),
+  limits = createLimits(),
+  maxSessions = MAX_SESSIONS,
+  maxHeld = memory() / 8,
+  heartbeatMs = 30000,
   log = console,
 } = {}) {
   const makeOrchestrator = createOrchestrator || await defaultOrchestratorFactory(log);
-  /** @type {Map<string, {id, store, orchestrator, clients: Map, persist: SessionLog, pending: object[], timer, lastActive: number}>} */
+  /** @type {Map<string, {id, store, orchestrator, clients: Map, persist: SessionLog, pending: string[], pendingChars: number, timer, lastActive: number, counted: number}>} */
   const sessions = new Map();
+  let held = 0; // size of all their maps together
 
   function evictSession(session) {
+    if (sessions.get(session.id) !== session) return;
     flushOps(session);
     session.persist.flush();
     try { session.orchestrator.close?.(); } catch { /* stopping anyway */ }
     sessions.delete(session.id);
+    held -= session.counted;
   }
 
   let sweepTimer = null;
@@ -147,26 +183,68 @@ export async function startServer({
     sweepTimer.unref?.();
   }
 
-  function broadcast(session, msg) {
-    const data = JSON.stringify(msg);
-    for (const ws of session.clients.keys()) if (ws.readyState === 1) ws.send(data);
+  /** Room for `more` sessions and for what is on the maps: drops those nobody is in, longest empty first. */
+  function makeRoom(more = 0) {
+    const fits = () => sessions.size + more <= maxSessions && held <= maxHeld;
+    if (fits()) return true;
+    const empty = [...sessions.values()].filter((s) => s.clients.size === 0).sort((a, b) => a.lastActive - b.lastActive);
+    for (const s of empty) { evictSession(s); if (fits()) return true; }
+    return false;
   }
 
-  // Envelopes applied within the same 16ms tick go out as one S2C.ops batch.
+  /** Note how large this map is now. */
+  function recount(session) {
+    if (sessions.get(session.id) !== session) return; // dropped already
+    held += session.store.size - session.counted;
+    session.counted = session.store.size;
+  }
+
+  const joined = new WeakMap(); // connection -> its client, once it has opened a map
+  const outbox = createOutbox({
+    max: maxHeld,
+    size: (ws) => joined.get(ws)?.session?.store.size || 0,
+    welcome: (ws) => { const c = joined.get(ws); return c?.session ? welcome(c) : null; },
+  });
+  function broadcastRaw(session, data, opts) {
+    const buf = Buffer.from(data); // one copy for everybody
+    for (const ws of session.clients.keys()) outbox.push(ws, buf, opts);
+  }
+  const broadcast = (session, msg, opts) => broadcastRaw(session, JSON.stringify(msg), opts);
+
+  // Envelopes applied within the same 16ms tick go out as one S2C.ops batch. They are written out one
+  // by one as they come: an item with many long objections is large, and hundreds of them in a single
+  // JSON.stringify would pass the length a string can have.
   function flushOps(session) {
     clearTimeout(session.timer);
     session.timer = null;
     if (!session.pending.length) return;
     const batch = session.pending;
     session.pending = [];
-    broadcast(session, { t: S2C.ops, batch });
+    session.pendingChars = 0;
+    broadcastRaw(session, `{"t":${JSON.stringify(S2C.ops)},"batch":[${batch.join(',')}]}`);
   }
 
   function presence(session) {
     const people = [...session.clients.values()].filter((c) => c.you).map((c) => ({
       id: c.you.id, name: c.you.name, role: c.role, selection: c.selection || [], camera: c.camera,
     }));
-    broadcast(session, { t: S2C.presence, people });
+    broadcast(session, { t: S2C.presence, people }, { latest: true });
+  }
+
+  /** The whole map as it is now, for this client. */
+  function welcome({ session, you }) {
+    flushOps(session); // the snapshot must not miss or repeat queued envelopes
+    const snap = session.store.snapshot();
+    return JSON.stringify({
+      t: S2C.welcome,
+      session: session.id,
+      you,
+      settings: snap.settings,
+      snapshot: { seq: snap.seq, nodes: snap.nodes, edges: snap.edges, branches: snap.branches },
+      messages: session.orchestrator.messages || [],
+      presence: { people: [...session.clients.values()].map((c) => ({ id: c.you.id, name: c.you.name, role: c.role, selection: c.selection })) },
+      metrics: session.orchestrator.metrics,
+    });
   }
 
   function openSession(id, { create = true } = {}) {
@@ -181,7 +259,7 @@ export async function startServer({
       store = new GraphStore({ session: id, settings: DEFAULT_SETTINGS });
       persist.writeMeta({ session: id, settings: store.initialSettings, at: nowIso() });
     }
-    const session = { id, store, clients: new Map(), persist, pending: [], timer: null, lastActive: Date.now() };
+    const session = { id, store, clients: new Map(), persist, pending: [], pendingChars: 0, timer: null, lastActive: Date.now(), counted: 0 };
     const emit = (type, payload = {}) => {
       flushOps(session); // a message may name items from ops still queued: send those first
       if (type === S2C.message && payload.message) persist.upsertMessage(payload.message);
@@ -194,11 +272,16 @@ export async function startServer({
       else o.messages = saved.messages;
     }
     store.on('op', (env) => {
+      recount(session);
       persist.appendOp(env);
-      session.pending.push(env);
-      if (!session.timer) session.timer = setTimeout(() => flushOps(session), 16);
+      const data = JSON.stringify(env);
+      session.pending.push(data);
+      session.pendingChars += data.length;
+      if (session.pendingChars > BATCH_CHARS) flushOps(session);
+      else if (!session.timer) session.timer = setTimeout(() => flushOps(session), 16);
     });
     sessions.set(id, session);
+    recount(session);
     return session;
   }
 
@@ -206,44 +289,113 @@ export async function startServer({
   // HTTP
   // ------------------------------------------------------------------------------------------
 
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://x');
+  function handle(req, res) {
+    const url = parseUrl(req.url);
+    if (!url) return sendJson(res, 400, { error: 'malformed URL' });
+    if (url.pathname === '/api/login' && req.method === 'POST') return signIn(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
     if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, sessions: sessions.size });
-    if (url.pathname === '/api/health') return sendJson(res, 200, { ok: true, transport: 'ws', sessions: sessions.size });
+    if (url.pathname === '/api/health') return sendJson(res, 200, { ok: true, transport: 'ws', ...accessInfo(req, access) });
     const m = url.pathname.match(/^\/api\/session\/([^/]+)\/graph$/);
     if (m) {
-      const id = decodeURIComponent(m[1]);
+      const no = refusal(req, access);
+      if (no) return sendJson(res, no.status, no.body);
+      const id = m[1]; // valid ids need no decoding
+      if (!sessions.has(id)) makeRoom(1);
       const session = isValidSessionId(id) ? openSession(id, { create: false }) : null;
       if (!session) return sendJson(res, 404, { error: 'no such session' });
       const body = { session: id, exportedAt: nowIso(), ...session.store.snapshot(), messages: session.orchestrator.messages || [] };
       if (url.searchParams.get('log') === '1') body.log = session.store.log.map(({ effects, ...e }) => e);
       return sendJson(res, 200, body);
     }
-    serveStatic(req, res);
+    serveStatic(req, res, url);
+  }
+
+  async function signIn(req, res) {
+    try {
+      const r = await login(req, await readJson(req, 2048), access, limits.logins);
+      sendJson(res, r.status, r.body, r.headers);
+    } catch (err) {
+      if (!err.status) log.error('[server] login', err);
+      if (!res.headersSent) sendJson(res, err.status || 500, { error: err.status ? err.message : 'internal error' });
+    }
+  }
+
+  // One request must never take down every session: an unexpected error costs only its own reply.
+  // `server` also gives up on a visitor who stops reading (setTimeout below).
+  const server = http.createServer((req, res) => {
+    try { handle(req, res); } catch (err) {
+      log.error('[server]', req.method, req.url, err);
+      if (res.headersSent) res.destroy(); else sendJson(res, 500, { error: 'internal error' });
+    }
   });
+
+  server.maxConnections = MAX_CONNECTIONS;
+  server.setTimeout(30000); // without any traffic; WebSockets leave this rule when they open
 
   // ------------------------------------------------------------------------------------------
   // WebSocket
   // ------------------------------------------------------------------------------------------
 
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1 << 20 });
+  // Whoever may not come in is told after the handshake, because a browser cannot read why a
+  // handshake failed. Nothing is sent and no frame is read before these checks.
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1 << 17 });
+  const sockets = new Map(); // address -> open connections
+  let toldOrigin = false;
 
-  wss.on('connection', (ws) => {
-    const client = { you: null, role: 'participant', selection: [], camera: undefined, session: null };
-    const rl = rateLimit ? { burst: rateLimit.burst ?? 60, perSec: rateLimit.perSec ?? 20, tokens: rateLimit.burst ?? 60, at: Date.now() } : null;
-    const reply = (msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
-    const error = (message, extra = {}) => reply({ t: S2C.error, message, ...extra });
-
-    function allow() {
-      if (!rl) return true;
-      const now = Date.now();
-      rl.tokens = Math.min(rl.burst, rl.tokens + ((now - rl.at) / 1000) * rl.perSec);
-      rl.at = now;
-      if (rl.tokens < 1) return false;
-      rl.tokens -= 1;
-      return true;
+  // A laptop that goes to sleep never says goodbye: ask every connection for a sign of life.
+  const missed = new WeakMap(); // connection -> pings without an answer
+  const pongs = new WeakSet();  // those that answered the last one
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      const p = outbox.progress(ws); // an answer to a ping may be held up behind a large map
+      if (p === 'moving' || (p === 'idle' && pongs.has(ws))) missed.delete(ws);
+      pongs.delete(ws);
+      const n = missed.get(ws) || 0;
+      if (n >= MISSED_PINGS) { ws.terminate(); continue; }
+      missed.set(ws, n + 1);
+      ws.ping();
     }
+  }, heartbeatMs);
+  heartbeat.unref?.();
+
+  wss.on('connection', (ws, req) => {
+    ws.on('error', () => {});
+    ws.on('pong', () => pongs.add(ws));
+    if (!sameOrigin(req)) {
+      if (!toldOrigin) log.warn(`[server] refused a page from ${String(req.headers.origin).slice(0, 200)}: this server knows itself as ${String(req.headers.host).slice(0, 200)}. Behind a proxy, pass on the Host header.`);
+      toldOrigin = true;
+      ws.close(CLOSE_ORIGIN, 'origin');
+      return;
+    }
+    const entry = checkAccess(req, access);
+    if (entry !== 'ok') { ws.close(entry === 'passcode' ? CLOSE_PASSCODE : CLOSE_REFUSED, entry); return; }
+    const address = clientAddress(req, access);
+    if ((sockets.get(address) || 0) >= MAX_SOCKETS) { ws.close(CLOSE_BUSY, 'Too many people are connected from your network.'); return; }
+    sockets.set(address, (sockets.get(address) || 0) + 1);
+    ws.on('close', () => { const n = sockets.get(address) - 1; if (n > 0) sockets.set(address, n); else sockets.delete(address); });
+
+    const client = { you: null, role: 'participant', selection: [], camera: undefined, session: null };
+    joined.set(ws, client);
+    const error = (message, extra = {}) => outbox.push(ws, JSON.stringify({ t: S2C.error, message, ...extra }));
+
+    /** A token bucket for this connection. */
+    function bucket(burst, perSec) {
+      let tokens = burst;
+      let at = Date.now();
+      return () => {
+        const now = Date.now();
+        tokens = Math.min(burst, tokens + ((now - at) / 1000) * perSec);
+        at = now;
+        if (tokens < 1) return false;
+        tokens -= 1;
+        return true;
+      };
+    }
+    const allowFrame = bucket(400, 100);   // of any kind, readable or not: far more than the page ever sends
+    const allow = rateLimit ? bucket(rateLimit.burst ?? 60, rateLimit.perSec ?? 20) : () => true;
+    const allowHello = bucket(20, 1);      // each hello may read or create a file
+    const allowPresence = bucket(60, 20);  // each one goes to everybody in the session
 
     function leave() {
       const s = client.session;
@@ -258,9 +410,9 @@ export async function startServer({
       leave();
       let id = msg.session;
       if (id !== undefined && id !== null && id !== '' && !isValidSessionId(id)) return error('invalid session id');
+      if (!sessions.has(id) && !makeRoom(1)) { ws.close(CLOSE_BUSY, 'The server is full.'); return; }
       if (!id) { do id = shortId('s'); while (sessions.has(id) || loadSession(dataDir, id)); }
       const session = openSession(id);
-      flushOps(session); // the snapshot below must not miss or repeat queued envelopes
       const name = typeof msg.name === 'string' && msg.name.trim() ? msg.name.trim().slice(0, 60) : 'Guest';
       // Extension: a client may send back its earlier person id so prefs survive reconnects.
       const pid = typeof msg.personId === 'string' && /^p_[a-z0-9]{4,24}$/.test(msg.personId) ? msg.personId : shortId('p');
@@ -268,90 +420,85 @@ export async function startServer({
       client.role = msg.role === 'facilitator' ? 'facilitator' : 'participant';
       client.session = session;
       session.clients.set(ws, client);
-      const snap = session.store.snapshot();
-      reply({
-        t: S2C.welcome,
-        session: id,
-        you: client.you,
-        settings: snap.settings,
-        snapshot: { seq: snap.seq, nodes: snap.nodes, edges: snap.edges, branches: snap.branches },
-        messages: session.orchestrator.messages || [],
-        presence: { people: [...session.clients.values()].map((c) => ({ id: c.you.id, name: c.you.name, role: c.role, selection: c.selection })) },
-        metrics: session.orchestrator.metrics,
-      });
+      outbox.join(ws);
       presence(session);
+    }
+
+    function presenceOf(msg, s) { // never stored
+      if (Array.isArray(msg.selection)) client.selection = ids(msg.selection);
+      if (isObj(msg.camera) && JSON.stringify(msg.camera).length <= 500) client.camera = msg.camera;
+      presence(s);
     }
 
     async function route(msg) {
       if (typeof msg.t !== 'string') return error('message type must be a string');
-      if (msg.t === C2S.hello) return hello(msg);
+      const back = echo(msg);
+      if (msg.t === C2S.hello) return allowHello() ? hello(msg) : error('rate limit exceeded', { code: 'rate_limited' });
       const s = client.session;
       if (!s) return error('say hello first');
       s.lastActive = Date.now();
-      if (msg.t !== C2S.presence && !allow()) {
-        return error('rate limit exceeded', { code: 'rate_limited', opId: msg.opId, clientId: msg.clientId });
+      if (msg.t === C2S.presence) return allowPresence() ? presenceOf(msg, s) : undefined;
+      if (!allow()) return error('rate limit exceeded', { ...back, code: 'rate_limited' });
+      if ([C2S.send, C2S.action, C2S.op].includes(msg.t) && held > maxHeld && !makeRoom()) return error('The server is full. Try again later.', { ...back, code: 'full' });
+      if (msg.t === C2S.send || msg.t === C2S.action) {
+        const run = limits.run(address);
+        if (!run.ok) return error(run.error, { ...back, code: 'rate_limited' });
       }
       const o = s.orchestrator;
       const you = client.you;
       switch (msg.t) {
         case C2S.send: {
-          if (typeof msg.text !== 'string' || !msg.text.trim()) return error('empty message', { clientId: msg.clientId });
-          if (msg.text.length > MAX_TEXT_LEN) return error(`message exceeds ${MAX_TEXT_LEN} characters`, { clientId: msg.clientId });
-          const sel = Array.isArray(msg.selection) ? msg.selection.filter((x) => typeof x === 'string').slice(0, 50) : [];
-          return o.send({ text: msg.text.trim(), selection: sel, actor: you, clientId: msg.clientId });
+          const r = cleanSend(msg);
+          return r.error ? error(r.error, back) : o.send({ ...r, actor: you, clientId: back.clientId });
         }
-        case C2S.action:
-          if (typeof msg.kind !== 'string' || !ACTIONS.includes(msg.kind)) return error(`unknown action ${msg.kind}`, { clientId: msg.clientId });
-          if (msg.params !== undefined && !isPlainObject(msg.params)) return error('action params must be an object', { clientId: msg.clientId });
-          return o.action({ kind: msg.kind, target: msg.target, params: msg.params || {}, actor: you, clientId: msg.clientId });
+        case C2S.action: {
+          const r = cleanAction(msg);
+          return r.error ? error(r.error, back) : o.action({ ...r, actor: you, clientId: back.clientId });
+        }
         case C2S.op: {
           const op = msg.op;
-          if (!isPlainObject(op)) return error('op must be an object', { opId: msg.opId });
+          if (!isObj(op)) return error('op must be an object', back);
           // Pausing must also abort streams in flight, which only the orchestrator can do.
-          if (op.type === 'set_settings' && isPlainObject(op.patch)) {
+          if (op.type === 'set_settings' && isObj(op.patch)) {
             const { paused, ...rest } = op.patch;
             if (paused === true) o.pause(you);
             if (paused === false) o.resume(you);
             if (Object.keys(rest).length) {
               const r = o.settings(rest, you);
-              if (r && r.ok === false) error(r.error, { opId: msg.opId, code: r.code });
+              if (r && r.ok === false) error(r.error, { ...back, code: r.code });
             }
             return;
           }
           const r = s.store.apply({ opId: msg.opId, actor: you, branch: typeof msg.branch === 'string' ? msg.branch : 'main', op });
-          if (!r.ok) error(r.error, { opId: msg.opId, code: r.code });
+          if (!r.ok) error(r.error, { ...back, code: r.code });
           return;
         }
         case C2S.pause: return o.pause(you);
         case C2S.resume: return o.resume(you);
         case C2S.settings: {
-          if (msg.patch !== undefined && !isPlainObject(msg.patch)) return error('settings patch must be an object');
+          if (msg.patch !== undefined && !isObj(msg.patch)) return error('settings patch must be an object');
           const r = await o.settings(msg.patch || {}, you);
           if (r && r.ok === false) error(r.error, { code: r.code });
           return;
         }
-        case C2S.presence:
-          if (Array.isArray(msg.selection)) client.selection = msg.selection.filter((x) => typeof x === 'string').slice(0, 50);
-          if (isPlainObject(msg.camera)) client.camera = msg.camera;
-          return presence(s); // never stored
         default:
-          return error(`unknown message type ${msg.t}`);
+          return error('unknown message type', back);
       }
     }
 
     ws.on('message', async (data) => {
+      if (!allowFrame()) { ws.terminate(); return; }
       let msg;
       try { msg = JSON.parse(String(data)); } catch { return error('frames must be JSON'); }
-      if (!isPlainObject(msg)) return error('frames must be JSON objects');
+      if (!isObj(msg)) return error('frames must be JSON objects');
       try {
         await route(msg);
       } catch (err) {
         log.error('[server]', msg.t, err);
-        error(err.message || String(err), { clientId: msg.clientId });
+        error('Something went wrong with that request.', echo(msg));
       }
     });
     ws.on('close', leave);
-    ws.on('error', () => {});
   });
 
   await new Promise((resolve, reject) => {
@@ -361,6 +508,7 @@ export async function startServer({
   const actualPort = server.address().port;
 
   async function close() {
+    clearInterval(heartbeat);
     clearInterval(sweepTimer);
     sweepTimer = null;
     for (const s of [...sessions.values()]) evictSession(s);
@@ -376,6 +524,11 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve
 if (isMain) {
   const srv = await startServer();
   console.log(`FutureThing on ${srv.url}${process.env.FS_MOCK === '1' ? ' (mock LLM)' : ''}`);
+  const { mode, reason } = accessConfig();
+  if (mode === 'passcode') console.log('Visitors need the passcode in FS_PASSCODE.');
+  else if (mode === 'local') console.log('Only this computer can use it. Set FS_PASSCODE to let others in, and always behind a proxy or tunnel.');
+  else if (mode === 'closed') console.warn(reason);
+  else if (process.env.FS_MOCK !== '1') console.warn('FS_OPEN=1: anyone who can reach this server can spend your Fireworks credit.');
   const stop = async () => { await srv.close(); process.exit(0); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

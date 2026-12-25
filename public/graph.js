@@ -13,11 +13,12 @@ import { createEdges } from './graph/edges.js';
 import { createNodes } from './graph/nodes.js';
 import { createLabels } from './graph/labels.js';
 import {
-  TOKENS, C, nodeShape, nodeColor, nodeSize, nodeTag, labelPriority, edgeLook,
+  TOKENS, C, nodeShape, nodeColor, nodeSize, nodeTag, labelPriority, edgeLook, SKELETON,
   isGhost, isContested, isPreferred, isFaded, isAnchorType,
 } from './graph/look.js';
 import { attachControls } from './graph/controls.js';
 import { annotate, pickAt } from './graph/annotate.js';
+import { helixColumns } from './graph/columns.js';
 import { LEVELS, LEVEL_ZOOM, levelFor, fold, labelBudget } from './view/zoom.js';
 
 const ELEV_3D = 14 * Math.PI / 180;
@@ -97,6 +98,7 @@ export function createGraph(container, {
     mode: startMode, m: startMode === 'helix' ? 1 : 0, mTarget: startMode === 'helix' ? 1 : 0, morphAnim: null,
     rot: 0, rotVel: 0,
     camX: 0, camY: 0, camXTarget: 0, camYTarget: 0, velX: 0, velY: 0,
+    shift: 0, // px the helix axis stands off the middle of the canvas, to sit in the free part
     zoom: 1, tween: null, ztween: null,
     w: 1, h: 1, dpr: 1, visH: 940, centerZ: -1000, placedTop: false, level: 'structure',
   };
@@ -129,8 +131,10 @@ export function createGraph(container, {
     clearTimeout(idleTimer);
     idleTimer = 0;
   }
+  // The bare strands turn slowly while they wait for a question. Once there is something to read the
+  // map holds still: names must not move away from the reader.
   function canIdleRotate() {
-    return isHelixTarget() && !view.morphAnim && !reduced && !contextLost && !document.hidden
+    return relNodes.size === 0 && isHelixTarget() && !view.morphAnim && !reduced && !contextLost && !document.hidden
       && !controls.dragging && !view.tween && !view.ztween && Math.abs(view.rotVel) <= 0.002
       && !hover && selection.size === 0 && !focusId;
   }
@@ -169,6 +173,19 @@ export function createGraph(container, {
   const elevNow = () => ELEV_3D * view.m;
   const visHNow = () => view.h + (Math.max(940, view.h) - view.h) * view.m;
   const worldPerPx = (z = view.zoom) => visHNow() / z / view.h;
+  const rulerPad = () => (methodOf(settings).axis.kind === 'stages' ? 124 : 64);
+  /** How far the helix stands from the middle of the canvas, so that its names have room beside it. */
+  const shiftTarget = () => {
+    const f = free(), closeUp = view.level === 'claims' || view.level === 'detail';
+    const axis = closeUp ? (f.x0 + f.x1 - rulerPad()) / 2
+      : helixColumns({ x0: f.x0, x1: f.x1, ruler: rulerPad(), pxPerUnit: 1 / worldPerPx() }).axis;
+    return axis - view.w / 2;
+  };
+  /** The zoom at which the whole helix, first question to last scenario, fits the free height. */
+  const helixFitZoom = () => {
+    const f = free();
+    return clamp((f.y1 - Math.max(52, f.y0) - 160) * Math.max(940, view.h) / (view.h * (HELIX.H + 40)), ZMIN, 1.15);
+  };
 
   function resize() {
     const r = container.getBoundingClientRect();
@@ -183,9 +200,12 @@ export function createGraph(container, {
     nodesMesh.setDpr(dpr);
     edgesMesh.setView(w * dpr, h * dpr, dpr);
     guides.setView(w * dpr, h * dpr, dpr);
+    view.shift = shiftTarget();
     if (firstFit) {
+      // Open on the whole argument where that keeps the names readable, not on its first half.
+      if (isHelixTarget()) view.zoom = clamp(helixFitZoom(), 0.76, 1);
       view.camX = view.camXTarget = 0;
-      view.camY = view.camYTarget = camYRange()[1];
+      view.camY = view.camYTarget = isHelixTarget() ? camYRange()[1] : (Math.max(96, insets.top + 52) - view.h / 2) * worldPerPx();
       view.placedTop = true;
     } else {
       clampCam();
@@ -200,8 +220,9 @@ export function createGraph(container, {
     const half = (view.h * wpp) / 2;
     const topPad = Math.max(96, insets.top + 52) * wpp;
     if (helix) {
-      const top = Math.max(topPad - half, -400);
-      return [Math.min(top, -HELIX.H + 80), top];
+      const top = Math.max((Math.max(52, insets.top) + 26) * wpp - half, -400);
+      // Close up, the last ring is drawn lower than the end of the axis: let the camera follow it.
+      return [Math.min(top, -HELIX.H + 80 - clamp((z - 1) * 110, 0, 240)), top];
     }
     const b = layoutRes?.bounds || { minY: -GRAPH.H - 120, maxY: 120 };
     const padY = Math.max(140, view.h * 0.3 / z);
@@ -242,6 +263,9 @@ export function createGraph(container, {
     camera.far = dist + 2800;
     camera.position.set(cx, view.camY + dist * Math.sin(elev), dist * Math.cos(elev));
     camera.lookAt(cx, view.camY, 0);
+    const shift = view.shift * m;
+    if (Math.abs(shift) > 0.25) camera.setViewOffset(view.w, view.h, -shift, 0, view.w, view.h);
+    else if (camera.view?.enabled) camera.clearViewOffset();
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     M.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -328,7 +352,7 @@ export function createGraph(container, {
       if (!ts.length) continue;
       const q = (f) => ts[Math.min(ts.length - 1, Math.floor(f * (ts.length - 1) + 0.5))];
       const t0 = q(0.25), t1 = q(0.75);
-      out.push({ round: r.round, text: text.split(/(?<=[.!?])\s/)[0], t: (t0 + t1) / 2, t0, t1 });
+      out.push({ round: r.round, text, t: (t0 + t1) / 2, t0, t1 });
     }
     out.sort((a, b) => a.t - b.t || a.round - b.round);
     for (let i = 1; i < out.length; i++) if (out[i].t - out[i - 1].t < 0.06) out[i].t = Math.min(1, out[i - 1].t + 0.06);
@@ -611,8 +635,8 @@ export function createGraph(container, {
     for (const e of edges.values()) {
       if (!edgeShown(e)) continue;
       const toNode = nodes.get(e.to), toPlace = places.get(e.to);
-      const labelled = labelPriority(nodes.get(e.from), places.get(e.from)) > 0 || labelPriority(toNode, toPlace) > 0;
-      const look = edgeLook(e, labelled);
+      const skeleton = Math.max(labelPriority(nodes.get(e.from), places.get(e.from)), labelPriority(toNode, toPlace)) >= SKELETON;
+      const look = edgeLook(e, skeleton);
       const pts = edgeWorldCurve(e);
       if (pts.length < 6) continue;
       const birth = Math.max(relEdges.get(e.id), revealAt.get(e.id) ?? -1e9);
@@ -821,7 +845,7 @@ export function createGraph(container, {
     checkLevel();
     invalidate(true);
   }
-  function zoomTo(z, { anchor = null, to = null, dur = 380 } = {}) {
+  function zoomTo(z, { anchor = null, to = null, rot = null, dur = 380 } = {}) {
     markInteract();
     z = clamp(z, ZMIN, ZMAX);
     view.tween = null; view.velX = view.velY = 0; view.rotVel = 0;
@@ -833,6 +857,7 @@ export function createGraph(container, {
       if (!isHelixTarget()) { const [a, b] = camXRange(z); target.x = clamp(target.x, a, b); }
     }
     if (reduced) {
+      if (rot != null) { view.rot = rot; dirty.edges = dirty.guides = true; }
       if (target) {
         view.zoom = z;
         view.camY = view.camYTarget = target.y;
@@ -847,7 +872,7 @@ export function createGraph(container, {
       const cx = view.camX * (1 - view.m);
       aw = { x: cx + (anchor.x - view.w / 2) * wpp0, y: view.camY - (anchor.y - view.h / 2) * wpp0 / Math.max(0.2, cosE) };
     }
-    view.ztween = { start: clock(), dur, z0: view.zoom, z1: z, anchor, aw, x0: view.camX, y0: view.camY, target };
+    view.ztween = { start: clock(), dur, z0: view.zoom, z1: z, anchor, aw, x0: view.camX, y0: view.camY, target, rot0: view.rot, rot1: rot };
     invalidate(true);
   }
   function stepZoomTween() {
@@ -855,6 +880,7 @@ export function createGraph(container, {
     if (!tw) return false;
     const u = clamp((clock() - tw.start) / tw.dur, 0, 1), k = easeInOut(u);
     view.zoom = Math.exp(Math.log(tw.z0) + (Math.log(tw.z1) - Math.log(tw.z0)) * k);
+    if (tw.rot1 != null) { view.rot = tw.rot0 + (tw.rot1 - tw.rot0) * k; dirty.edges = dirty.guides = true; }
     if (tw.target) {
       view.camY = view.camYTarget = tw.y0 + (tw.target.y - tw.y0) * k;
       if (!isHelixTarget()) view.camX = view.camXTarget = tw.x0 + (tw.target.x - tw.x0) * k;
@@ -894,12 +920,45 @@ export function createGraph(container, {
     return best;
   }
 
+  const CARD_ROOM = { w: 306, h: 270 }; // a selected card with its buttons, and its gap to the marker
+
+  /**
+   * Where the helix has to stand so that a picked item is in front, in view and has room for its
+   * name or card at zoom z. A marker on the near side of a ring is drawn lower than the axis at its
+   * height, so the camera height allows for that.
+   */
+  function helixView(id, z, card) {
+    const hp = hPlaces.get(id);
+    if (!hp) return null;
+    const f = free(), right = f.x1 - rulerPad(), wpp = worldPerPx(z), at = hp.a - view.rot;
+    let rot = view.rot;
+    if (hp.r > 1) {
+      const x = (f.x0 + right) / 2 + (hp.r * Math.cos(at)) / wpp, room = card ? CARD_ROOM.w : 180;
+      const fits = Math.sin(at) > 0.25 && x > f.x0 + 30 && x < right - 30 && (x + room < right || x - room > f.x0);
+      // Otherwise a little left of the middle, so that marker and card together stand in it.
+      const left = Math.min(140, (right - f.x0) * 0.22);
+      if (!fits) rot += shortAngle(hp.a - Math.acos(clamp((-left * wpp) / hp.r, -0.8, 0.8)) - view.rot);
+    }
+    const near = hp.r > 1 ? hp.r * Math.sin(hp.a - rot) : 0;
+    return { to: { x: 0, y: hp.y - near * Math.tan(elevNow()) - (card ? 90 * wpp : 0) }, rot };
+  }
+
   function zoomToLevel(levelId) {
     const z = LEVEL_ZOOM[levelId];
     if (!z) return;
-    const sel = selectionAnchor();
+    const last = [...selection].pop(), e = last && edges.get(last), card = levelId === 'detail';
+    if (last && !e && isHelixTarget() && (card || levelId === 'claims')) {
+      const v = helixView(last, z, card);
+      if (v) { zoomTo(z, v); return; }
+    }
+    let sel = selectionAnchor();
+    // The card needs room beside its marker: an item too near an edge moves to the middle.
+    if (sel && card) {
+      const f = free(), right = f.x1 - rulerPad();
+      const beside = isHelixTarget() || sel.x + CARD_ROOM.w < right || sel.x - CARD_ROOM.w > f.x0;
+      if (!beside || sel.y + CARD_ROOM.h > f.y1 || sel.y < Math.max(52, f.y0) + 40) sel = null;
+    }
     if (sel || z <= view.zoom * 1.05) { zoomTo(z, { anchor: sel || freeCentre() }); return; }
-    const last = [...selection].pop(), e = last && edges.get(last);
     const ids = e ? [e.from, e.to] : last && places.has(last) ? [last] : [];
     if (!ids.length) { const it = itemNearCentre(); if (it) ids.push(it.id); }
     if (!ids.length) { zoomTo(z, { anchor: freeCentre() }); return; }
@@ -917,9 +976,8 @@ export function createGraph(container, {
     const f = free();
     const fw = Math.max(200, f.x1 - f.x0 - 80), fh = Math.max(200, f.y1 - f.y0 - 110);
     if (isHelixTarget()) {
-      const z = clamp(fh * visHNow() / (view.h * (HELIX.H + 180)), ZMIN, 1.15);
       view.rotVel = 0;
-      zoomTo(z, { to: { x: 0, y: -HELIX.H / 2 + 20 } });
+      zoomTo(helixFitZoom(), { to: { x: 0, y: -HELIX.H / 2 + 10 } });
       return;
     }
     let best = null;
@@ -1024,6 +1082,12 @@ export function createGraph(container, {
       busy = true; viewVersion++;
     } else view.camY = view.camYTarget;
 
+    const shiftTo = shiftTarget();
+    if (Math.abs(shiftTo - view.shift) > 0.4) {
+      view.shift = reduced ? shiftTo : view.shift + (shiftTo - view.shift) * (1 - Math.exp(-dt * 12));
+      busy = true; viewVersion++;
+    } else view.shift = shiftTo;
+
     updateCamera();
 
     if (dirty.fold) { refold(); dirty.fold = false; }
@@ -1047,6 +1111,7 @@ export function createGraph(container, {
 
     renderer.render(scene, camera);
     renderLabels();
+    if (labels.moving) busy = true;
     const zk = `${view.zoom.toFixed(3)}|${view.level}`;
     if (zk !== lastZoomSent) { lastZoomSent = zk; onZoom({ z: view.zoom, level: view.level }); }
     if (busy) invalidate();
@@ -1139,17 +1204,16 @@ export function createGraph(container, {
     get clusters() { return clusters; }, get rounds() { return rounds; }, get insets() { return insets; },
     get morph() { return view.m; },
     get recent() { return recentSet(clock()); },
-    view, clock, markK, edgeShown, screenOf, bubbleScreen, axisPx, edgeScreen, edgeMidPx, notes, obstacles,
+    view, clock, markK, rulerPad, pxPerUnit: () => 1 / worldPerPx(), edgeShown, screenOf, bubbleScreen, axisPx, edgeScreen, edgeMidPx, notes, obstacles,
     birth: (id) => relNodes.get(id) ?? null,
     pulsed: (id) => { if (pulses.has(id)) { pulses.delete(id); return true; } return false; },
   };
   function renderLabels() {
     const a = annotate(ctx);
-    const rulerPad = methodOf(settings).axis.kind === 'stages' ? 124 : 64;
     labels.render({
-      cands: a.cands, verbs: a.verbs, ruler: { x: view.w - insets.right - rulerPad, ticks: a.ticks },
+      cands: a.cands, verbs: a.verbs, ruler: { x: view.w - insets.right - rulerPad(), ticks: a.ticks },
       size: { w: view.w, h: view.h }, obstacles: a.obstacles, brackets: a.brackets, pulse: a.pulse,
-      top: insets.top,
+      top: insets.top, ease: !reduced,
     });
   }
   const pick = (x, y) => pickAt(ctx, x, y);
@@ -1191,7 +1255,8 @@ export function createGraph(container, {
       if (!hp) return;
       const q = screenOf(nid);
       const atBack = hp.r > 1 && Math.sin(hp.a - view.rot) < 0.05;
-      const covered = q && (q.x > f.x1 - 24 || q.x < f.x0 + 24);
+      const x = q && q.x + (shiftTarget() - view.shift) * view.m; // where it stands once the axis has settled
+      const covered = q && (x > f.x1 - 24 || x < f.x0 + 24);
       const rot1 = atBack || covered ? view.rot + shortAngle(hp.a - FRONT_VIEW - view.rot) : view.rot;
       const pb = e && !places.has(id) ? hPlaces.get(e.to) : null;
       const yc = pb ? (hp.y + pb.y) / 2 : hp.y;
@@ -1308,6 +1373,7 @@ export function createGraph(container, {
       if (view.morphAnim) { view.m = view.morphAnim.to; view.camY = view.camYTarget = view.morphAnim.y1; view.morphAnim = null; }
       if (view.ztween) {
         const tw = view.ztween; view.ztween = null;
+        if (tw.rot1 != null) view.rot = tw.rot1;
         if (tw.target) { view.zoom = tw.z1; view.camY = view.camYTarget = tw.target.y; if (!isHelixTarget()) view.camX = view.camXTarget = tw.target.x; }
         else zoomNow(tw.z1, tw.anchor);
         checkLevel();

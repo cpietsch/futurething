@@ -15,7 +15,7 @@ import { methodOf, draftStatus } from '../shared/methods/index.js';
 import { AgentRun, agentAuthor, countLabel } from './agents.js';
 import { systemPrompt, userPrompt } from './prompts.js';
 import { serverMethod, DEFAULT_EXTRA } from './methods/index.js';
-import { runAction } from './actions.js';
+import { FULL, runAction } from './actions.js';
 
 const ORCH = agentAuthor('orchestrator');
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
@@ -68,8 +68,8 @@ export class Orchestrator {
     return this.upsert(m);
   }
 
-  personMessage({ text, selection = [], actor, round }) {
-    return this.upsert({ id: shortId('m'), role: 'person', author: actor, text, selection, contributions: [], round, at: nowIso() });
+  personMessage({ text, selection = [], actor, round, clientId }) {
+    return this.upsert({ id: shortId('m'), ...(clientId ? { clientId } : {}), role: 'person', author: actor, text, selection, contributions: [], round, at: nowIso() });
   }
 
   nextRound() {
@@ -81,6 +81,7 @@ export class Orchestrator {
   // Person message: show it, seed the idea, start a round.
 
   async send({ text, selection = [], actor, clientId } = {}) {
+    if (this.store.full) { this.emit(S2C.error, { message: FULL, clientId }); return; }
     // A message about one link is a challenge to that link (concept: "Our local branch has a
     // sewing machine…"): mark it contested, let the Critic name the premise and offer Compare.
     // It does not set the whole map in motion, so the round in progress keeps going.
@@ -88,7 +89,7 @@ export class Orchestrator {
       return runAction(this, { kind: 'object', target: selection[0], params: { text, fromChat: true }, actor, clientId });
     }
     const round = this.nextRound();
-    const msg = this.personMessage({ text, selection, actor, round });
+    const msg = this.personMessage({ text, selection, actor, round, clientId });
     const isFirst = !this.store.node('idea');
     if (isFirst) {
       this.metrics = { sentAt: Date.now(), firstContributionMs: null, firstDraftMs: null };
@@ -131,26 +132,27 @@ export class Orchestrator {
   /** Context for prompts: idea text, settings, map summary around the focus. */
   userFor({ question, task, target, extra, limit, focus = [], links }) {
     return userPrompt({
-      idea: this.store.node('idea')?.text, settings: this.store.settings, question, task, target, extra, limit, links,
+      idea: clip(this.store.node('idea')?.text, 600), settings: this.store.settings, question, task, target, extra, limit, links,
       map: this.store.summary({ focus, limit: 40 }),
     });
   }
 
   describe(id) {
+    const T = 600; // a person may write a longer claim; its start says what it is about
     const n = this.store.node(id);
     if (n) {
       const axis = this.method.axis;
       const where = axis.kind === 'stages' ? (Number.isInteger(n.stage) ? ` (stage ${n.stage}: ${axis.stops[n.stage]})` : '') : (n.year ? ` (${n.year})` : '');
-      return `${id} [${n.type}] ${n.text}${where}`;
+      return `${id} [${n.type}] ${clip(n.text, T)}${where}`;
     }
     const e = this.store.edge(id);
-    if (e) return `${id} link: "${this.store.node(e.from)?.text}" -${e.verb}-> "${this.store.node(e.to)?.text}"${e.because ? ` | because: ${e.because}` : ''}`;
+    if (e) return `${id} link: "${clip(this.store.node(e.from)?.text, T)}" -${e.verb}-> "${clip(this.store.node(e.to)?.text, T)}"${e.because ? ` | because: ${clip(e.because, T)}` : ''}`;
     return id;
   }
 
   linkLine(e) {
     const t = (id) => clip(this.store.node(id)?.text || id, 80);
-    return `${e.id}: ${e.from} "${t(e.from)}" -${e.verb}-> ${e.to} "${t(e.to)}" | because: ${e.because || ''} | assumes: ${(e.assumptions || []).join(',') || 'none'}`;
+    return `${e.id}: ${e.from} "${t(e.from)}" -${e.verb}-> ${e.to} "${t(e.to)}" | because: ${clip(e.because, 300)} | assumes: ${(e.assumptions || []).slice(0, 12).join(',') || 'none'}`;
   }
 
   /**
@@ -299,7 +301,8 @@ export class Orchestrator {
     const focusIds = this.stepFocus(st, R);
     const ctx = { settings: this.store.settings, method: this.method, focus: focusIds, round: R };
     const ask = typeof st.ask === 'function' ? st.ask(ctx) : st.ask;
-    const extra = st.showFocus && focusIds.length ? [`FOCUS: ${focusIds.join(', ')}`] : [];
+    const shown = focusIds.filter((id) => this.store.node(id) || this.store.edge(id)).slice(0, 20);
+    const extra = st.showFocus && shown.length ? [`FOCUS: ${shown.join(', ')}`] : [];
     const question = st.useFrame ? (R.frame || R.question) : R.question;
     const run = await this.runAgent({ ...common, focusIds, task: st.task, limit: st.limit, user: this.userFor({ question, focus: focusIds, limit: st.limit, task: ask, extra }) });
     if (st.task === 'orchestrator:frame' && run?.said) R.frame = run.said;
@@ -317,7 +320,9 @@ export class Orchestrator {
     if (!ids.length) return;
     ids.forEach((id) => this.critiqued.add(id));
     const links = ids.map((id) => this.linkLine(this.store.edge(id)));
-    await this.runAgent({ ...common, task: 'critic:links', user: this.userFor({ question: R.frame || R.question, focus: ids, limit: 3, links, task: 'Find the tacit premises of these new LINKS (2-3), and at most one challenge.' }) });
+    const run = await this.runAgent({ ...common, task: 'critic:links', user: this.userFor({ question: R.frame || R.question, focus: ids, limit: 3, links, task: 'Find the tacit premises of these new LINKS (2-3), and at most one challenge.' }) });
+    // A failed read is no read: leave these links for the round's last pass.
+    if (run?.message.state === 'error') ids.forEach((id) => this.critiqued.delete(id));
   }
 
   /**
@@ -376,11 +381,13 @@ export class Orchestrator {
         system: systemPrompt('summary', this.store.settings),
         user: this.userFor({ question: R.frame || R.question, focus: ids.slice(0, 20), task: 'Summarise this round for the group.' }),
         onLine: (l) => readSummaryLine(l, parts, suggestions),
+        rescue: (text) => salvageSummary(text, parts),
       });
       if (res.error) this.log.warn?.('[orchestrator] summary failed:', res.error);
       else if (!parts.say && !salvageSummary(res.text, parts)) this.log.warn?.('[orchestrator] summary had no say line:', clip(res.text || '', 300));
     }
     if (R.ctl.signal.aborted) return;
+    for (const k of Object.keys(parts)) parts[k] = clip(parts[k], 300);
     const counts = {};
     for (const id of ids) { const t = this.store.node(id).type; counts[t] = (counts[t] || 0) + 1; }
     if (!parts.say) parts.say = ids.length ? `Added ${Object.entries(counts).map(([t, k]) => countLabel(k, t, this.method)).join(', ')}.` : 'Nothing new this round.';
@@ -426,10 +433,14 @@ export class Orchestrator {
   /** The live main assumption the most links rest on (contested and inferred ones first). */
   mostLeanedOn() {
     let best = null, bestScore = 0;
+    const leaning = new Map(); // assumption -> links that name it
+    for (const e of this.store.edges.values()) {
+      if (!live(e)) continue;
+      for (const id of new Set([...(e.assumptions || []), ...(e.verb === 'rests_on' ? [e.to] : [])])) leaning.set(id, (leaning.get(id) || 0) + 1);
+    }
     for (const n of this.store.nodes.values()) {
       if (n.type !== 'assumption' || !live(n) || n.branch !== 'main') continue;
-      let score = 0;
-      for (const e of this.store.edges.values()) if (live(e) && ((e.assumptions || []).includes(n.id) || (e.verb === 'rests_on' && e.to === n.id))) score++;
+      let score = leaning.get(n.id) || 0;
       if (n.status === 'contested') score += 3;
       if (n.inferred) score += 1;
       if (score > bestScore) { best = n; bestScore = score; }
@@ -477,7 +488,7 @@ export class Orchestrator {
     this.compareCtl?.abort();
   }
 
-  close() { this.abortAll('closed'); clearTimeout(this.draftTimer); }
+  close() { this.closed = true; this.abortAll('closed'); clearTimeout(this.draftTimer); }
 
   // ------------------------------------------------------------------------------------------
   // Metrics: first contribution and first draft, measured from the first send.

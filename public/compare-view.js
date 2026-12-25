@@ -8,7 +8,8 @@ const GROUPS = [
   { key: 'review', title: 'Needs review', rule: 'Depends on it, but also has another cause.' },
   { key: 'fails', title: 'No longer follows', rule: 'Depends only on the changed assumption.' },
 ];
-const STATE_TEXT = { walking: 'Walking the graph…', regenerating: 'Regenerating under the new assumption…', ready: 'Ready' };
+const STATE_TEXT = { walking: 'Finding what depends on it…', regenerating: 'Rewriting the affected claims under the change…', ready: 'Ready. Choose what to keep.' };
+const KEPT_TEXT = { original: 'You kept the original', variant: 'You kept the change', both: 'You kept both' };
 
 /**
  * @param {HTMLElement} mapEl
@@ -48,8 +49,10 @@ export function createCompareView(mapEl, o) {
     if (sig === lastSig) return;
     lastSig = sig;
     // remember in-progress text before rebuilding
-    for (const t of el.querySelectorAll('textarea[data-for]')) openForms.set(t.dataset.for, t.value);
+    for (const t of el.querySelectorAll('textarea[data-for]')) if (openForms.has(t.dataset.for)) openForms.set(t.dataset.for, t.value);
     const scrollTop = el.querySelector('.panel-body')?.scrollTop || 0;
+    const at = document.activeElement?.closest?.('textarea[data-for]');
+    const cursor = at && el.contains(at) ? { id: at.dataset.for, from: at.selectionStart, to: at.selectionEnd } : null;
 
     const changedId = c.changed || b.changed;
     const original = store.item(changedId)?.text || 'the original assumption';
@@ -57,17 +60,19 @@ export function createCompareView(mapEl, o) {
     clear(el);
     el.dataset.state = c.state || 'walking';
     el.append(h('div', { class: 'panel-head compare-head' },
+      h('button', { type: 'button', class: 'btn-text panel-back', 'data-testid': 'compare-close', onclick: () => o.onClose() }, '← Back to the map'),
       h('div', { class: 'panel-title' },
-        h('span', { class: 'mono dim' }, `Compare${b.label ? ' · ' + b.label : ''}`),
+        h('h2', {}, 'What changes with this assumption?'),
         h('div', { class: 'cmp-change', 'data-testid': 'compare-change' },
           h('div', { class: 'cmp-diff-row is-from' }, h('span', { class: 'cmp-lbl mono' }, 'was'), h('s', {}, original)),
           h('div', { class: 'cmp-diff-row is-to' }, h('span', { class: 'cmp-lbl mono' }, 'now'), h('span', {}, replacement))),
         h('div', { class: 'cmp-state mono dim', 'data-testid': 'compare-state', 'aria-live': 'polite' },
-          b.resolved ? `Kept ${b.resolved}` : STATE_TEXT[c.state] || c.state || '')),
-      h('button', { type: 'button', class: 'btn-text', 'data-testid': 'compare-close', onclick: () => o.onClose() }, 'Close')));
+          b.resolved ? KEPT_TEXT[b.resolved] || `Kept ${b.resolved}` : c.stopped ? 'Stopped before every claim was rewritten' : STATE_TEXT[c.state] || c.state || ''))));
 
     const body = h('div', { class: 'panel-body' });
-    const cols = h('div', { class: 'cmp-cols' });
+    // A group with nothing in it steps back, so the claims get the width.
+    const settled = c.state !== 'walking';
+    const cols = h('div', { class: 'cmp-cols', style: `--cols:${GROUPS.map((g) => (settled && !items(c.groups?.[g.key]).length ? 'minmax(150px, .4fr)' : 'minmax(0, 1fr)')).join(' ')}` });
     for (const g of GROUPS) {
       const list = items(c.groups?.[g.key]);
       cols.append(h('div', { class: `cmp-col ${g.key}`, 'data-testid': `compare-${g.key}` },
@@ -77,21 +82,23 @@ export function createCompareView(mapEl, o) {
     }
     body.append(cols);
     const regen = items(c.regenerated);
-    body.append(h('div', { class: 'cmp-col regen', style: 'margin-top:26px', 'data-testid': 'compare-regenerated' },
+    body.append(h('div', { class: 'cmp-col regen', 'data-testid': 'compare-regenerated' },
       h('h3', {}, h('span', {}, `Under “${truncate(replacement, 60)}”`), h('span', { class: 'dim' }, String(regen.length))),
-      h('p', { class: 'rule' }, 'Regenerated only for the last two groups. Nothing is replaced until you choose.'),
-      h('ol', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px' },
-        regen.length ? regen.map((it) => card(it, true, c.pairs)) : h('li', { class: 'mono dim' }, c.state === 'ready' ? 'No new items' : 'Waiting for the first regenerated item…'))));
+      h('p', { class: 'rule' }, 'Rewritten only for the last two groups. Nothing is replaced until you choose.'),
+      h('ol', {},
+        regen.length ? regen.map((it) => card(it, true, c.pairs)) : h('li', { class: 'mono dim' }, c.state === 'ready' ? 'No new items' : 'Waiting for the first rewritten claim…'))));
     el.append(body);
     body.scrollTop = scrollTop;
 
     const done = !!b.resolved;
     const keep = (k) => () => o.onKeep(branchId, k);
     el.append(h('div', { class: 'cmp-foot' },
-      h('button', { type: 'button', class: 'btn-text', disabled: done, 'data-testid': 'keep-original', onclick: keep('original') }, 'Keep original'),
-      h('button', { type: 'button', class: 'btn-text', disabled: done, 'data-testid': 'keep-variant', onclick: keep('variant') }, 'Keep variant'),
       h('button', { type: 'button', class: 'btn-primary', disabled: done, 'data-testid': 'keep-both', onclick: keep('both') }, 'Keep both'),
+      h('button', { type: 'button', class: 'btn-text', disabled: done, 'data-testid': 'keep-original', onclick: keep('original') }, 'Keep the original'),
+      h('button', { type: 'button', class: 'btn-text', disabled: done, 'data-testid': 'keep-variant', onclick: keep('variant') }, 'Keep the change'),
       h('span', { class: 'note mono dim' }, done ? 'Both versions stay in the history.' : 'Nothing is deleted. The other version stays in replay.')));
+    const again = cursor && [...body.querySelectorAll('textarea[data-for]')].find((t) => t.dataset.for === cursor.id);
+    if (again) { again.focus({ preventScroll: true }); again.setSelectionRange(cursor.from, cursor.to); }
   }
 
   /** pairs (server extension): original id -> regenerated id, shown as "under the change" / "instead of". */
@@ -111,7 +118,7 @@ export function createCompareView(mapEl, o) {
         h('button', { type: 'button', onclick: () => o.onSelect(it.id) }, 'Select'),
         h('button', { type: 'button', 'aria-expanded': String(formOpen), onclick: () => { if (formOpen) openForms.delete(it.id); else openForms.set(it.id, ''); lastSig = ''; render(); } }, 'Challenge')));
     if (formOpen) {
-      const t = h('textarea', { 'data-for': it.id, rows: 2, placeholder: 'I don’t think that follows, because…', 'aria-label': 'Objection' });
+      const t = h('textarea', { 'data-for': it.id, rows: 2, maxlength: 2000, placeholder: 'I don’t think that follows, because…', 'aria-label': 'Objection' });
       t.value = openForms.get(it.id) || '';
       li.append(t, h('div', {}, h('button', { type: 'button', class: 'btn-small', onclick: () => {
         if (!t.value.trim()) return t.focus();
@@ -129,5 +136,14 @@ export function createCompareView(mapEl, o) {
     return h('p', { class: 'because' }, h('span', { class: 'mono dim' }, isNew ? 'instead of  ' : 'under the change  '), o2.text);
   }
 
-  return { open, close, render, get isOpen() { return !!el; }, get branch() { return branchId; } };
+  /** Put a refused objection back into its card. */
+  function restore(id, text) {
+    const open = [...(el?.querySelectorAll('textarea[data-for]') || [])].find((t) => t.dataset.for === id);
+    if (open) open.value = [text, open.value.trim()].filter(Boolean).join(' '); // render() reads it from there
+    openForms.set(id, open ? open.value : text);
+    lastSig = '';
+    render();
+  }
+
+  return { open, close, render, restore, get isOpen() { return !!el; }, get branch() { return branchId; } };
 }

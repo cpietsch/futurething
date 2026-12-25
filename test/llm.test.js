@@ -164,6 +164,49 @@ test('the smart tier falls down its chain on 404 and on a stall, without waiting
   assert.equal(r.error, undefined);
 });
 
+test('a model that thinks aloud instead of writing lines is cut off and the next one answers', async (t) => {
+  const realFetch = globalThis.fetch;
+  const asked = [];
+  let sent = 0;
+  globalThis.fetch = async (url, init) => {
+    asked.push(JSON.parse(init.body).model);
+    if (asked.length > 1) return sseResponse(['{"t":"say","text":"from the next model"}\n']);
+    const chunks = Array.from({ length: 60 }, () => 'I need to respond in strict NDJSON and parse the links. ');
+    const res = sseResponse(chunks, { delayMs: 10 });
+    const count = new TransformStream({ transform(c, ctl) { sent++; ctl.enqueue(c); } });
+    return new Response(res.body.pipeThrough(count), { status: 200 });
+  };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const llm = createLLM({ mock: false, models: { smart: 'a/smart' }, fallbacks: { smart: ['b/next'] } });
+  const r = await llm.streamLines({ model: 'smart', system: 's', user: 'u' });
+  assert.deepEqual(asked, ['a/smart', 'b/next']);
+  assert.deepEqual(r.lines, [{ t: 'say', text: 'from the next model' }]);
+  assert.deepEqual(r.unusable, ['a/smart']);
+  assert.equal(r.model, 'b/next');
+  assert.equal(r.error, undefined);
+  assert.ok(sent < 30, `the rambling stream was dropped early (${sent} chunks read)`);
+});
+
+test('a short reply without lines also moves on; when no model writes one, the result says so', async (t) => {
+  const realFetch = globalThis.fetch;
+  let n = 0;
+  globalThis.fetch = async () => { n++; return sseResponse(['I will inspect the links and return only NDJSON.']); };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const llm = createLLM({ mock: false, models: { smart: 'a/smart' }, fallbacks: { smart: ['b/next'] } });
+  const r = await llm.streamLines({ model: 'smart', system: 's', user: 'u' });
+  assert.equal(n, 2);
+  assert.equal(r.empty, true);
+  assert.match(r.error, /no usable lines/);
+  // A caller that can read the text keeps it, and one that asked for prose gets it: no second call.
+  n = 0;
+  const kept = await llm.streamLines({ model: 'smart', system: 's', user: 'u', rescue: (text) => /inspect/.test(text) });
+  assert.equal(n, 1);
+  assert.equal(kept.error, undefined);
+  n = 0;
+  assert.match(await llm.complete({ system: 's', user: 'u' }), /inspect the links/);
+  assert.equal(n, 1);
+});
+
 test('default tiers start on the ultra-fast routers and end on standard deployments', () => {
   const llm = createLLM({ mock: false });
   const fast = llm.chainFor('fast');

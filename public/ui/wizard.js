@@ -26,6 +26,7 @@ function svgIcon(paths, size = 15) {
 const STEPS = [
   {
     id: 'method',
+    pane: 'chat', // on a narrow screen, the half of the app this step points at
     title: 'Choose how to think',
     body: 'Start by picking a method: Futures maps consequences and scenarios over time; Decision compares options and risks; Research weighs hypotheses against evidence.',
     tip: 'Once a session has started, switch methods from the menu beside the FutureThing name.',
@@ -40,6 +41,7 @@ const STEPS = [
   },
   {
     id: 'chat',
+    pane: 'chat',
     title: 'Start with one question',
     body: 'Type a “What if…” question, a decision, or a research prompt—or click a starter prompt. Multiple agents draft ideas, assumptions, and challenges in parallel.',
     tip: 'Select any node or link on the map to ask about it directly in chat.',
@@ -48,6 +50,7 @@ const STEPS = [
   },
   {
     id: 'views',
+    pane: 'map',
     title: 'Switch views & read in Outline',
     body: 'Toggle between the airy 3D Helix and the flat 2D Graph anytime. Open Outline for a searchable text view of every claim, or pause agents while you read.',
     tip: 'Shortcut: press V to toggle Helix / Graph.',
@@ -56,21 +59,23 @@ const STEPS = [
   },
   {
     id: 'zoom',
+    pane: 'map',
     title: 'Zoom by meaning, not just scale',
-    body: 'Zooming changes how much detail appears across four levels: Overview, Structure, Claims, and Detail cards. Drag to move around; hover the icons at the top left of the map for mouse and touch controls.',
+    body: 'Zooming changes how much detail appears across four levels: Overview, Structure, Claims, and Detail cards. Drag to turn or pan, scroll to move along the axis, and pinch or Ctrl+scroll to zoom.',
     tip: 'Shortcuts: 1–4 jump levels · + / − zoom · 0 fits the map.',
-    selector: () => document.querySelector('[data-testid=zoom-control]') || document.querySelector('[data-testid=map-hint]'),
+    selector: () => document.querySelector('[data-testid=zoom-control]'),
     icon: [['circle', { cx: '7', cy: '7', r: '4.5' }], ['path', { d: 'M10.3 10.3L14 14M7 5v4M5 7h4' }]],
   },
   {
     id: 'inspect',
+    pane: 'map',
     title: 'Challenge assumptions & Compare',
     body: 'Click any claim or link on the map to open its card. Expand it, critique it, raise an objection, star what matters, or run Compare to test changing one assumption side by side.',
     tip: 'Nothing is ever deleted—alternatives stay visible so you can keep original, variant, or both.',
     selector: () => {
       const ins = document.querySelector('[data-testid=inspector]');
       if (ins && !ins.hidden && ins.getBoundingClientRect().width > 0) return ins;
-      return document.querySelector('[data-testid=map-hint]') || document.querySelector('[data-testid=map]');
+      return document.querySelector('[data-testid=map]');
     },
     icon: [['path', { d: 'M8 2.5v11M4.5 5.5L2 8l2.5 2.5M11.5 5.5L14 8l-2.5 2.5' }]],
   },
@@ -84,7 +89,7 @@ function markTourDone() {
   try { localStorage.setItem(TOUR_KEY, '1'); } catch { /* private mode */ }
 }
 
-/** @param {{ onClose?: () => void }} [o] */
+/** @param {{ onClose?: () => void, onStep?: (step: object) => void }} [o] */
 export function createWizard(o = {}) {
   let layer = null;
   let spot = null;
@@ -164,6 +169,7 @@ export function createWizard(o = {}) {
   function renderStep() {
     if (!card) return;
     const step = STEPS[idx];
+    o.onStep?.(step);
     const isFirst = idx === 0;
     const isLast = idx === STEPS.length - 1;
     clear(card);

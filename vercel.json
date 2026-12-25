@@ -4,6 +4,7 @@
   "functions": {
     "api/run.js": {
       "maxDuration": 60,
+      "supportsCancellation": true,
       "includeFiles": "{server/**,shared/**}"
     }
   }

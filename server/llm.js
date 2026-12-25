@@ -6,6 +6,11 @@
 import { createMockLLM } from './mock-llm.js';
 
 const FIRST_TOKEN_MS = Number(process.env.FS_FIRST_TOKEN_MS) || 6000;
+// A model that has written this much before its first JSON object is thinking aloud, not answering.
+const PROSE_LIMIT = 160;
+// Backstop on what one call can cost, in characters. A first draft's prompts stay near 7000. The map
+// comes last in a prompt, so cutting the end drops the items furthest from the focus.
+export const MAX_PROMPT = 24000;
 const ENDPOINT = 'https://api.fireworks.ai/inference/v1/chat/completions';
 // Ultra-fast routers first: measured on an 8-item NDJSON reply, DeepSeek ultra-fast streams
 // ~1000 tok/s (0.9 s total) against ~170 tok/s for the standard deployment, and Kimi K3.1 Pro
@@ -15,7 +20,8 @@ export const DEFAULT_MODELS = {
   fast: process.env.FS_MODEL_FAST || DEEPSEEK_ULTRA,
   smart: process.env.FS_MODEL_SMART || 'accounts/fireworks/routers/kimi-k3p1-pro-ultrafast',
 };
-// Tried in order when a model is refused (404, 429, 5xx), unreachable, or silent past firstTokenMs.
+// Tried in order when a model is refused (404, 429, 5xx), unreachable, silent past firstTokenMs, or
+// answers without one usable line (Kimi sometimes writes its reasoning out instead of the NDJSON).
 export const DEFAULT_FALLBACKS = {
   fast: ['accounts/fireworks/models/deepseek-v4p1-flash'],
   smart: [DEEPSEEK_ULTRA, 'accounts/fireworks/models/glm-5p3'],
@@ -135,22 +141,28 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, fal
 
   /**
    * Stream one completion. Resolves (never rejects on abort) with
-   * { lines, ttftMs, ms, usage, aborted, bad, text, error? }.
+   * { lines, ttftMs, ms, usage, aborted, bad, text, unusable, error?, empty? }.
+   * unusable: models whose reply held no JSON line, so the next in the chain was asked;
+   * empty: true when none of them wrote one (error says so too).
+   * rescue(text): last chance to read a reply without a parsable line; return true to accept it.
+   * freeText: the caller wants prose, so a reply without lines is fine (complete()).
    */
-  async function streamLines({ model = 'fast', system, user, maxTokens = 700, temperature = 0.7, signal, onLine, agent, onText, firstTokenMs = FIRST_TOKEN_MS } = {}) {
+  async function streamLines({ model = 'fast', system, user, maxTokens = 700, temperature = 0.7, signal, onLine, agent, onText, firstTokenMs = FIRST_TOKEN_MS, rescue, freeText = false } = {}) {
     const t0 = performance.now();
     const lines = [];
     let ttftMs = null;
     let usage = null;
     let text = '';
-    const splitter = createLineSplitter((obj) => {
+    let bad = 0;
+    const unusable = [];
+    const newSplitter = () => createLineSplitter((obj) => {
       if (signal?.aborted) return;
       lines.push(obj);
       try { onLine?.(obj); } catch (e) { /* a consumer bug must not kill the stream */ console.error('[llm] onLine', e); }
     });
     const bodyFor = (m) => JSON.stringify({
       model: m,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      messages: [{ role: 'system', content: String(system ?? '').slice(0, MAX_PROMPT) }, { role: 'user', content: String(user ?? '').slice(0, MAX_PROMPT) }],
       max_tokens: maxTokens,
       temperature,
       stream: true,
@@ -158,6 +170,7 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, fal
       reasoning_effort: 'none',
     });
 
+    let splitter = newSplitter();
     let reasoning = 0;
     const chain = chainFor(model);
     let served = chain[0];
@@ -169,6 +182,7 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, fal
       // A stream that sends no content within firstTokenMs is stalled: abort it and retry once.
       const attemptCtl = new AbortController();
       let stalled = false;
+      let prose = false;
       const stallTimer = setTimeout(() => { if (ttftMs === null) { stalled = true; attemptCtl.abort(); } }, firstTokenMs);
       const sig = signal ? AbortSignal.any([signal, attemptCtl.signal]) : attemptCtl.signal;
       try {
@@ -200,14 +214,27 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, fal
             text += delta;
             onText?.(delta);
             splitter.push(delta);
+            // Do not wait for a model that thinks aloud while another can still answer.
+            if (!freeText && !last && !lines.length && splitter.stats.skippedChars > PROSE_LIMIT) { prose = true; break; }
           }
         }
         clearTimeout(stallTimer);
         if (stalled && !signal?.aborted) {
           if (!last) continue;
-          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: `no content within ${firstTokenMs}ms`, agent, model: served };
+          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: bad + splitter.stats.bad, text, unusable, error: `no content within ${firstTokenMs}ms`, agent, model: served };
         }
         splitter.end();
+        if (!freeText && !lines.length && !signal?.aborted && (prose || !rescue?.(text))) {
+          unusable.push(served);
+          bad += splitter.stats.bad;
+          if (!last) {
+            // Nothing was handed to the caller yet, so the next model can start from scratch.
+            attemptCtl.abort();
+            splitter = newSplitter(); ttftMs = null; text = '';
+            continue;
+          }
+          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad, text, unusable, error: 'the reply had no usable lines', empty: true, agent, model: served };
+        }
         break;
       } catch (e) {
         clearTimeout(stallTimer);
@@ -215,7 +242,7 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, fal
         if (stalled) {
           // A model that sits silent past firstTokenMs: move on to the next one in the chain.
           if (!last) continue;
-          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: `no content within ${firstTokenMs}ms${reasoning ? ' (model streamed reasoning)' : ''}`, agent, model: served };
+          return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: bad + splitter.stats.bad, text, unusable, error: `no content within ${firstTokenMs}ms${reasoning ? ' (model streamed reasoning)' : ''}`, agent, model: served };
         }
         if (e.name === 'AbortError') break;
         const retryable = e instanceof RetryableError || e.name === 'TypeError' || /fetch failed|ECONN|socket/i.test(e.message);
@@ -224,15 +251,15 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, fal
           if (chain[attempt + 1] === served) await sleep(250, signal);
           continue;
         }
-        return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: splitter.stats.bad, text, error: e.message, agent, model: served };
+        return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: false, bad: bad + splitter.stats.bad, text, unusable, error: e.message, agent, model: served };
       }
     }
-    return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: !!signal?.aborted, bad: splitter.stats.bad, text, agent, model: served };
+    return { lines, ttftMs, ms: Math.round(performance.now() - t0), usage, aborted: !!signal?.aborted, bad: bad + splitter.stats.bad, text, unusable, agent, model: served };
   }
 
   async function complete({ model = 'smart', system, user, maxTokens = 400, signal, temperature = 0.5 } = {}) {
     let out = '';
-    const r = await streamLines({ model, system, user, maxTokens, signal, temperature, onText: (d) => { out += d; } });
+    const r = await streamLines({ model, system, user, maxTokens, signal, temperature, freeText: true, onText: (d) => { out += d; } });
     if (r.error) throw new Error(r.error);
     return out;
   }

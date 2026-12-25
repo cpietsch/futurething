@@ -80,10 +80,10 @@ export function createOutline(mapEl, o) {
     countEl = h('p', { class: 'outline-count' });
     el.append(
       h('div', { class: 'panel-head outline-head' },
+        h('button', { type: 'button', class: 'btn-text panel-back', onclick: () => o.onClose() }, '← Back to the map'),
         h('div', { class: 'panel-title' },
-          h('span', { class: 'mono dim' }, `Outline · ${m.name}`),
-          countEl),
-        h('button', { type: 'button', class: 'btn-text', onclick: () => o.onClose() }, 'Back to the map')),
+          h('h2', {}, `Outline · ${m.name}`),
+          countEl)),
       h('div', { class: 'outline-toolbar' }, searchEl, filterRow));
 
     bodyEl = h('div', { class: 'panel-body' });
@@ -99,8 +99,8 @@ export function createOutline(mapEl, o) {
     lastSeq = s.seq; lastSel = sel; lastMethod = m.id;
     if (!bodyEl || !searchEl) buildShell(m);
     else {
-      const eyebrow = el.querySelector('.panel-title .mono');
-      if (eyebrow) eyebrow.textContent = `Outline · ${m.name}`;
+      const title = el.querySelector('.panel-title h2');
+      if (title) title.textContent = `Outline · ${m.name}`;
     }
     renderList();
   }
@@ -146,7 +146,7 @@ export function createOutline(mapEl, o) {
     }
     if (!drawn) {
       listEl.append(h('div', { class: 'outline-empty mono dim' },
-        nodes.length ? 'No claims match this filter.' : 'No claims yet—start by asking a question in chat.'));
+        nodes.length ? 'No claims match this filter.' : 'No claims yet. Ask a question in the chat to start.'));
     }
     bodyEl.append(listEl);
     bodyEl.scrollTop = scrollTop;
@@ -167,7 +167,7 @@ export function createOutline(mapEl, o) {
       out.length || n.source ? h('ul', { class: 'ol-rels' },
         n.source ? h('li', {}, h('span', { class: 'verb' }, 'source '), n.source.publisher || '',
           n.source.passage ? ` — “${n.source.passage}”` : '',
-          n.source.url ? [' ', h('a', { href: n.source.url, target: '_blank', rel: 'noopener noreferrer', class: 'dim' }, 'link')] : '') : null,
+          /^https?:/i.test(n.source.url) ? [' ', h('a', { href: n.source.url, target: '_blank', rel: 'noopener noreferrer', class: 'dim' }, 'link')] : '') : null,
         out.map((e) => h('li', { 'data-testid': 'outline-edge', 'data-id': e.id, class: e.status === 'superseded' ? 'superseded' : '' },
           h('button', { type: 'button', class: 'verb', onclick: () => o.onSelect(e.id), style: 'text-decoration:none' }, VERB_LABEL[e.verb] || e.verb), ' ',
           h('button', { type: 'button', onclick: () => o.onSelect(e.to) }, store.item(e.to)?.text || e.to),

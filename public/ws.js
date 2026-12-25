@@ -3,20 +3,30 @@
 import { C2S, S2C, shortId } from '/shared/protocol.js';
 
 const SESSION_KEY_PREFIX = 'ft-session:';
+// Close codes from server/index.js: the page's address is not the server's, the passcode is missing
+// or old, this copy is not open, or it has no room right now (the reason says why).
+const CLOSE_ORIGIN = 4400;
+const CLOSE_PASSCODE = 4401;
+const CLOSE_REFUSED = 4403;
+const CLOSE_BUSY = 1013;
+const WRONG_ORIGIN = 'The address of this page is not the one the server knows. If you run it behind a proxy, pass on the Host header.';
 const isValidSession = (id) => typeof id === 'string' && /^s_[a-z0-9]{4,24}$/.test(id);
 const isValidPerson = (id) => typeof id === 'string' && /^p_[a-z0-9]{4,24}$/.test(id);
 
 /**
  * @param {{ onMessage: (msg: object) => void, onState: (s: 'connecting'|'open'|'closed') => void,
- *           hello: () => object, snapshot?: () => object }} opts
+ *           hello: () => object, snapshot?: () => object,
+ *           onLocked?: (info: { access: 'passcode'|'closed', reason?: string }) => Promise<void> }} opts
+ *   onLocked: the server wants a passcode; resolves when this browser has signed in
  */
-export function connect({ onMessage, onState, hello, snapshot }) {
+export function connect({ onMessage, onState, hello, snapshot, onLocked = () => new Promise(() => {}) }) {
   const queue = [];
   let mode = 'probing'; // 'probing' | 'ws' | 'sse'
   let closed = false;
 
   // WebSocket state
   let sock = null;
+  let welcomed = false; // until then the server may still refuse this connection, and drop what it was sent
   let delay = 250;
   let timer = null;
 
@@ -28,28 +38,47 @@ export function connect({ onMessage, onState, hello, snapshot }) {
   const activeCtls = new Set();
   let saveTimer = null;
 
+  /** What the server says about this visitor: its transport, and whether a passcode is needed. */
+  const health = () => fetch('/api/health', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+
+  /** Ask for the passcode if the server still wants one (another tab may have signed in). True when it was asked. */
+  async function unlock(info) {
+    const now = info || await health();
+    if (!now || now.access === 'ok') return false;
+    await onLocked(now);
+    return true;
+  }
+
   function rawWs(obj) { sock.send(JSON.stringify(obj)); }
 
   function openWs() {
     mode = 'ws';
     onState('connecting');
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    welcomed = false;
     sock = new WebSocket(`${proto}//${location.host}/ws`);
-    sock.addEventListener('open', () => {
-      delay = 250;
-      onState('open');
-      rawWs({ t: C2S.hello, ...hello() });
-      while (queue.length && sock.readyState === WebSocket.OPEN) rawWs(queue.shift());
-    });
+    sock.addEventListener('open', () => rawWs({ t: C2S.hello, ...hello() }));
     sock.addEventListener('message', (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { console.warn('[ws] bad frame'); return; }
       onMessage(msg);
+      if (msg.t !== S2C.welcome || welcomed) return;
+      welcomed = true;
+      delay = 250;
+      onState('open');
+      while (queue.length && sock.readyState === WebSocket.OPEN) rawWs(queue.shift());
     });
-    sock.addEventListener('close', () => {
+    sock.addEventListener('close', async (ev) => {
+      welcomed = false;
       onState('closed');
       if (closed) return;
-      timer = setTimeout(openWs, delay);
+      if (ev.code === CLOSE_ORIGIN) await onLocked({ access: 'closed', reason: WRONG_ORIGIN });
+      if (ev.code === CLOSE_BUSY) onMessage({ t: S2C.error, message: `${ev.reason || 'The server is busy.'} Trying again.`, opId: 'busy' });
+      if (ev.code === CLOSE_PASSCODE || ev.code === CLOSE_REFUSED) {
+        if (await unlock()) delay = 250; // signed in just now: go on at once
+        if (closed) return;
+      }
+      timer = setTimeout(openWs, delay * (0.5 + Math.random())); // a whole class must not come back in step
       delay = Math.min(delay * 2, 5000);
     });
     sock.addEventListener('error', () => { /* close follows */ });
@@ -113,6 +142,29 @@ export function connect({ onMessage, onState, hello, snapshot }) {
     while (queue.length) sendSse(queue.shift());
   }
 
+  /** One request with the map as it is now: the server keeps nothing between requests. */
+  function post(frame, signal) {
+    const cur = snapshot ? snapshot() : {};
+    return fetch('/api/run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        session: sseSession,
+        you: sseYou,
+        snapshot: {
+          seq: sseSeq,
+          settings: cur.settings || {},
+          nodes: cur.nodes || [],
+          edges: cur.edges || [],
+          branches: cur.branches || [],
+        },
+        round: Math.max(0, ...(cur.messages || []).map((m) => m.round || 0)),
+        request: frame,
+      }),
+      signal,
+    });
+  }
+
   async function sendSse(frame) {
     if (!frame || frame.t === C2S.presence) return;
     if (frame.t === C2S.send || frame.t === C2S.pause || (frame.t === C2S.op && frame.op?.type === 'set_settings' && frame.op.patch?.paused === true)) {
@@ -120,33 +172,20 @@ export function connect({ onMessage, onState, hello, snapshot }) {
       activeRoundCtl = null;
     }
 
-    const cur = snapshot ? snapshot() : { seq: sseSeq, settings: {}, nodes: [], edges: [], branches: [], messages: [] };
     const ctl = new AbortController();
     activeCtls.add(ctl);
     if (frame.t === C2S.send) activeRoundCtl = ctl;
 
     try {
-      const res = await fetch('/api/run', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          session: sseSession,
-          you: sseYou,
-          snapshot: {
-            seq: sseSeq,
-            settings: cur.settings || {},
-            nodes: cur.nodes || [],
-            edges: cur.edges || [],
-            branches: cur.branches || [],
-          },
-          messages: cur.messages || [],
-          request: frame,
-        }),
-        signal: ctl.signal,
-      });
+      let res = await post(frame, ctl.signal);
+      if (res.status === 401) { // the cookie ran out, or the passcode changed: ask, then send it again
+        await unlock();
+        res = await post(frame, ctl.signal);
+      }
 
       if (!res.ok || !res.body) {
-        onMessage({ t: S2C.error, message: `request failed (${res.status})`, clientId: frame.clientId, opId: frame.opId });
+        const why = await res.json().catch(() => null);
+        onMessage({ t: S2C.error, message: why?.error || `request failed (${res.status})`, clientId: frame.clientId, opId: frame.opId });
         return;
       }
 
@@ -200,7 +239,7 @@ export function connect({ onMessage, onState, hello, snapshot }) {
 
   function send(obj) {
     if (mode === 'ws') {
-      if (sock && sock.readyState === WebSocket.OPEN) rawWs(obj); else queue.push(obj);
+      if (welcomed && sock.readyState === WebSocket.OPEN) rawWs(obj); else queue.push(obj);
     } else if (mode === 'sse') {
       sendSse(obj);
     } else {
@@ -209,7 +248,7 @@ export function connect({ onMessage, onState, hello, snapshot }) {
   }
 
   function rehello() {
-    if (mode === 'ws' && sock && sock.readyState === WebSocket.OPEN) rawWs({ t: C2S.hello, ...hello() });
+    if (mode === 'ws' && welcomed && sock.readyState === WebSocket.OPEN) rawWs({ t: C2S.hello, ...hello() });
   }
 
   function close() {
@@ -223,14 +262,12 @@ export function connect({ onMessage, onState, hello, snapshot }) {
   }
 
   onState('connecting');
-  fetch('/api/health', { cache: 'no-store' })
-    .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null)
-    .then((info) => {
-      if (closed) return;
-      if (info && info.transport === 'sse') startSse();
-      else openWs();
-    });
+  health().then(async (info) => {
+    if (info?.access && info.access !== 'ok') await unlock(info);
+    if (closed) return;
+    if (info && info.transport === 'sse') startSse();
+    else openWs();
+  });
 
   return { send, rehello, close };
 }

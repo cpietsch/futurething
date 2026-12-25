@@ -14,4 +14,18 @@ fs.cpSync(path.join(ROOT, 'shared'), path.join(DIST, 'shared'), { recursive: tru
 fs.cpSync(path.join(ROOT, 'node_modules/three/build'), path.join(DIST, 'vendor/three'), { recursive: true });
 fs.cpSync(path.join(ROOT, 'node_modules/three/examples/jsm'), path.join(DIST, 'vendor/three/addons'), { recursive: true });
 
+// Vercel Web Analytics, in its plain-HTML form (there is no React here, so no <Analytics/>). Only in
+// the Vercel build: `npm start` on your own machine counts nobody. The query string is cut off before
+// anything is sent, because it holds the session id and may hold a visitor's name.
+const ANALYTICS = `<script>
+window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+window.va('beforeSend', (event) => { const url = new URL(event.url); url.search = ''; url.hash = ''; return { ...event, url: url.toString() }; });
+</script>
+<script defer src="/_vercel/insights/script.js"></script>
+</head>`;
+const page = path.join(DIST, 'index.html');
+const html = fs.readFileSync(page, 'utf8');
+if (!html.includes('</head>')) throw new Error('public/index.html has no </head> to put the analytics script in');
+fs.writeFileSync(page, html.replace('</head>', () => ANALYTICS));
+
 console.log('Built static assets into dist/');

@@ -109,18 +109,22 @@ export class AgentRun {
       });
       this.counts.bad += result.bad || 0;
       if (result.error) this.log.warn?.(`[agents] ${this.task} error: ${result.error}`);
-      // One retry when the call failed outright and produced nothing.
-      if (result.error && this.counts.accepted === 0 && !this.signal.aborted) continue;
+      else if (result.unusable?.length) this.log.info?.(`[agents] ${this.task}: no usable lines from ${result.unusable.join(', ')}; used ${result.model}`);
+      // One retry when the call failed outright and produced nothing. An empty reply is not retried:
+      // every model in the chain has already been asked.
+      if (result.error && !result.empty && this.counts.accepted === 0 && !this.signal.aborted) continue;
       break;
     }
     if (!this.signal.aborted && !this.hooks.blocked?.(this)) this.retryPending(true);
     else if (this.pending?.length) this.counts.dropped += this.pending.length;
     this.result = result;
     const cancelled = this.signal.aborted;
-    this.message.state = cancelled ? 'cancelled' : (result.error && !this.counts.accepted ? 'error' : 'done');
-    if (!this.said) this.message.text = this.summaryText() || (cancelled ? 'Stopped.' : result.error ? 'Could not reach the model.' : 'Nothing to add this time.');
+    const timedOut = !cancelled && result.aborted && !this.said; // the time box ended before anything came
+    this.message.state = cancelled ? 'cancelled' : ((result.error || timedOut) && !this.counts.accepted ? 'error' : 'done');
+    // Say what went wrong: "Nothing to add" is an opinion about the map, never a cover for a failure.
+    if (!this.said) this.message.text = this.summaryText() || (cancelled ? 'Stopped.' : result.empty ? 'The model’s reply could not be used.' : result.error ? 'Could not reach the model.' : timedOut ? 'Ran out of time.' : 'Nothing to add this time.');
     hooks.message?.(this.message);
-    hooks.agentState?.({ agent: this.agent, state: this.message.state === 'error' ? 'error' : cancelled ? 'idle' : 'done', round: this.round, count: this.counts.accepted, note: result.error ? clip(result.error, 80) : undefined });
+    hooks.agentState?.({ agent: this.agent, state: this.message.state === 'error' ? 'error' : cancelled ? 'idle' : 'done', round: this.round, count: this.counts.accepted, note: result.error ? 'the model did not answer' : undefined }); // the reason is in the log
     return this;
   }
 
@@ -159,7 +163,7 @@ export class AgentRun {
 
   apply(op, opIdHint) {
     const res = this.store.apply({
-      opId: `${this.agent}:${opIdHint || shortId('op')}`,
+      opId: `${this.agent}:${clip(opIdHint || '', 80) || shortId('op')}`,
       actor: this.author, branch: this.branch, prompt: this.prompt, round: this.round, op,
     });
     return res;
@@ -189,10 +193,13 @@ export class AgentRun {
   }
 
   isLiveAssumptionText(text) {
-    const want = text.toLowerCase().replace(/[.\s]+$/, '');
+    // Agents write at most 160 characters. Skipping longer texts also keeps this pattern, which is
+    // slow on a long run of dots, away from whatever people paste.
+    const bare = (s) => s.toLowerCase().replace(/[.\s]+$/, '');
+    const want = bare(text.slice(0, 200));
     for (const n of this.store.nodes.values()) {
       if (n.type === 'assumption' && n.status !== 'superseded' && (n.branch === this.branch || n.branch === 'main')
-        && n.text.toLowerCase().replace(/[.\s]+$/, '') === want) return n.id;
+        && n.text.length <= 200 && bare(n.text) === want) return n.id;
     }
     return null;
   }

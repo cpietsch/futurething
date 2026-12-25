@@ -65,7 +65,8 @@ export function createStore() {
     const local = state.messages.filter((m) => m._local);
     state.messages = [];
     for (const m of w.messages || []) upsertMessage(m, true);
-    for (const m of local) if (!state.messages.some((x) => matchesLocal(x, m))) state.messages.push(m);
+    const known = state.messages.slice(); // what the server has, not the other waiting ones
+    for (const m of local) if (!known.some((x) => matchesLocal(x, m))) state.messages.push(m);
     if (state.nodes.has('idea')) state.pendingIdea = null;
     state.presence = (w.presence && w.presence.people) || w.presence || [];
     // Drop selections that point at nothing.
@@ -228,10 +229,11 @@ export function createStore() {
 
   // ---- messages -------------------------------------------------------------------------------
 
-  // A locally shown message waits for the server echo. The echo carries no clientId in the
-  // protocol (gap), so match on id, then on author + text.
+  // A locally shown message waits for the server echo, which names it (clientId). An older server
+  // does not: then match on author + text.
   function matchesLocal(server, local) {
     if (server.id === local.id || server.clientId === local.id) return true;
+    if (server.clientId) return false; // the echo of another message, perhaps with the same words
     return server.role === 'person' && local.role === 'person' && server.text === local.text
       && (!state.you || server.author?.id === state.you.id);
   }
@@ -246,6 +248,16 @@ export function createStore() {
   function addLocalMessage(m) {
     state.messages.push({ ...m, _local: true });
     notify('messages');
+  }
+
+  /** Take back a message the server refused. Returns it, or null when the server already has it. */
+  function dropLocalMessage(id) {
+    const i = state.messages.findIndex((m) => m._local && m.id === id);
+    if (i < 0) return null;
+    const [m] = state.messages.splice(i, 1);
+    if (state.pendingIdea && !state.messages.some((x) => x.role === 'person')) setPendingIdea(null);
+    notify('messages');
+    return m;
   }
 
   // ---- other server events --------------------------------------------------------------------
@@ -333,7 +345,7 @@ export function createStore() {
 
   return {
     state, subscribe, notify,
-    applyWelcome, applyOps, upsertMessage, addLocalMessage,
+    applyWelcome, applyOps, upsertMessage, addLocalMessage, dropLocalMessage,
     setAgent, setRound, setCompare, setMetrics, setPresence, setConnection, setSettingsLocal, setPendingIdea,
     setSelection, toggleSelection, setFocusMessage,
     liveGraph, item, kindOf, messageFor, label, familyOf, exportSnapshot,

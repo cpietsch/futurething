@@ -4,7 +4,7 @@
 
 ![The first draft a few seconds after asking “What if every neighbourhood had a library of things by 2040?”: agent lines in the chat on the left, each threaded to the part of the map it added on the right.](docs/images/futurething-draft.png)
 
-The chat is on the left and the map on the right. A thin thread joins each chat line to what it added to the map. Several agents (Scout, Systems, Critic, Scenarios…) write to the map at once. Each one adds claims, and every claim says *why* it follows and *what it rests on*. When you think a link is wrong, you pick the assumption under it, change it, and **Compare** shows which claims still hold. Both versions stay on the map.
+The chat is on the left and the map on the right. Thin threads join the newest chat lines to what they added to the map. Point at any older line to see its threads. Several agents (Scout, Systems, Critic, Scenarios…) write to the map at once. Each one adds claims, and every claim says *why* it follows and *what it rests on*. When you think a link is wrong, you pick the assumption under it, change it, and **Compare** shows which claims still hold. Both versions stay on the map.
 
 FutureThing works for any open question. A **method pack** shapes the map for the kind of question:
 
@@ -42,10 +42,10 @@ The **?** button at the top of the chat runs a five-step tour of the interface.
 | **Signal** | An observation from the present (blue square). Its source is *unverified*, *attached* or *checked*. |
 | **Strand** | The two halves of the helix: present-day material (signals, assumptions) and imagined material (claims, judgements). Method packs give the strands their own names. |
 | **Perspective / agent** | A role played by a model: Scout finds signals, Systems traces consequences, Critic finds hidden premises, Scenarios drafts contrasting worlds, and so on. Decision and Research add their own (Options, Advocate, Recommender; Hypotheses, Methodologist, Analyst). |
-| **Round** | One request and the agent runs it starts, ending in a short hand-back message. The `R1`, `R2`… brackets on the map’s left margin summarise each round. |
+| **Round** | One request and the agent runs it starts, ending in a short hand-back message. The `R1`, `R2`… brackets on the map’s left margin show where each round worked. Its summary is in the chat, and in the tooltip. |
 | **Contested** | Someone objected to the item or link (red). Objections are kept, never deleted. |
 | **Preferred** | Starred by a person (gold). Agents cannot prefer or decide. |
-| **Compare** | Change one assumption and sort what depends on it into *still holds*, *needs review* and *no longer follows*. Afterwards, keep the original, the variant or both. |
+| **Compare** | Change one assumption and sort what depends on it into *still holds*, *needs review* and *no longer follows*. Afterwards, keep both, the original or the change. |
 | **Semantic zoom** | Four levels, *Overview*, *Structure*, *Claims* and *Detail*, that fold or unfold the map by meaning, not only by scale. `+3` pills are folded clusters. |
 | **Helix / Graph** | The same map drawn as an airy 3D double helix or as a flat layered graph. |
 | **Pause** | Stops every agent at once. Agents never overwrite an edit a person made. |
@@ -88,7 +88,8 @@ npm start                 # http://localhost:8787, real models through Fireworks
 FS_MOCK=1 npm start       # or: npm run mock — offline, deterministic mock LLM
 npm test                  # unit + integration tests (mock)
 npm run e2e               # Chromium end to end on the mock, screenshots in test-results/ (needs Playwright, see below)
-npm run e2e:live          # the same against Fireworks
+npm run e2e:gate          # Chromium on the passcode screen, for the Node server and the Vercel functions
+npm run e2e:live          # the same as e2e, against Fireworks
 ```
 
 ### Environment
@@ -106,12 +107,17 @@ Everything else is **optional** and has a working default:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FS_MOCK=1` | off | Use the offline mock LLM instead of Fireworks (`npm run mock` sets it). `FS_MOCK_SPEED` speeds it up or slows it down (default 1). |
+| `FS_PASSCODE` | none | What visitors must enter once per browser, at least 8 characters. Without it, the Vercel site is open to everyone, and the Node server lets in only the computer it runs on. Always set it behind a proxy or tunnel. See [Who can use it](#who-can-use-it). |
+| `FS_OPEN=1` | off | Opens the Node server to everyone, as the Vercel site is: anyone who can reach the page can spend your Fireworks credit, up to the limits below. |
+| `FS_RUNS_PER_MIN` | 30 | Messages and actions that may start agents, per address: this many at once, then this many per minute. `0` means no limit. A class behind one router counts as one address. |
+| `FS_RUNS_PER_HOUR` | 300 where everyone may come in, otherwise none | The same, for all visitors together, in any 60 minutes. `0` means no limit. A value that is not a plain number closes the server instead of lifting the limit. |
+| `FS_TRUST_PROXY=1` | off | Behind your own reverse proxy: count the address the proxy adds to `X-Forwarded-For`. Never set it without such a proxy. It needs `FS_PASSCODE` (or `FS_OPEN=1`): without one, nobody gets in. |
 | `PORT` | 8787 | HTTP port. |
-| `FS_DATA_DIR` | `data/` | Where session files are saved. |
+| `FS_DATA_DIR` | `data/` | Where session files are saved. The mock lets everybody in, so it uses the folder `mock` inside it. (Maps you made with an earlier version of the mock are still in `data/`; move the ones you want into `data/mock/`.) |
 | `FS_IDLE_SESSION_MS` | 30 min | Drops idle sessions from memory; they are restored from disk on return. |
 | `FS_MODEL_FAST` | `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast` | Model for proposals; falls back to `accounts/fireworks/models/deepseek-v4p1-flash`. |
 | `FS_MODEL_SMART` | `accounts/fireworks/routers/kimi-k3p1-pro-ultrafast` (a preview) | Model for framing, critique and summaries; falls back to DeepSeek ultra-fast, then `accounts/fireworks/models/glm-5p3`. |
-| `FS_FIRST_TOKEN_MS` | 6000 | A model silent this long is skipped for the next in its tier's chain. A 404, 429 or 5xx also moves down the chain. |
+| `FS_FIRST_TOKEN_MS` | 6000 | A model silent this long is skipped for the next in its tier's chain. A 404, 429 or 5xx also moves down the chain, and so does a reply without a single usable line (a model that writes out its reasoning instead). |
 | `FS_VERCEL_TIMEOUT_MS` | 54000 | Vercel only: how long one `/api/run` stream may run. |
 | `NODE_USE_ENV_PROXY=1` | set by the npm scripts | Makes Node's `fetch` use the HTTPS proxy. Only matters if you run `node server/index.js` directly behind a proxy; without it Fireworks answers 401. |
 
@@ -119,14 +125,45 @@ The e2e runner loads `playwright`, which is not a dependency of this repo. Insta
 
 A session lives at `/?s=<id>` (with optional `&view=graph|helix` and `&method=decision|research`) and is saved to `data/<id>.jsonl`; reloading or sharing the link reopens it.
 
+## Who can use it
+
+Every message starts several model calls on your Fireworks account. `server/guard.js` decides who may do that:
+
+- **On Vercel:** everyone, with at most 300 runs an hour for all visitors together.
+- **On the Node server:** only the computer it runs on, unless you set `FS_OPEN=1`. A proxy or tunnel on that computer (nginx, `ssh -R`) can make every visitor look local, so set a passcode before you put one in front.
+- **`FS_PASSCODE` set:** the page asks for it once and keeps a signed cookie for 30 days. Changing the passcode signs everyone out. Twenty wrong tries from one address, then two per minute.
+- **Mock mode** needs none of this: it costs nothing.
+
+Whoever is in still meets limits: requests from other websites are refused, runs are counted per address, a message or a claim has at most 2,000 characters, a map at most 2,000 items, and what a browser sends is rebuilt field by field before it reaches the map or a prompt (`server/validate.js`). The agents are told to turn down work that is not about the map. That last one is a rule for a language model, not a lock: a visitor may still talk it round. **Set a monthly spending limit at Fireworks as the last line:** when it is reached, the models stop until you raise it.
+
+**Behind your own reverse proxy**, set a passcode and `FS_TRUST_PROXY=1`, and pass on the address of the page and of the visitor. For nginx:
+
+```nginx
+proxy_pass http://127.0.0.1:8787;
+proxy_http_version 1.1;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";
+proxy_set_header Host $http_host;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
 ## Deploy to Vercel
 
 Import this GitHub repository in Vercel (zero config — `vercel.json` builds static assets into `dist/` and deploys `api/health.js` + streaming `api/run.js`).
 
 In Vercel **Settings → Environment Variables**, set:
 
-- `FIREWORKS_API_KEY` — your Fireworks API key for live models, **or**
+- `FIREWORKS_API_KEY` — your Fireworks API key for live models. The site is then open to everyone; add `FS_PASSCODE` to open it only to people you give the passcode. **Or**
 - `FS_MOCK=1` — to run with the offline deterministic mock LLM.
+
+Then deploy again: Vercel applies new variables only to new deployments.
+
+**Old deployments keep their old code, key and passcode**, each at its own address. **Settings → Deployment Protection** puts these addresses behind a Vercel login. If a passcode leaks, a new Fireworks key shuts all of them at once.
+
+The limits per address are counted in the memory of one function instance, and Vercel may run several, so there they (and `FS_RUNS_PER_HOUR`) are a brake and not a guarantee. For a firm limit, add a rule under **Firewall → Configure → New Rule**: *Request Path starts with `/api/run`*, then *Rate Limit* by IP, for example 60 per 60 seconds (more if a whole class shares one address). A second rule for `/api/login` stops guessing (Hobby projects have one rate limit rule; `/api/run` matters more once the passcode is long).
+
+**Analytics.** The Vercel build (`scripts/build.mjs`) loads Vercel Web Analytics. Switch it on once under **Analytics → Enable** and deploy again; until then the browser logs a harmless 404 for its script. The query string is cut off before anything is sent, and the page sends no Referer, because the address holds the session id. The app has no React, so this is Vercel's plain-HTML script and not the `<Analytics/>` component.
 
 On Vercel the browser automatically detects `api/health` (`transport: "sse"`), switches from WebSockets to streaming SSE over `/api/run`, and persists session state in `localStorage` so reloading `/?s=<id>` restores the map and chat.
 
@@ -134,7 +171,8 @@ On Vercel the browser automatically detects `api/health` (`transport: "sse"`), s
 
 - `shared/protocol.js` — the contract: node types, verbs, ops, envelopes, chat and WebSocket messages, agent NDJSON lines.
 - `shared/methods/*` — declarative method packs (`futures`, `decision`, `research`), axis mapping (`axisPos`, `axisTicks`, `axisLabel`), display names and declarative first-draft rules (`draftStatus`).
-- `server/index.js` — static files, WebSocket hub on `/ws`, one session (store + orchestrator) per id, 16 ms op batching, per-client rate limiting and idle session eviction.
+- `server/index.js` — static files, WebSocket hub on `/ws`, one session (store + orchestrator) per id, 16 ms op batching, rate limits and idle session eviction.
+- `server/outbox.js` — what waits to be read by each browser: a slow one gets the whole map again once it has caught up, and large maps go out in turns.
 - `server/persist.js` — append-only JSONL per session; restore on restart or after idle eviction.
 - `server/graph.js`, `server/graph-ops.js` — `GraphStore`: the only way the graph changes; validates every op (a causal link needs `because` plus assumptions or evidence), permissions (agents cannot overwrite human edits, act while paused, prefer or decide), idempotency, replay.
 - `server/compare.js` — dependency walk (still holds / needs review / no longer follows) and comparison branches.
@@ -144,7 +182,8 @@ On Vercel the browser automatically detects `api/health` (`transport: "sse"`), s
 - `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect.
 - `public/chat.js`, `threads.js` — conversation column, method picker and the thin threads from chat lines to the map.
 - `public/inspector.js`, `compare-view.js`, `outline.js` — item card with core and method controls, the flat Compare view, the text outline.
-- `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls.
+- `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls. In the Helix, names stand in columns beside the strands (`graph/columns.js`). Below 860 px the chat and the map take turns, with a `Chat | Map` switch along the bottom.
+- `server/guard.js`, `server/validate.js` — who may use the server and how often; what a browser may send. `api/login.js` and `public/ui/gate.js` are the passcode’s two ends.
 - `public/ui/wizard.js` — the five-step interface tour behind the **?** button and the welcome panel’s *Take a quick tour*.
 
 ## The first minute
@@ -173,4 +212,4 @@ Live runs had no agent lines rejected by the store.
 - Show all now, Follow presenter, the Polak opening.
 - Undo, threaded comments in the graph, retrieval/duplicate detection, exports (cards, handout, replay).
 - Connect adds the proposed link straight away (as a proposal) instead of after a review step.
-- Auth / access control.
+- Accounts. There is one passcode for everybody, and on the Node server anyone who has it can open a session whose link they know.

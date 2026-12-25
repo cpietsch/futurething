@@ -11,10 +11,11 @@ import { createCompareView } from './compare-view.js';
 import { createOutline } from './outline.js';
 import { createGraph } from './graph.js';
 import { h, clear, clientId } from './ui/dom.js';
-import { createViewSwitch, initialView, rememberView, renderHint } from './ui/view-switch.js';
+import { createViewSwitch, initialView, rememberView, renderHint, dismissHint } from './ui/view-switch.js';
 import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
 import { attachMapKeys } from './ui/map-keys.js';
 import { createWizard } from './ui/wizard.js';
+import { createGate } from './ui/gate.js';
 
 const $ = (sel) => document.querySelector(sel);
 const appEl = $('.app');
@@ -28,6 +29,8 @@ const pausedNote = $('.paused-note');
 const connEl = $('.conn');
 const params = new URLSearchParams(location.search);
 const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+const narrowQuery = matchMedia('(max-width: 860px)');   // one pane at a time: Chat | Map
+const touchQuery = matchMedia('(pointer: coarse)');
 
 const store = createStore();
 const marks = {};                 // first-minute marks in performance.now() ms, read by the e2e
@@ -40,6 +43,7 @@ let viewMode = initialView();     // 'helix' | 'graph'
 let zoomState = { z: 1, level: 'structure' };
 let renderedMethod = '';
 let appliedUrlMethod = false;
+let askedCompare = false;         // this browser asked for a Compare: on a phone, show it when it opens
 
 // ---- socket ----------------------------------------------------------------------------------------
 const myName = params.get('name') || localStorage.getItem('fs-name') || (params.get('role') === 'participant' ? 'Participant' : 'Facilitator');
@@ -50,6 +54,7 @@ const ws = connect({
   snapshot: () => store.exportSnapshot(),
   onState: (st) => store.setConnection(st),
   onMessage: handle,
+  onLocked: createGate(),
 });
 
 function handle(msg) {
@@ -70,6 +75,7 @@ function handle(msg) {
       if (store.applyOps(msg.batch).gap) ws.rehello();
       break;
     case S2C.message:
+      asked.delete(msg.message.clientId); // it arrived: nothing to give back
       store.upsertMessage(msg.message);
       break;
     case S2C.agent:
@@ -94,6 +100,7 @@ function handle(msg) {
       break;
     case S2C.error:
       console.warn('[server]', msg.message);
+      giveBack(msg.clientId);
       store.upsertMessage({ id: `err-${msg.opId || msg.clientId || Date.now()}`, role: 'system', state: 'error', text: msg.message, contributions: [], _synthetic: true });
       break;
     default:
@@ -118,11 +125,34 @@ function sendText(text) {
   if (first) { marks.sent = performance.now(); store.setPendingIdea(text); }
   store.addLocalMessage({ id, role: 'person', author: s.you || { kind: 'person', id: 'me', name: myName }, text, selection, contributions: [], at: new Date().toISOString() });
   ws.send({ t: C2S.send, text, selection, clientId: id });
-  store.setSelection([]);
+  if (!inspector.typing) store.setSelection([]); // the card would close over a half-written objection
 }
 
+const asked = new Map(); // clientId -> an action on its way: its text and its button come back if the server refuses it
+
 function action(kind, target, params = {}) {
-  ws.send({ t: C2S.action, kind, ...(target !== undefined ? { target } : {}), params, clientId: clientId('a') });
+  if (kind === 'compare') askedCompare = true;
+  const id = clientId('a');
+  asked.set(id, { kind, target, params });
+  if (asked.size > 20) asked.delete(asked.keys().next().value);
+  ws.send({ t: C2S.action, kind, ...(target !== undefined ? { target } : {}), params, clientId: id });
+}
+
+/** The server refused this request (too many at once, a full map): put what was typed back. */
+function giveBack(id) {
+  if (!id) return;
+  const m = store.dropLocalMessage(id);
+  if (m) { chat.restore(m.text); if (m.selection?.length && !store.state.selection.length) store.setSelection(m.selection); }
+  const a = asked.get(id);
+  asked.delete(id);
+  if (a?.kind === 'compare') askedCompare = false;
+  if (a?.params.message) { chat.reoffer(a.params.message); return; } // it came from a button in the chat
+  if (!a || typeof a.target !== 'string' || !(a.params.text || a.params.replacement)) return;
+  if (compare.isOpen && a.kind === 'object') { compare.restore(a.target, a.params.text); return; }
+  // Never over something being typed there now: then it waits in the composer.
+  if (compare.isOpen || inspector.typing) { chat.restore(a.params.text || a.params.replacement); return; }
+  select([a.target]);
+  queueMicrotask(() => inspector.openForm(a.kind, a.params)); // after the card shows the item
 }
 
 function op(o) {
@@ -150,19 +180,28 @@ const chat = createChat($('.chat'), {
     if (a.kind === 'compare' && !p.replacement) {
       // The orchestrator offered Compare without a replacement: ask for one in the inspector.
       const id = target || (m.selection || [])[0];
-      if (id) { select([id]); queueMicrotask(() => inspector.openForm('compare')); }
+      if (id) { select([id]); showPane('map'); queueMicrotask(() => inspector.openForm('compare')); }
       return;
     }
     action(a.kind, target ?? (m.selection?.length ? (m.selection.length === 1 ? m.selection[0] : m.selection) : undefined), { ...p, message: m.id });
   },
   onFocusMessage: (id) => store.setFocusMessage(id),
-  onShowOnMap: (id) => graph?.frame(id),
-  onSelectItem: (id) => select([id]),
+  onShowOnMap: (id) => { showPane('map'); graph?.frame(id); },
+  onSelectItem: (id) => { showPane('map'); select([id]); },
   onSettings: settings,
   onStartTour: () => wizard.open(0),
 });
 
-const wizard = createWizard();
+// ---- one pane at a time on a narrow screen ----------------------------------------------------------
+const paneSwitch = $('.pane-switch');
+const paneCount = $('.pane-count');
+function showPane(pane) {
+  appEl.dataset.pane = pane;
+  for (const b of paneSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.pane === pane));
+}
+paneSwitch.addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) showPane(b.dataset.pane); });
+
+const wizard = createWizard({ onStep: (step) => { if (step.pane) showPane(step.pane); }, onClose: () => { if (!store.state.messages.length) showPane('chat'); } });
 $('.guide-btn')?.addEventListener('click', () => wizard.open(0));
 
 // ---- map panels -------------------------------------------------------------------------------------
@@ -179,6 +218,7 @@ function inspectorShowInChat(id) {
   const m = store.messageFor(id);
   if (!m) return flashHint('No chat message produced this item.');
   store.setFocusMessage(m.id);
+  showPane('chat');
   chat.scrollToMessage(m.id);
 }
 
@@ -192,6 +232,7 @@ const compare = createCompareView(mapEl, {
 function openCompare(branch) {
   outline.close();
   compare.open(branch);
+  if (askedCompare) { askedCompare = false; showPane('map'); }
   syncPanels();
 }
 
@@ -288,17 +329,7 @@ function onGraphMode(mode) {
 
 function updateHint() {
   const axisKind = methodOf(store.state.settings).axis.kind;
-  renderHint(hintEl, viewMode, axisKind);
-}
-/** The hint steps aside when there is too little room left of the zoom bar. */
-function fitHint() {
-  const nav = $('.phase-nav').getBoundingClientRect(), m = mapEl.getBoundingClientRect();
-  if (!m.width) return;
-  const zc = zoomCtl?.el && !zoomCtl.el.hidden ? zoomCtl.el.getBoundingClientRect() : null;
-  const rightEdge = zc && zc.width ? Math.min(nav.left, zc.left) : nav.left;
-  const room = Math.floor(rightEdge - m.left - 20 - 16);
-  hintEl.style.maxWidth = `${Math.max(0, room)}px`;
-  hintEl.classList.toggle('is-tight', room < 108);
+  renderHint(hintEl, viewMode, axisKind, { touch: touchQuery.matches });
 }
 function onGraphZoom(z, { quiet = false } = {}) {
   if (!z) return;
@@ -327,8 +358,9 @@ function zoomBy(f) {
   if (anchor) followSelection(id, 260);
 }
 function zoomToLevel(level) {
-  const id = lastSelected(), anchor = inFreeArea(id), z = zoomCtl.levelZoom[level];
-  if (anchor && z && graph?.setZoom) { graph.setZoom(z, { anchor }); followSelection(id, 420); } else graph?.zoomToLevel?.(level);
+  const id = lastSelected();
+  graph?.zoomToLevel?.(level);
+  if (id) followSelection(id, 420);
 }
 
 const mapPanelOpen = () => compare.isOpen || outline.isOpen || wizard.isOpen;
@@ -380,6 +412,9 @@ function syncInsets() {
   const m = mapEl.getBoundingClientRect();
   if (!m.width) return;
   const ins = { top: 0, right: 0, bottom: 0, left: 0 };
+  // On a phone the card is a sheet along the bottom: it covers height, not width.
+  const ir = inspector.el.hidden ? null : inspector.el.getBoundingClientRect();
+  if (ir && ir.width > m.width * 0.8 && ir.top - m.top > m.height * 0.2) ins.bottom = Math.ceil(m.bottom - ir.top) + 8;
   const nav = mapEl.querySelector(':scope > .phase-nav');
   if (nav && !nav.hidden) {
     const r = nav.getBoundingClientRect();
@@ -461,11 +496,12 @@ function renderSettings() {
     renderedMethod = m.id;
     if (mapEmptyLabel) mapEmptyLabel.textContent = axisTicks(st, m)[0]?.label || 'Now';
     updateHint();
-    fitHint();
   }
   appEl.dataset.method = m.id;
   pauseBtn.setAttribute('aria-pressed', String(!!st.paused));
   pauseBtn.setAttribute('aria-label', st.paused ? 'Resume agents' : 'Pause agents');
+  pauseBtn.title = st.paused ? 'Let the agents go on' : 'Agents stop adding to the map until you resume';
+  pauseBtn.querySelector('.pause-label').textContent = st.paused ? 'Resume' : 'Pause';
   pausedNote.hidden = !st.paused;
 }
 
@@ -497,6 +533,7 @@ function pushToGraph(changes) {
     const { nodes, edges } = store.liveGraph();
     graph.update({ nodes, edges, settings: s.settings, selection: sel, rounds: roundsForGraph() });
     mapEl.classList.toggle('has-graph', nodes.length > 0);
+    paneCount.textContent = nodes.length ? String(nodes.length) : '';
   } else graph.select(sel);
 }
 
@@ -526,7 +563,7 @@ const threads = createThreads($('.threads'), {
   mapEl,
   offscreenEl: $('.offscreen'),
   isHot: (id) => store.item(id)?.status === 'contested',
-  enabled: () => !!graph && !compare.isOpen && !outline.isOpen,
+  enabled: () => !!graph && !compare.isOpen && !outline.isOpen && !narrowQuery.matches,
   occluders: () => [inspector.el, zoomCtl.el].filter((el) => !el.hidden).map((el) => el.getBoundingClientRect()),
 });
 
@@ -549,12 +586,15 @@ try {
     mode: viewMode, onZoom: onGraphZoom, onMode: onGraphMode, onAction: onMapAction,
   });
   mapEl.classList.add('graph-ready');
-  new ResizeObserver(() => { graph.resize(); syncInsets(); fitHint(); }).observe(mapEl);
+  new ResizeObserver(() => { graph.resize(); syncInsets(); }).observe(mapEl);
+  const moved = (ev) => { if (ev.type === 'wheel' || ev.buttons || ev.type === 'click') dismissHint(hintEl); };
+  mapEl.querySelector('.gx-root')?.addEventListener('wheel', moved, { passive: true });
+  mapEl.querySelector('.gx-root')?.addEventListener('pointermove', moved);
+  mapEl.querySelector('.gx-root')?.addEventListener('click', moved);
   reducedMotionQuery.addEventListener('change', (e) => graph.setReducedMotion(e.matches));
   zoomCtl.el.hidden = false;
   onGraphZoom(graph.getZoom(), { quiet: true });
   syncInsets();
-  fitHint();
   updateHint();
   pushToGraph(new Set(['graph']));
 } catch (err) {
