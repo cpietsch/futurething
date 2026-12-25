@@ -7,8 +7,9 @@
 //   login()          passcode -> signed cookie (HttpOnly, so page scripts never see it)
 //   RateLimiter      token buckets per address
 //
-// The default is closed: with a real model key and no FS_PASSCODE, only this computer may use the
-// server. Everyone else can spend the owner's money, so that has to be a decision (FS_OPEN=1).
+// Without any setting, the Vercel site is open to everyone, with an hourly limit for all visitors
+// together, and the Node server lets in only its own computer (FS_OPEN=1 opens it). A passcode closes
+// both to everyone who does not have it.
 
 import crypto from 'node:crypto';
 import net from 'node:net';
@@ -16,6 +17,7 @@ import net from 'node:net';
 export const COOKIE = 'ft_access';
 export const MIN_PASSCODE = 8;
 const COOKIE_DAYS = 30;
+const OPEN_PER_HOUR = 300; // runs of all visitors together where everyone may come in
 
 const NO_PASSCODE = 'This copy of FutureThing has no passcode yet. Its owner needs to set FS_PASSCODE before others can use it.';
 const SHORT_PASSCODE = `The passcode of this copy of FutureThing is too short. Its owner needs to set FS_PASSCODE to at least ${MIN_PASSCODE} characters.`;
@@ -32,9 +34,9 @@ export function accessConfig(env = process.env, { vercel = !!env.VERCEL } = {}) 
   if (unread) return { ...base, mode: 'closed', reason: `This copy of FutureThing is not set up correctly. Its owner needs to set ${unread} to a plain number, such as 100.` };
   if (passcode.length >= MIN_PASSCODE) return { ...base, mode: 'passcode', passcode };
   if (passcode) return { ...base, mode: 'closed', reason: SHORT_PASSCODE };
-  if (env.FS_OPEN === '1' || env.FS_MOCK === '1') return { ...base, mode: 'open' }; // the mock costs nothing
-  // Behind a proxy nobody can be told apart from "this computer", so there it is closed as on Vercel.
-  return { ...base, mode: base.vercel || base.trustProxy ? 'closed' : 'local', reason: NO_PASSCODE };
+  if (base.vercel || env.FS_OPEN === '1' || env.FS_MOCK === '1') return { ...base, mode: 'open' };
+  // Behind a proxy nobody can be told apart from "this computer", so there it is closed.
+  return { ...base, mode: base.trustProxy ? 'closed' : 'local', reason: NO_PASSCODE };
 }
 
 const header = (req, name) => { const v = req.headers?.[name]; return Array.isArray(v) ? v[0] : v; };
@@ -235,9 +237,10 @@ function signInLimit() {
 function num(v, fallback) { return /^\d+(?:\.\d+)?$/.test(String(v ?? '').trim()) ? Number(v) : fallback; }
 
 /** The limits both transports share. runs: requests that start model calls. */
-export function createLimits(env = process.env) {
+export function createLimits(env = process.env, at = {}) {
+  const open = env.FS_MOCK !== '1' && accessConfig(env, at).mode === 'open'; // the mock costs nothing
   const perMin = num(env.FS_RUNS_PER_MIN, 30);
-  const perHour = num(env.FS_RUNS_PER_HOUR, 0);
+  const perHour = num(env.FS_RUNS_PER_HOUR, open ? OPEN_PER_HOUR : 0);
   const runs = new RateLimiter({ perMin });
   const total = new HourlyLimit(perHour);
   return {

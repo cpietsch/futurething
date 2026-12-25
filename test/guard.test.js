@@ -19,11 +19,23 @@ test('without a passcode only this computer gets in, unless the owner opens it',
   assert.equal(accessConfig({ FS_TRUST_PROXY: '1' }).mode, 'closed', 'the owner says there is a proxy');
   assert.equal(checkAccess(req({ host: 'rebound.example' }), local), 'closed', 'a foreign name that resolves to 127.0.0.1');
   assert.equal(checkAccess(req({ host: 'localhost.evil.example' }), local), 'closed');
-  assert.equal(checkAccess(req(), accessConfig({ VERCEL: '1' })), 'closed', 'on Vercel nothing is local');
-  assert.equal(checkAccess(req(), accessConfig({}, { vercel: true })), 'closed', 'also without the VERCEL variable');
+  assert.equal(checkAccess(req({ ip: '203.0.113.7' }), accessConfig({ VERCEL: '1' })), 'ok', 'the Vercel site is for everyone');
+  assert.equal(checkAccess(req({ ip: '203.0.113.7' }), accessConfig({}, { vercel: true })), 'ok', 'also without the VERCEL variable');
+  assert.equal(checkAccess(req(), accessConfig({ FS_PASSCODE: PASSCODE }, { vercel: true })), 'passcode', 'unless there is a passcode');
   assert.equal(checkAccess(req({ ip: '192.168.1.20' }), accessConfig({ FS_OPEN: '1' })), 'ok');
   assert.equal(checkAccess(req({ ip: '192.168.1.20' }), accessConfig({ FS_MOCK: '1' })), 'ok', 'the mock costs nothing');
   assert.equal(checkAccess(req(), accessConfig({ FS_PASSCODE: 'short', FS_OPEN: '1' })), 'closed', 'a passcode that is too short is a mistake, not an open door');
+});
+
+test('where everyone may come in, all visitors together have 300 runs an hour unless the owner says otherwise', () => {
+  const passed = (env, at) => { const l = createLimits(env, at); let n = 0; while (n < 1000 && l.run(`203.0.${n >> 8}.${n & 255}`, 5e12).ok) n++; return n; };
+  assert.equal(passed({}, { vercel: true }), 300);
+  assert.equal(passed({ FS_OPEN: '1' }), 300);
+  assert.equal(passed({ FS_RUNS_PER_HOUR: '' }, { vercel: true }), 300);
+  assert.equal(passed({ FS_RUNS_PER_HOUR: '20' }, { vercel: true }), 20);
+  for (const [env, at] of [[{ FS_RUNS_PER_HOUR: '0' }, { vercel: true }], [{ FS_PASSCODE: PASSCODE }, { vercel: true }], [{ FS_MOCK: '1' }, { vercel: true }], [{}]]) {
+    assert.equal(passed(env, at), 1000, JSON.stringify(env));
+  }
 });
 
 test('the cookie: signed, dated, bound to the passcode', () => {

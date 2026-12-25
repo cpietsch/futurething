@@ -1,7 +1,7 @@
 // Vercel: POST { passcode } -> a signed cookie that /api/run accepts.
 import { accessConfig, createLimits, login, readJson, sendJson } from '../server/guard.js';
 
-const { logins } = createLimits();
+const { logins } = createLimits(process.env, { vercel: true });
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' }, { allow: 'POST' });

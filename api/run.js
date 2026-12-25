@@ -10,7 +10,7 @@ import { LIMITS, cleanAction, cleanRound, cleanSend, echo, isObj } from '../serv
 
 // Counted in this instance's memory. Vercel reuses an instance for many requests but may run several,
 // so these are a brake, not a guarantee; README.md "Deploy to Vercel" has the firewall rule for that.
-const limits = createLimits();
+const limits = createLimits(process.env, { vercel: true });
 const STARTS_AGENTS = new Set([C2S.send, C2S.action]);
 
 export default async function handler(req, res) {

@@ -103,14 +103,20 @@ test('api/health advertises SSE transport and what this visitor may do', async (
   assert.deepEqual(await health({ ...LIVE, FS_MOCK: '1' }), { ok: true, transport: 'sse', access: 'ok' });
   assert.deepEqual(await health({ ...LIVE, FS_OPEN: '1' }), { ok: true, transport: 'sse', access: 'ok' });
   assert.deepEqual(await health({ ...LIVE, FS_PASSCODE: PASSCODE }), { ok: true, transport: 'sse', access: 'passcode' });
-  const closed = await health(LIVE);
+  assert.deepEqual(await health(LIVE), { ok: true, transport: 'sse', access: 'ok' });
+  const closed = await health({ ...LIVE, FS_PASSCODE: 'short' });
   assert.equal(closed.access, 'closed');
   assert.match(closed.reason, /FS_PASSCODE/);
 });
 
-test('api/run is closed until the owner sets a passcode, and then wants it', async () => {
+test('api/run is open without a passcode, closed with one that is too short, and wants a proper one', async () => {
   const send = { request: { t: 'send', text: 'What if?' } };
+  const star = { request: { t: 'op', opId: 'op_1', op: { type: 'add_node', node: { type: 'driver', text: 'Budget pressure' } } } }; // needs no model
   await withEnv(LIVE, async () => {
+    assert.equal((await call(runHandler, { body: star })).status, 200);
+    assert.equal((await call(runHandler, { body: star, headers: { origin: 'https://evil.example' } })).status, 403, 'but not to other websites');
+  });
+  await withEnv({ ...LIVE, FS_PASSCODE: 'short' }, async () => {
     const r = await call(runHandler, { body: send });
     assert.equal(r.status, 403);
     assert.equal(r.json().code, 'closed');

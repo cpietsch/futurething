@@ -103,11 +103,17 @@ async function flow({ name, url, restart }) {
     await page.waitForFunction((n) => window.__fs.store.state.nodes.get(n)?.prefs?.length === 1, star, { timeout: 8000 });
     check(`${name}: asks again when the passcode changes, then carries on`, true);
 
-    await restart(null);
+    if (name === 'vercel') {
+      await restart(null);
+      await page.goto(url);
+      await page.waitForFunction(() => window.__fs?.store.state.connection === 'open', null, { timeout: 8000 });
+      check('vercel: without a passcode everyone gets in', !(await id('gate').count()));
+    }
+    await restart(name === 'vercel' ? 'short' : null);
     await page.route('**/api/health', (r) => r.continue({ headers: { ...r.request().headers(), ...PROXIED } }));
     await page.goto(url);
     await id('gate').waitFor({ timeout: 8000 });
-    check(`${name}: without a passcode it is closed and says why`, /FS_PASSCODE/.test(await id('gate-text').textContent()) && !(await id('gate-input').count()));
+    check(`${name}: ${name === 'vercel' ? 'with a passcode that is too short' : 'without a passcode'} it is closed and says why`, /FS_PASSCODE/.test(await id('gate-text').textContent()) && !(await id('gate-input').count()));
     await shot('closed');
     check(`${name}: no page errors`, !errors.length, errors.join(' | '));
   } finally { await browser.close(); }

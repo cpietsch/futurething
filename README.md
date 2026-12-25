@@ -107,10 +107,10 @@ Everything else is **optional** and has a working default:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FS_MOCK=1` | off | Use the offline mock LLM instead of Fireworks (`npm run mock` sets it). `FS_MOCK_SPEED` speeds it up or slows it down (default 1). |
-| `FS_PASSCODE` | none | What visitors must enter once per browser, at least 8 characters. Without it, only the computer the server runs on gets in. Always set it behind a proxy or tunnel. See [Who can use it](#who-can-use-it). |
-| `FS_OPEN=1` | off | No passcode, on purpose: anyone who can reach the page can spend your Fireworks credit. |
+| `FS_PASSCODE` | none | What visitors must enter once per browser, at least 8 characters. Without it, the Vercel site is open to everyone, and the Node server lets in only the computer it runs on. Always set it behind a proxy or tunnel. See [Who can use it](#who-can-use-it). |
+| `FS_OPEN=1` | off | Opens the Node server to everyone, as the Vercel site is: anyone who can reach the page can spend your Fireworks credit, up to the limits below. |
 | `FS_RUNS_PER_MIN` | 30 | Messages and actions that may start agents, per address: this many at once, then this many per minute. `0` means no limit. A class behind one router counts as one address. |
-| `FS_RUNS_PER_HOUR` | none | The same, for all visitors together, in any 60 minutes. Set it when you use `FS_OPEN=1`. A value that is not a plain number closes the server instead of lifting the limit. |
+| `FS_RUNS_PER_HOUR` | 300 where everyone may come in, otherwise none | The same, for all visitors together, in any 60 minutes. `0` means no limit. A value that is not a plain number closes the server instead of lifting the limit. |
 | `FS_TRUST_PROXY=1` | off | Behind your own reverse proxy: count the address the proxy adds to `X-Forwarded-For`. Never set it without such a proxy. It needs `FS_PASSCODE` (or `FS_OPEN=1`): without one, nobody gets in. |
 | `PORT` | 8787 | HTTP port. |
 | `FS_DATA_DIR` | `data/` | Where session files are saved. The mock lets everybody in, so it uses the folder `mock` inside it. (Maps you made with an earlier version of the mock are still in `data/`; move the ones you want into `data/mock/`.) |
@@ -127,14 +127,14 @@ A session lives at `/?s=<id>` (with optional `&view=graph|helix` and `&method=de
 
 ## Who can use it
 
-Every message starts several model calls on your Fireworks account, so the server is closed by default. `server/guard.js` decides, the same way for the Node server and for Vercel:
+Every message starts several model calls on your Fireworks account. `server/guard.js` decides who may do that:
 
-- **No passcode set:** only the computer the server runs on gets in. On Vercel, nobody does. A proxy or tunnel on that computer (nginx, `ssh -R`) can make every visitor look local, so set a passcode before you put one in front.
+- **On Vercel:** everyone, with at most 300 runs an hour for all visitors together.
+- **On the Node server:** only the computer it runs on, unless you set `FS_OPEN=1`. A proxy or tunnel on that computer (nginx, `ssh -R`) can make every visitor look local, so set a passcode before you put one in front.
 - **`FS_PASSCODE` set:** the page asks for it once and keeps a signed cookie for 30 days. Changing the passcode signs everyone out. Twenty wrong tries from one address, then two per minute.
-- **`FS_OPEN=1`:** no passcode. Set `FS_RUNS_PER_HOUR` with it.
 - **Mock mode** needs none of this: it costs nothing.
 
-Whoever is in still meets limits: requests from other websites are refused, runs are counted per address, a message or a claim has at most 2,000 characters, a map at most 2,000 items, and what a browser sends is rebuilt field by field before it reaches the map or a prompt (`server/validate.js`). The agents are told to turn down work that is not about the map. That last one is a rule for a language model, not a lock: someone with the passcode may still talk it round. Set a spending limit at Fireworks as the last line.
+Whoever is in still meets limits: requests from other websites are refused, runs are counted per address, a message or a claim has at most 2,000 characters, a map at most 2,000 items, and what a browser sends is rebuilt field by field before it reaches the map or a prompt (`server/validate.js`). The agents are told to turn down work that is not about the map. That last one is a rule for a language model, not a lock: a visitor may still talk it round. **Set a monthly spending limit at Fireworks as the last line:** when it is reached, the models stop until you raise it.
 
 **Behind your own reverse proxy**, set a passcode and `FS_TRUST_PROXY=1`, and pass on the address of the page and of the visitor. For nginx:
 
@@ -154,12 +154,12 @@ Import this GitHub repository in Vercel (zero config — `vercel.json` builds st
 
 In Vercel **Settings → Environment Variables**, set:
 
-- `FIREWORKS_API_KEY` — your Fireworks API key for live models, and `FS_PASSCODE` — the passcode visitors enter. Without a passcode the page loads but stays closed. **Or**
+- `FIREWORKS_API_KEY` — your Fireworks API key for live models. The site is then open to everyone; add `FS_PASSCODE` to open it only to people you give the passcode. **Or**
 - `FS_MOCK=1` — to run with the offline deterministic mock LLM.
 
 Then deploy again: Vercel applies new variables only to new deployments.
 
-**Old deployments keep their old code, key and passcode**, each at its own address. After the update that brought the passcode, and whenever a passcode leaks, create a new Fireworks key and revoke the old one. That shuts all of them at once. **Settings → Deployment Protection** can also put these addresses behind a Vercel login.
+**Old deployments keep their old code, key and passcode**, each at its own address. **Settings → Deployment Protection** puts these addresses behind a Vercel login. If a passcode leaks, a new Fireworks key shuts all of them at once.
 
 The limits per address are counted in the memory of one function instance, and Vercel may run several, so there they (and `FS_RUNS_PER_HOUR`) are a brake and not a guarantee. For a firm limit, add a rule under **Firewall → Configure → New Rule**: *Request Path starts with `/api/run`*, then *Rate Limit* by IP, for example 60 per 60 seconds (more if a whole class shares one address). A second rule for `/api/login` stops guessing (Hobby projects have one rate limit rule; `/api/run` matters more once the passcode is long).
 
