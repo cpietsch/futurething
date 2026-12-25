@@ -124,7 +124,7 @@ export class AgentRun {
     // Say what went wrong: "Nothing to add" is an opinion about the map, never a cover for a failure.
     if (!this.said) this.message.text = this.summaryText() || (cancelled ? 'Stopped.' : result.empty ? 'The model’s reply could not be used.' : result.error ? 'Could not reach the model.' : timedOut ? 'Ran out of time.' : 'Nothing to add this time.');
     hooks.message?.(this.message);
-    hooks.agentState?.({ agent: this.agent, state: this.message.state === 'error' ? 'error' : cancelled ? 'idle' : 'done', round: this.round, count: this.counts.accepted, note: result.error ? clip(result.error, 80) : undefined });
+    hooks.agentState?.({ agent: this.agent, state: this.message.state === 'error' ? 'error' : cancelled ? 'idle' : 'done', round: this.round, count: this.counts.accepted, note: result.error ? 'the model did not answer' : undefined }); // the reason is in the log
     return this;
   }
 
@@ -163,7 +163,7 @@ export class AgentRun {
 
   apply(op, opIdHint) {
     const res = this.store.apply({
-      opId: `${this.agent}:${opIdHint || shortId('op')}`,
+      opId: `${this.agent}:${clip(opIdHint || '', 80) || shortId('op')}`,
       actor: this.author, branch: this.branch, prompt: this.prompt, round: this.round, op,
     });
     return res;

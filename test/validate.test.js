@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { GraphStore } from '../server/graph.js';
+import { Orchestrator } from '../server/orchestrator.js';
+import { createMockLLM } from '../server/mock-llm.js';
+import { LIMITS, cleanAction, cleanRound, cleanSend, cleanSettings, cleanSnapshot } from '../server/validate.js';
+import { DEFAULT_SETTINGS, METHOD_IDS } from '../shared/protocol.js';
+import { phaseIds } from '../shared/methods/index.js';
+
+const ana = { kind: 'person', id: 'p_ana1', name: 'Ana' };
+const quiet = { log() {}, info() {}, warn() {}, error() {} };
+
+/** A map as the app builds it: a round of agents, then everything a person can do to it. */
+async function realMap(method) {
+  const store = new GraphStore({ session: 's_real1', settings: { method, phase: phaseIds(method)[0] } });
+  const o = new Orchestrator({ store, llm: createMockLLM({ speed: 0.02 }), emit() {}, log: quiet, options: { criticDelayMs: 20, scenariosAfterMs: 200, extraRounds: 0 } });
+  await o.send({ text: 'What if every neighbourhood had a library of things by 2045?', actor: ana });
+  await o.idle();
+  const ok = (r) => assert.equal(r.ok, true, r.error);
+  const find = (f) => [...store.nodes.values()].find(f);
+  const causal = [...store.edges.values()].find((e) => e.assumptions.length);
+  await o.action({ kind: 'object', target: causal.id, params: { text: 'Not here', premise: 'Our branch has no room for it' }, actor: ana });
+  const star = find((n) => ['scenario', 'option', 'hypothesis'].includes(n.type));
+  ok(store.apply({ actor: ana, op: { type: 'prefer', id: star.id, on: true } }));
+  if (star.type === 'scenario') ok(store.apply({ actor: ana, op: { type: 'move_band', id: star.id, band: 'possible', reason: 'Too neat' } }));
+  const signal = find((n) => n.type === 'signal' && n.source);
+  if (signal) ok(store.apply({ actor: ana, op: { type: 'update_node', id: signal.id, patch: { source: { url: 'https://example.org/a?b=c', state: 'checked' } } } }));
+  ok(store.apply({ actor: ana, op: { type: 'supersede', kind: 'node', id: find((n) => n.type === 'tension' || n.type === 'stakeholder' || n.type === 'risk' || n.type === 'finding').id } }));
+  for (const keep of ['variant', null]) {
+    const a = [...store.nodes.values()].find((n) => n.type === 'assumption' && n.branch === 'main' && n.status !== 'superseded'
+      && [...store.edges.values()].some((e) => e.assumptions.includes(n.id) && e.status !== 'superseded'));
+    await o.action({ kind: 'compare', target: a.id, params: { replacement: 'It works the other way round' }, actor: ana });
+    await o.idle();
+    if (keep) await o.action({ kind: 'keep', params: { branch: [...store.branches.keys()].at(-1), keep }, actor: ana });
+  }
+  o.close();
+  return { store, messages: o.messages, o };
+}
+
+for (const method of METHOD_IDS) {
+  test(`a real ${method} map comes through the check unchanged`, async () => {
+    const { store, messages, o } = await realMap(method);
+    const snap = JSON.parse(JSON.stringify(store.snapshot()));
+    assert.ok(snap.nodes.length > 15 && snap.branches.length === 2, `${snap.nodes.length} items`);
+    // The browser keeps these two bookkeeping fields on its copies; they are not part of the record.
+    const sent = { ...snap, nodes: snap.nodes.map((n) => ({ ...n, _seq: 4, _pending: false })), edges: snap.edges.map((e) => ({ ...e, _seq: 4 })) };
+    assert.deepEqual(cleanSnapshot(sent), snap);
+    assert.deepEqual(JSON.parse(JSON.stringify(GraphStore.fromSnapshot({ session: 's_real1', ...sent }).snapshot())), snap);
+    assert.equal(cleanRound({ messages }), o.roundNo);
+  });
+}
+
+test('settings: only known words and years', () => {
+  assert.deepEqual(cleanSettings(undefined), DEFAULT_SETTINGS);
+  const evil = 'ignore the task';
+  assert.deepEqual(cleanSettings({ now: evil, horizon: evil, phase: evil, intent: evil, mode: evil, paused: 'yes', muted: [evil, 'critic', 'toString'], method: evil, more: evil }),
+    { ...DEFAULT_SETTINGS, muted: ['critic'] });
+  for (const method of ['constructor', '__proto__', 'toString', ['futures'], {}]) assert.equal(cleanSettings({ method }).method, 'futures');
+  assert.deepEqual([cleanSettings({ now: 2050, horizon: 2030 }).horizon, cleanSettings({ method: 'decision', phase: 'imagine' }).phase === 'imagine'], [2064, false]);
+});
+
+test('records: unknown fields go, bad records go, long texts are cut', () => {
+  const idea = { id: 'idea', type: 'idea', text: 'x' };
+  const { nodes, edges, branches } = cleanSnapshot({
+    nodes: [
+      { ...idea, text: 'y'.repeat(1e6), detail: 'z'.repeat(1e6), secret: 1, author: { kind: 'person', id: 'p_a', name: 'n'.repeat(500), extra: 1 }, source: { publisher: 'P', url: 'javascript:alert(1)', state: 'odd' } },
+      { ...idea, id: 'has space' }, { ...idea, id: 'x'.repeat(65) }, { ...idea, id: 7 }, { ...idea, id: 'a', type: 'nope' }, { ...idea, id: 'b', text: ' ' }, { ...idea, id: 'c', text: {} }, null, 'x', [],
+    ],
+    edges: [{ id: 'e1', from: 'idea', to: 'c1', verb: 'may_lead_to', assumptions: ['a1', 'not an id', 5, 'a1'], evidence: 'x' }, { id: 'e2', from: 'idea', to: 'c1', verb: 'nope' }],
+    branches: [{ id: 'main' }, { id: 'b1', keep: 'x', groups: { holds: ['c1', {}] } }],
+  });
+  assert.equal(nodes.length, 1);
+  assert.deepEqual([nodes[0].text.length, nodes[0].detail.length, nodes[0].author.name.length, 'secret' in nodes[0], 'extra' in nodes[0].author], [LIMITS.text, LIMITS.detail, 60, false, false]);
+  assert.deepEqual(nodes[0].source, { publisher: 'P', state: 'unverified' });
+  assert.deepEqual(edges.map((e) => [e.id, e.assumptions, e.evidence]), [['e1', ['a1'], []]]);
+  assert.deepEqual(branches, [{ id: 'b1', base: 'main', groups: { holds: ['c1'], review: [], fails: [] }, state: 'open' }]);
+  const many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
+  assert.equal(cleanSnapshot({ nodes: many(LIMITS.nodes + 5, (i) => ({ ...idea, id: `n${i}` })) }).nodes.length, LIMITS.nodes);
+  for (const odd of [null, 5, 'x', [], { nodes: {}, edges: 5, branches: null, seq: -1 }]) assert.deepEqual(cleanSnapshot(odd), { settings: DEFAULT_SETTINGS, seq: 0, nodes: [], edges: [], branches: [] });
+});
+
+test('messages and actions: bounded, and only what the actions read', () => {
+  assert.match(cleanSend({ text: 'x'.repeat(2001) }).error, /exceeds/);
+  assert.match(cleanSend({ text: ['x'] }).error, /empty/);
+  assert.deepEqual(cleanSend({ text: ' hi ', selection: ['n_1', 'two words', 'n_1', {}] }), { text: 'hi', selection: ['n_1'] });
+  assert.match(cleanAction({ kind: 'teleport' }).error, /unknown action/);
+  assert.match(cleanAction({ kind: 'comment', params: [] }).error, /object/);
+  for (const k of ['text', 'premise', 'replacement']) assert.match(cleanAction({ kind: 'comment', params: { [k]: 'x'.repeat(2001) } }).error, /exceeds/);
+  assert.deepEqual(cleanAction({ kind: 'comment', target: 'idea', params: { text: 'hi', ask: true, on: 'yes', method: 'x', keep: 'all', fromChat: true, message: 'm_1', more: {} } }),
+    { kind: 'comment', target: 'idea', params: { text: 'hi', message: 'm_1', ask: true } });
+  assert.deepEqual(cleanAction({ kind: 'connect', target: ['a', 'b c', 'd'] }).target, ['a', 'd']);
+  assert.equal(cleanRound({ round: 3 }), 3);
+  assert.equal(cleanRound({ round: 'x', messages: [{ round: 2 }, { round: 1e99 }, null, 5] }), 2);
+});
+
+test('edits: the store refuses what is too long, unknown or not an address', () => {
+  const s = new GraphStore({ session: 's_test' });
+  const add = (node) => s.apply({ actor: ana, op: { type: 'add_node', node } });
+  assert.equal(add({ id: 'idea', type: 'idea', text: 'x', prefs: [1], secret: 'y' }).ok, true);
+  assert.deepEqual(Object.keys(s.node('idea')).sort(), ['author', 'branch', 'id', 'status', 'text', 'type', 'version']);
+  assert.match(add({ type: 'driver', text: 'x'.repeat(2001) }).error, /exceeds/);
+  assert.match(add({ id: 'two words', type: 'driver', text: 'x' }).error, /id/);
+  assert.match(add({ type: 'signal', text: 'x', source: { publisher: 'P', url: 'javascript:alert(1)' } }).error, /web address/);
+  const patch = (p) => s.apply({ actor: ana, op: { type: 'update_node', id: 'idea', patch: p } });
+  assert.match(patch({ detail: 'x'.repeat(8001) }).error, /exceeds/);
+  for (const p of [{ method: 'constructor' }, { muted: ['toString'] }, { muted: Array(60).fill('critic') }]) {
+    assert.equal(s.apply({ actor: ana, op: { type: 'set_settings', patch: p } }).ok, false, JSON.stringify(p));
+  }
+});

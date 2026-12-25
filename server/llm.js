@@ -8,6 +8,9 @@ import { createMockLLM } from './mock-llm.js';
 const FIRST_TOKEN_MS = Number(process.env.FS_FIRST_TOKEN_MS) || 6000;
 // A model that has written this much before its first JSON object is thinking aloud, not answering.
 const PROSE_LIMIT = 160;
+// Backstop on what one call can cost, in characters. A first draft's prompts stay near 7000. The map
+// comes last in a prompt, so cutting the end drops the items furthest from the focus.
+export const MAX_PROMPT = 24000;
 const ENDPOINT = 'https://api.fireworks.ai/inference/v1/chat/completions';
 // Ultra-fast routers first: measured on an 8-item NDJSON reply, DeepSeek ultra-fast streams
 // ~1000 tok/s (0.9 s total) against ~170 tok/s for the standard deployment, and Kimi K3.1 Pro
@@ -159,7 +162,7 @@ export function createLLM({ mock = process.env.FS_MOCK === '1', models = {}, fal
     });
     const bodyFor = (m) => JSON.stringify({
       model: m,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      messages: [{ role: 'system', content: String(system ?? '').slice(0, MAX_PROMPT) }, { role: 'user', content: String(user ?? '').slice(0, MAX_PROMPT) }],
       max_tokens: maxTokens,
       temperature,
       stream: true,

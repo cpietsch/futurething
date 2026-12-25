@@ -88,7 +88,8 @@ npm start                 # http://localhost:8787, real models through Fireworks
 FS_MOCK=1 npm start       # or: npm run mock — offline, deterministic mock LLM
 npm test                  # unit + integration tests (mock)
 npm run e2e               # Chromium end to end on the mock, screenshots in test-results/ (needs Playwright, see below)
-npm run e2e:live          # the same against Fireworks
+npm run e2e:gate          # Chromium on the passcode screen, for the Node server and the Vercel functions
+npm run e2e:live          # the same as e2e, against Fireworks
 ```
 
 ### Environment
@@ -106,6 +107,11 @@ Everything else is **optional** and has a working default:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FS_MOCK=1` | off | Use the offline mock LLM instead of Fireworks (`npm run mock` sets it). `FS_MOCK_SPEED` speeds it up or slows it down (default 1). |
+| `FS_PASSCODE` | none | What visitors must enter once per browser, at least 8 characters. Without it, only the computer the server runs on gets in. See [Who can use it](#who-can-use-it). |
+| `FS_OPEN=1` | off | No passcode, on purpose: anyone who can reach the page can spend your Fireworks credit. |
+| `FS_RUNS_PER_MIN` | 30 | Messages and actions that may start agents, per address and minute. `0` means no limit. A class behind one router counts as one address. |
+| `FS_RUNS_PER_HOUR` | none | The same, for all visitors together. Set it when you use `FS_OPEN=1`. |
+| `FS_TRUST_PROXY=1` | off | Behind your own reverse proxy: count the address the proxy adds to `X-Forwarded-For`. Never set it without such a proxy. |
 | `PORT` | 8787 | HTTP port. |
 | `FS_DATA_DIR` | `data/` | Where session files are saved. |
 | `FS_IDLE_SESSION_MS` | 30 min | Drops idle sessions from memory; they are restored from disk on return. |
@@ -119,14 +125,31 @@ The e2e runner loads `playwright`, which is not a dependency of this repo. Insta
 
 A session lives at `/?s=<id>` (with optional `&view=graph|helix` and `&method=decision|research`) and is saved to `data/<id>.jsonl`; reloading or sharing the link reopens it.
 
+## Who can use it
+
+Every message starts several model calls on your Fireworks account, so the server is closed by default. `server/guard.js` decides, the same way for the Node server and for Vercel:
+
+- **No passcode set:** only the computer the server runs on gets in. On Vercel, nobody does.
+- **`FS_PASSCODE` set:** the page asks for it once and keeps a signed cookie for 30 days. Changing the passcode signs everyone out. Ten wrong tries from one address, then one per minute.
+- **`FS_OPEN=1`:** no passcode. Set `FS_RUNS_PER_HOUR` with it.
+- **Mock mode** needs none of this: it costs nothing.
+
+Whoever is in still meets limits: requests from other websites are refused, runs are counted per address, a message or a claim has at most 2,000 characters, and what a browser sends is rebuilt field by field before it reaches the map or a prompt (`server/validate.js`). The agents are told to turn down work that is not about the map. That last one is a rule for a language model, not a lock: someone with the passcode may still talk it round. Set a spending limit at Fireworks as the last line.
+
 ## Deploy to Vercel
 
 Import this GitHub repository in Vercel (zero config — `vercel.json` builds static assets into `dist/` and deploys `api/health.js` + streaming `api/run.js`).
 
 In Vercel **Settings → Environment Variables**, set:
 
-- `FIREWORKS_API_KEY` — your Fireworks API key for live models, **or**
+- `FIREWORKS_API_KEY` — your Fireworks API key for live models, and `FS_PASSCODE` — the passcode visitors enter. Without a passcode the page loads but stays closed. **Or**
 - `FS_MOCK=1` — to run with the offline deterministic mock LLM.
+
+Then deploy again: Vercel applies new variables only to new deployments.
+
+The limits per address are counted in the memory of one function instance, and Vercel may run several, so there they are a brake and not a guarantee. For a firm limit, add a rule under **Firewall → Configure → New Rule**: *Request Path equals `/api/run`*, then *Rate Limit* by IP, for example 60 per 60 seconds. A second rule for `/api/login` stops guessing (Hobby projects have one rate limit rule; `/api/run` matters more once the passcode is long).
+
+**Analytics.** The Vercel build (`scripts/build.mjs`) loads Vercel Web Analytics. Switch it on once under **Analytics → Enable** and deploy again; until then the browser logs a harmless 404 for its script. The query string is cut off before anything is sent, because it holds the session id. The app has no React, so this is Vercel's plain-HTML script and not the `<Analytics/>` component.
 
 On Vercel the browser automatically detects `api/health` (`transport: "sse"`), switches from WebSockets to streaming SSE over `/api/run`, and persists session state in `localStorage` so reloading `/?s=<id>` restores the map and chat.
 
@@ -134,7 +157,7 @@ On Vercel the browser automatically detects `api/health` (`transport: "sse"`), s
 
 - `shared/protocol.js` — the contract: node types, verbs, ops, envelopes, chat and WebSocket messages, agent NDJSON lines.
 - `shared/methods/*` — declarative method packs (`futures`, `decision`, `research`), axis mapping (`axisPos`, `axisTicks`, `axisLabel`), display names and declarative first-draft rules (`draftStatus`).
-- `server/index.js` — static files, WebSocket hub on `/ws`, one session (store + orchestrator) per id, 16 ms op batching, per-client rate limiting and idle session eviction.
+- `server/index.js` — static files, WebSocket hub on `/ws`, one session (store + orchestrator) per id, 16 ms op batching, rate limits and idle session eviction.
 - `server/persist.js` — append-only JSONL per session; restore on restart or after idle eviction.
 - `server/graph.js`, `server/graph-ops.js` — `GraphStore`: the only way the graph changes; validates every op (a causal link needs `because` plus assumptions or evidence), permissions (agents cannot overwrite human edits, act while paused, prefer or decide), idempotency, replay.
 - `server/compare.js` — dependency walk (still holds / needs review / no longer follows) and comparison branches.
@@ -145,6 +168,7 @@ On Vercel the browser automatically detects `api/health` (`transport: "sse"`), s
 - `public/chat.js`, `threads.js` — conversation column, method picker and the thin threads from chat lines to the map.
 - `public/inspector.js`, `compare-view.js`, `outline.js` — item card with core and method controls, the flat Compare view, the text outline.
 - `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls. In the Helix, names stand in columns beside the strands (`graph/columns.js`). Below 860 px the chat and the map take turns, with a `Chat | Map` switch along the bottom.
+- `server/guard.js`, `server/validate.js` — who may use the server and how often; what a browser may send. `api/login.js` and `public/ui/gate.js` are the passcode’s two ends.
 - `public/ui/wizard.js` — the five-step interface tour behind the **?** button and the welcome panel’s *Take a quick tour*.
 
 ## The first minute
@@ -173,4 +197,4 @@ Live runs had no agent lines rejected by the store.
 - Show all now, Follow presenter, the Polak opening.
 - Undo, threaded comments in the graph, retrieval/duplicate detection, exports (cards, handout, replay).
 - Connect adds the proposed link straight away (as a proposal) instead of after a review step.
-- Auth / access control.
+- Accounts. There is one passcode for everybody, and on the Node server anyone who has it can open a session whose link they know.

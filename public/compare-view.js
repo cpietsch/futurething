@@ -114,7 +114,7 @@ export function createCompareView(mapEl, o) {
         h('button', { type: 'button', onclick: () => o.onSelect(it.id) }, 'Select'),
         h('button', { type: 'button', 'aria-expanded': String(formOpen), onclick: () => { if (formOpen) openForms.delete(it.id); else openForms.set(it.id, ''); lastSig = ''; render(); } }, 'Challenge')));
     if (formOpen) {
-      const t = h('textarea', { 'data-for': it.id, rows: 2, placeholder: 'I don’t think that follows, because…', 'aria-label': 'Objection' });
+      const t = h('textarea', { 'data-for': it.id, rows: 2, maxlength: 2000, placeholder: 'I don’t think that follows, because…', 'aria-label': 'Objection' });
       t.value = openForms.get(it.id) || '';
       li.append(t, h('div', {}, h('button', { type: 'button', class: 'btn-small', onclick: () => {
         if (!t.value.trim()) return t.focus();

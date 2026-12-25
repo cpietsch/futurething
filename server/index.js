@@ -6,14 +6,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { C2S, S2C, ACTIONS, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
+import { C2S, S2C, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
 import { methodOf } from '../shared/methods/index.js';
 import { GraphStore } from './graph.js';
 import { SessionLog, loadSession, isValidSessionId } from './persist.js';
+import { accessConfig, accessInfo, checkAccess, clientAddress, createLimits, login, readJson, refusal, sameOrigin, sendJson } from './guard.js';
+import { cleanAction, cleanSend, echo, ids, isObj } from './validate.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MAX_TEXT_LEN = 2000;
-const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const MAX_SESSIONS = 1000;          // held in memory at once
+const MAX_SOCKETS = 100;            // open connections from one address (a class behind one router)
+// Close codes the browser understands (public/ws.js): ask for the passcode, or give up.
+const CLOSE_PASSCODE = 4401;
+const CLOSE_REFUSED = 4403;
 
 // Longest prefix first: /vendor/three/addons/ must win over /vendor/three/.
 const MOUNTS = [
@@ -44,16 +49,6 @@ export function resolveStatic(urlPath) {
     return file;
   }
   return null;
-}
-
-function sendJson(res, status, body) {
-  res.writeHead(status, {
-    'content-type': TYPES['.json'],
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-    'referrer-policy': 'no-referrer',
-  });
-  res.end(JSON.stringify(body));
 }
 
 /** The request target as a URL, or null when it is malformed ("//"). */
@@ -117,7 +112,9 @@ async function defaultOrchestratorFactory(log) {
 /**
  * Start the server.
  * @param {{ port?: number, dataDir?: string, createOrchestrator?: ({store, emit, session}) => object,
- *           idleSessionMs?: number, rateLimit?: { burst?: number, perSec?: number } | false, log?: Console }} opts
+ *           idleSessionMs?: number, rateLimit?: { burst?: number, perSec?: number } | false,
+ *           access?: object, limits?: object, log?: Console }} opts
+ *   rateLimit: messages per connection; limits: runs and sign-ins per address (guard.js createLimits)
  * @returns {Promise<{ port: number, url: string, sessions: Map, server: http.Server, close: () => Promise<void> }>}
  */
 export async function startServer({
@@ -126,6 +123,8 @@ export async function startServer({
   createOrchestrator,
   idleSessionMs = Number(process.env.FS_IDLE_SESSION_MS ?? 30 * 60 * 1000),
   rateLimit = { burst: 60, perSec: 20 },
+  access = accessConfig(),
+  limits = createLimits(),
   log = console,
 } = {}) {
   const makeOrchestrator = createOrchestrator || await defaultOrchestratorFactory(log);
@@ -213,11 +212,14 @@ export async function startServer({
   function handle(req, res) {
     const url = parseUrl(req.url);
     if (!url) return sendJson(res, 400, { error: 'malformed URL' });
+    if (url.pathname === '/api/login' && req.method === 'POST') return signIn(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
     if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, sessions: sessions.size });
-    if (url.pathname === '/api/health') return sendJson(res, 200, { ok: true, transport: 'ws', sessions: sessions.size });
+    if (url.pathname === '/api/health') return sendJson(res, 200, { ok: true, transport: 'ws', ...accessInfo(req, access) });
     const m = url.pathname.match(/^\/api\/session\/([^/]+)\/graph$/);
     if (m) {
+      const no = refusal(req, access);
+      if (no) return sendJson(res, no.status, no.body);
       const id = m[1]; // valid ids need no decoding
       const session = isValidSessionId(id) ? openSession(id, { create: false }) : null;
       if (!session) return sendJson(res, 404, { error: 'no such session' });
@@ -226,6 +228,16 @@ export async function startServer({
       return sendJson(res, 200, body);
     }
     serveStatic(req, res, url);
+  }
+
+  async function signIn(req, res) {
+    try {
+      const r = await login(req, await readJson(req, 2048), access, limits.logins);
+      sendJson(res, r.status, r.body, r.headers);
+    } catch (err) {
+      if (!err.status) log.error('[server] login', err);
+      if (!res.headersSent) sendJson(res, err.status || 500, { error: err.status ? err.message : 'internal error' });
+    }
   }
 
   // One request must never take down every session: an unexpected error costs only its own reply.
@@ -240,23 +252,40 @@ export async function startServer({
   // WebSocket
   // ------------------------------------------------------------------------------------------
 
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1 << 20 });
+  // Another website cannot open a socket through a visitor's browser. A missing passcode is told
+  // after the handshake instead, because a browser cannot read why a handshake failed.
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1 << 18, verifyClient: ({ req }) => sameOrigin(req) });
+  const sockets = new Map(); // address -> open connections
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    ws.on('error', () => {});
+    const entry = checkAccess(req, access);
+    if (entry !== 'ok') { ws.close(entry === 'passcode' ? CLOSE_PASSCODE : CLOSE_REFUSED, entry); return; }
+    const address = clientAddress(req, access);
+    if ((sockets.get(address) || 0) >= MAX_SOCKETS) { ws.close(1013, 'too many connections'); return; }
+    sockets.set(address, (sockets.get(address) || 0) + 1);
+    ws.on('close', () => { const n = sockets.get(address) - 1; if (n > 0) sockets.set(address, n); else sockets.delete(address); });
+
     const client = { you: null, role: 'participant', selection: [], camera: undefined, session: null };
-    const rl = rateLimit ? { burst: rateLimit.burst ?? 60, perSec: rateLimit.perSec ?? 20, tokens: rateLimit.burst ?? 60, at: Date.now() } : null;
     const reply = (msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
     const error = (message, extra = {}) => reply({ t: S2C.error, message, ...extra });
 
-    function allow() {
-      if (!rl) return true;
-      const now = Date.now();
-      rl.tokens = Math.min(rl.burst, rl.tokens + ((now - rl.at) / 1000) * rl.perSec);
-      rl.at = now;
-      if (rl.tokens < 1) return false;
-      rl.tokens -= 1;
-      return true;
+    /** A token bucket for this connection. */
+    function bucket(burst, perSec) {
+      let tokens = burst;
+      let at = Date.now();
+      return () => {
+        const now = Date.now();
+        tokens = Math.min(burst, tokens + ((now - at) / 1000) * perSec);
+        at = now;
+        if (tokens < 1) return false;
+        tokens -= 1;
+        return true;
+      };
     }
+    const allow = rateLimit ? bucket(rateLimit.burst ?? 60, rateLimit.perSec ?? 20) : () => true;
+    const allowHello = bucket(20, 1);      // each hello may read or create a file
+    const allowPresence = bucket(60, 20);  // each one goes to everybody in the session
 
     function leave() {
       const s = client.session;
@@ -271,6 +300,7 @@ export async function startServer({
       leave();
       let id = msg.session;
       if (id !== undefined && id !== null && id !== '' && !isValidSessionId(id)) return error('invalid session id');
+      if (!sessions.has(id) && sessions.size >= MAX_SESSIONS) return error('The server is full. Try again later.', { code: 'full' });
       if (!id) { do id = shortId('s'); while (sessions.has(id) || loadSession(dataDir, id)); }
       const session = openSession(id);
       flushOps(session); // the snapshot below must not miss or repeat queued envelopes
@@ -295,76 +325,79 @@ export async function startServer({
       presence(session);
     }
 
+    function presenceOf(msg, s) { // never stored
+      if (Array.isArray(msg.selection)) client.selection = ids(msg.selection);
+      if (isObj(msg.camera) && JSON.stringify(msg.camera).length <= 500) client.camera = msg.camera;
+      presence(s);
+    }
+
     async function route(msg) {
       if (typeof msg.t !== 'string') return error('message type must be a string');
-      if (msg.t === C2S.hello) return hello(msg);
+      const back = echo(msg);
+      if (msg.t === C2S.hello) return allowHello() ? hello(msg) : error('rate limit exceeded', { code: 'rate_limited' });
       const s = client.session;
       if (!s) return error('say hello first');
       s.lastActive = Date.now();
-      if (msg.t !== C2S.presence && !allow()) {
-        return error('rate limit exceeded', { code: 'rate_limited', opId: msg.opId, clientId: msg.clientId });
+      if (msg.t === C2S.presence) return allowPresence() ? presenceOf(msg, s) : undefined;
+      if (!allow()) return error('rate limit exceeded', { ...back, code: 'rate_limited' });
+      if (msg.t === C2S.send || msg.t === C2S.action) {
+        const run = limits.run(address);
+        if (!run.ok) return error(run.error, { ...back, code: 'rate_limited' });
       }
       const o = s.orchestrator;
       const you = client.you;
       switch (msg.t) {
         case C2S.send: {
-          if (typeof msg.text !== 'string' || !msg.text.trim()) return error('empty message', { clientId: msg.clientId });
-          if (msg.text.length > MAX_TEXT_LEN) return error(`message exceeds ${MAX_TEXT_LEN} characters`, { clientId: msg.clientId });
-          const sel = Array.isArray(msg.selection) ? msg.selection.filter((x) => typeof x === 'string').slice(0, 50) : [];
-          return o.send({ text: msg.text.trim(), selection: sel, actor: you, clientId: msg.clientId });
+          const r = cleanSend(msg);
+          return r.error ? error(r.error, back) : o.send({ ...r, actor: you, clientId: back.clientId });
         }
-        case C2S.action:
-          if (typeof msg.kind !== 'string' || !ACTIONS.includes(msg.kind)) return error(`unknown action ${msg.kind}`, { clientId: msg.clientId });
-          if (msg.params !== undefined && !isPlainObject(msg.params)) return error('action params must be an object', { clientId: msg.clientId });
-          return o.action({ kind: msg.kind, target: msg.target, params: msg.params || {}, actor: you, clientId: msg.clientId });
+        case C2S.action: {
+          const r = cleanAction(msg);
+          return r.error ? error(r.error, back) : o.action({ ...r, actor: you, clientId: back.clientId });
+        }
         case C2S.op: {
           const op = msg.op;
-          if (!isPlainObject(op)) return error('op must be an object', { opId: msg.opId });
+          if (!isObj(op)) return error('op must be an object', back);
           // Pausing must also abort streams in flight, which only the orchestrator can do.
-          if (op.type === 'set_settings' && isPlainObject(op.patch)) {
+          if (op.type === 'set_settings' && isObj(op.patch)) {
             const { paused, ...rest } = op.patch;
             if (paused === true) o.pause(you);
             if (paused === false) o.resume(you);
             if (Object.keys(rest).length) {
               const r = o.settings(rest, you);
-              if (r && r.ok === false) error(r.error, { opId: msg.opId, code: r.code });
+              if (r && r.ok === false) error(r.error, { ...back, code: r.code });
             }
             return;
           }
           const r = s.store.apply({ opId: msg.opId, actor: you, branch: typeof msg.branch === 'string' ? msg.branch : 'main', op });
-          if (!r.ok) error(r.error, { opId: msg.opId, code: r.code });
+          if (!r.ok) error(r.error, { ...back, code: r.code });
           return;
         }
         case C2S.pause: return o.pause(you);
         case C2S.resume: return o.resume(you);
         case C2S.settings: {
-          if (msg.patch !== undefined && !isPlainObject(msg.patch)) return error('settings patch must be an object');
+          if (msg.patch !== undefined && !isObj(msg.patch)) return error('settings patch must be an object');
           const r = await o.settings(msg.patch || {}, you);
           if (r && r.ok === false) error(r.error, { code: r.code });
           return;
         }
-        case C2S.presence:
-          if (Array.isArray(msg.selection)) client.selection = msg.selection.filter((x) => typeof x === 'string').slice(0, 50);
-          if (isPlainObject(msg.camera)) client.camera = msg.camera;
-          return presence(s); // never stored
         default:
-          return error(`unknown message type ${msg.t}`);
+          return error('unknown message type', back);
       }
     }
 
     ws.on('message', async (data) => {
       let msg;
       try { msg = JSON.parse(String(data)); } catch { return error('frames must be JSON'); }
-      if (!isPlainObject(msg)) return error('frames must be JSON objects');
+      if (!isObj(msg)) return error('frames must be JSON objects');
       try {
         await route(msg);
       } catch (err) {
         log.error('[server]', msg.t, err);
-        error(err.message || String(err), { clientId: msg.clientId });
+        error('Something went wrong with that request.', echo(msg));
       }
     });
     ws.on('close', leave);
-    ws.on('error', () => {});
   });
 
   await new Promise((resolve, reject) => {
@@ -389,6 +422,11 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve
 if (isMain) {
   const srv = await startServer();
   console.log(`FutureThing on ${srv.url}${process.env.FS_MOCK === '1' ? ' (mock LLM)' : ''}`);
+  const { mode, reason } = accessConfig();
+  if (mode === 'passcode') console.log('Visitors need the passcode in FS_PASSCODE.');
+  else if (mode === 'local') console.log('Only this computer can use it. Set FS_PASSCODE to let others in.');
+  else if (mode === 'closed') console.warn(reason);
+  else if (process.env.FS_MOCK !== '1') console.warn('FS_OPEN=1: anyone who can reach this server can spend your Fireworks credit.');
   const stop = async () => { await srv.close(); process.exit(0); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

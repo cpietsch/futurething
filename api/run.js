@@ -1,53 +1,57 @@
 // Vercel streaming SSE endpoint: hydrates a GraphStore from the client snapshot, runs the
 // requested action/op through the Orchestrator, and streams S2C events back as SSE frames.
 
-import { C2S, S2C, ACTIONS, shortId } from '../shared/protocol.js';
+import { C2S, S2C, shortId } from '../shared/protocol.js';
 import { GraphStore } from '../server/graph.js';
 import { Orchestrator } from '../server/orchestrator.js';
 import { createLLM } from '../server/llm.js';
+import { accessConfig, clientAddress, createLimits, inWords, readJson, refusal, sendJson } from '../server/guard.js';
+import { LIMITS, cleanAction, cleanRound, cleanSend, echo, isObj } from '../server/validate.js';
 
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const MAX_TEXT_LEN = 2000;
-const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-
-function sendJson(res, status, body) {
-  res.statusCode = status;
-  res.setHeader('content-type', 'application/json; charset=utf-8');
-  res.setHeader('cache-control', 'no-store');
-  res.setHeader('x-content-type-options', 'nosniff');
-  res.end(JSON.stringify(body));
-}
-
-async function readBody(req) {
-  if (isPlainObject(req.body)) return req.body;
-  if (typeof req.body === 'string') return JSON.parse(req.body);
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > MAX_BODY_BYTES) throw new Error('request body too large');
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8');
-  return raw ? JSON.parse(raw) : {};
-}
+// Counted in this instance's memory. Vercel reuses an instance for many requests but may run several,
+// so these are a brake, not a guarantee; README.md "Deploy to Vercel" has the firewall rule for that.
+const limits = createLimits();
+const MAX_OPEN = 12; // streams one address may hold open at once
+const open = new Map();
+const STARTS_AGENTS = new Set([C2S.send, C2S.action]);
 
 export default async function handler(req, res) {
-  if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
+  if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' }, { allow: 'POST' });
+  const config = accessConfig();
+  const no = refusal(req, config);
+  if (no) return sendJson(res, no.status, no.body);
+
+  const address = clientAddress(req, config);
+  const busy = (retryAfter, error) => sendJson(res, 429, { error, code: 'rate_limited' }, { 'retry-after': String(retryAfter) });
+  const calls = limits.requests.take(address);
+  if (!calls.ok) return busy(calls.retryAfter, `Too many requests. Try again in ${inWords(calls.retryAfter)}.`);
 
   let body;
   try {
-    body = await readBody(req);
+    body = await readJson(req, LIMITS.body);
   } catch (err) {
-    return sendJson(res, 400, { error: `invalid JSON body: ${err.message}` });
+    return sendJson(res, err.status || 400, { error: err.status ? err.message : 'the request could not be read' });
   }
 
-  const request = body?.request;
-  if (!isPlainObject(request) || typeof request.t !== 'string') {
+  const request = body.request;
+  if (!isObj(request) || typeof request.t !== 'string') {
     return sendJson(res, 400, { error: 'request must be an object with string field t' });
   }
+  if ((open.get(address) || 0) >= MAX_OPEN) return busy(5, 'Too many requests at once. Wait for one to finish.');
+  if (STARTS_AGENTS.has(request.t)) {
+    const run = limits.run(address);
+    if (!run.ok) return busy(run.retryAfter, run.error);
+  }
+  open.set(address, (open.get(address) || 0) + 1);
+  try {
+    await stream(res, body, request);
+  } finally {
+    const left = open.get(address) - 1;
+    if (left > 0) open.set(address, left); else open.delete(address);
+  }
+}
 
+async function stream(res, body, request) {
   res.statusCode = 200;
   res.setHeader('content-type', 'text/event-stream; charset=utf-8');
   res.setHeader('cache-control', 'no-cache, no-transform');
@@ -61,22 +65,15 @@ export default async function handler(req, res) {
     if (res.writableEnded || res.destroyed) return;
     res.write(`data: ${JSON.stringify(msg)}\n\n`);
   };
-  const sendError = (message, extra = {}) => sendEvent({ t: S2C.error, message, ...extra });
+  const back = echo(request);
+  const sendError = (message, extra = {}) => sendEvent({ t: S2C.error, message, ...back, ...extra });
 
   const session = typeof body.session === 'string' && /^s_[a-z0-9]{4,24}$/.test(body.session)
     ? body.session
     : shortId('s');
-  const snap = isPlainObject(body.snapshot) ? body.snapshot : {};
-  const store = GraphStore.fromSnapshot({
-    session,
-    settings: isPlainObject(snap.settings) ? snap.settings : {},
-    seq: snap.seq,
-    nodes: Array.isArray(snap.nodes) ? snap.nodes : [],
-    edges: Array.isArray(snap.edges) ? snap.edges : [],
-    branches: Array.isArray(snap.branches) ? snap.branches : [],
-  });
+  const store = GraphStore.fromSnapshot({ ...(isObj(body.snapshot) ? body.snapshot : {}), session });
 
-  const youIn = isPlainObject(body.you) ? body.you : {};
+  const youIn = isObj(body.you) ? body.you : {};
   const pid = typeof youIn.id === 'string' && /^p_[a-z0-9]{4,24}$/.test(youIn.id) ? youIn.id : shortId('p');
   const name = typeof youIn.name === 'string' && youIn.name.trim() ? youIn.name.trim().slice(0, 60) : 'Guest';
   const actor = { kind: 'person', id: pid, name };
@@ -89,10 +86,7 @@ export default async function handler(req, res) {
     log: console,
   });
 
-  const rawMessages = Array.isArray(body.messages) ? body.messages : Array.isArray(snap.messages) ? snap.messages : [];
-  orchestrator.messages = rawMessages
-    .filter((m) => isPlainObject(m) && !m._local && !m._synthetic)
-    .map((m) => structuredClone(m));
+  orchestrator.roundNo = cleanRound(body); // all a request needs from the chat so far
 
   store.on('op', (env) => sendEvent({ t: S2C.ops, batch: [env] }));
 
@@ -112,54 +106,41 @@ export default async function handler(req, res) {
   try {
     switch (request.t) {
       case C2S.send: {
-        if (typeof request.text !== 'string' || !request.text.trim()) {
-          sendError('empty message', { clientId: request.clientId });
-          break;
-        }
-        if (request.text.length > MAX_TEXT_LEN) {
-          sendError(`message exceeds ${MAX_TEXT_LEN} characters`, { clientId: request.clientId });
-          break;
-        }
-        const sel = Array.isArray(request.selection) ? request.selection.filter((x) => typeof x === 'string').slice(0, 50) : [];
-        await orchestrator.send({ text: request.text.trim(), selection: sel, actor, clientId: request.clientId });
+        const r = cleanSend(request);
+        if (r.error) { sendError(r.error); break; }
+        await orchestrator.send({ ...r, actor, clientId: back.clientId });
         await orchestrator.idle();
         break;
       }
       case C2S.action: {
-        if (typeof request.kind !== 'string' || !ACTIONS.includes(request.kind)) {
-          sendError(`unknown action ${request.kind}`, { clientId: request.clientId });
-          break;
-        }
-        if (request.params !== undefined && !isPlainObject(request.params)) {
-          sendError('action params must be an object', { clientId: request.clientId });
-          break;
-        }
-        await orchestrator.action({ kind: request.kind, target: request.target, params: request.params || {}, actor, clientId: request.clientId });
+        const r = cleanAction(request);
+        if (r.error) { sendError(r.error); break; }
+        await orchestrator.action({ ...r, actor, clientId: back.clientId });
         await orchestrator.idle();
         break;
       }
       case C2S.op: {
         const op = request.op;
-        if (!isPlainObject(op)) {
-          sendError('op must be an object', { opId: request.opId });
+        if (!isObj(op)) {
+          sendError('op must be an object');
           break;
         }
-        if (op.type === 'set_settings' && isPlainObject(op.patch)) {
+        if (op.type === 'set_settings' && isObj(op.patch)) {
           const { paused, ...rest } = op.patch;
           if (paused === true) orchestrator.pause(actor);
           if (paused === false) orchestrator.resume(actor);
           if (Object.keys(rest).length) {
             const r = await orchestrator.settings(rest, actor);
-            if (r && r.ok === false) sendError(r.error, { opId: request.opId, code: r.code });
+            if (r && r.ok === false) sendError(r.error, { code: r.code });
           }
           break;
         }
         const r = store.apply({ opId: request.opId, actor, branch: typeof request.branch === 'string' ? request.branch : 'main', op });
-        if (!r.ok) sendError(r.error, { opId: request.opId, code: r.code });
+        if (!r.ok) sendError(r.error, { code: r.code });
         break;
       }
       case C2S.settings: {
-        if (request.patch !== undefined && !isPlainObject(request.patch)) {
+        if (request.patch !== undefined && !isObj(request.patch)) {
           sendError('settings patch must be an object');
           break;
         }
@@ -175,11 +156,11 @@ export default async function handler(req, res) {
         orchestrator.resume(actor);
         break;
       default:
-        sendError(`unknown message type ${request.t}`);
+        sendError('unknown message type');
     }
   } catch (err) {
     console.error('[api/run]', request.t, err);
-    sendError(err.message || String(err), { clientId: request.clientId });
+    sendError('Something went wrong with that request.');
   } finally {
     finished = true;
     clearTimeout(safetyTimer);

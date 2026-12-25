@@ -9,12 +9,17 @@ import {
 } from '../shared/protocol.js';
 import { METHODS, methodOf, phaseIds, preferable, typeInfo } from '../shared/methods/index.js';
 import { walk } from './compare.js';
+import { LIMITS, isAgentId, isHttpUrl, isId, isMethod, isYearSetting } from './validate.js';
 
 // NODE_TYPES is the union of every method pack's types: a node made under one method stays valid
 // (and editable) after the session switches to another.
 const NODE_PATCH = ['text', 'detail', 'year', 'stage', 'band', 'bandReason', 'status', 'inferred', 'source'];
 const MAX_STAGE = Math.max(...Object.values(METHODS).map((m) => (m.axis.stops || []).length)) - 1;
 const EDGE_PATCH = ['because', 'verb', 'assumptions', 'evidence', 'status'];
+// What a new record may carry; anything else a client adds is dropped, not stored.
+const NODE_KEYS = ['id', 'type', ...NODE_PATCH, 'author', 'branch', 'prompt'];
+const EDGE_KEYS = ['id', 'from', 'to', ...EDGE_PATCH, 'author', 'branch', 'prompt'];
+const SOURCE_KEYS = ['publisher', 'url', 'location', 'passage', 'observed', 'retrieved', 'state'];
 const SETTINGS_KEYS = Object.keys(DEFAULT_SETTINGS);
 const AGENT_STATUSES = ['proposed', 'held'];
 
@@ -24,6 +29,13 @@ const nonEmpty = (s) => isStr(s) && s.trim().length > 0;
 const isPerson = (a) => a && a.kind === 'person';
 const isAgent = (a) => a && a.kind === 'agent';
 const dead = (item) => !item || item.status === 'superseded';
+const keepOnly = (rec, keys) => { for (const k of Object.keys(rec)) if (!keys.includes(k)) delete rec[k]; };
+const pick = (rec, keys) => Object.fromEntries(keys.filter((k) => rec[k] !== undefined).map((k) => [k, rec[k]]));
+/** A failure for the first [value, limit, name] whose text is over its limit. */
+function tooLong(...checks) {
+  const hit = checks.find(([v, max]) => isStr(v) && v.length > max);
+  return hit ? fail('invalid', `${hit[2]} exceeds ${hit[1]} characters`) : null;
+}
 /** Items a person made, or edited by hand, are off limits for agents. */
 const humanOwned = (item) => isPerson(item.author) || item.protected === true;
 
@@ -51,11 +63,15 @@ function normStage(v) {
  *  "checked" is a mark only a person adds after reading the passage. */
 function normSource(src, prev, actor, at) {
   if (!src || typeof src !== 'object' || Array.isArray(src)) return fail('invalid', 'source must be an object');
-  const s = { ...(prev || {}), ...src };
+  const s = { ...(prev || {}), ...pick(src, SOURCE_KEYS) };
   if (!nonEmpty(s.publisher)) return fail('invalid', 'source.publisher is required');
   for (const k of ['url', 'location', 'passage', 'observed', 'retrieved']) {
     if (s[k] !== undefined && s[k] !== null && !isStr(s[k])) return fail('invalid', `source.${k} must be a string`);
   }
+  if (nonEmpty(s.url) && !isHttpUrl(s.url)) return fail('invalid', 'source.url must be a web address');
+  const long = tooLong([s.publisher, LIMITS.short, 'source.publisher'], [s.location, LIMITS.text, 'source.location'], [s.passage, LIMITS.text, 'source.passage'],
+    [s.observed, LIMITS.short, 'source.observed'], [s.retrieved, 40, 'source.retrieved']);
+  if (long) return long;
   if (s.state === undefined) s.state = nonEmpty(s.passage) && (nonEmpty(s.url) || nonEmpty(s.location)) ? 'attached' : 'unverified';
   if (!SOURCE_STATES.includes(s.state)) return fail('invalid', `source.state must be one of ${SOURCE_STATES.join(', ')}`);
   if (s.state === 'checked' && (!prev || prev.state !== 'checked')) {
@@ -76,7 +92,7 @@ function checkNodeFields(n) {
   if (n.bandReason !== undefined && n.bandReason !== null && !isStr(n.bandReason)) return fail('invalid', 'bandReason must be a string');
   if (n.inferred !== undefined && typeof n.inferred !== 'boolean') return fail('invalid', 'inferred must be a boolean');
   if (!STATUSES.includes(n.status)) return fail('invalid', `status must be one of ${STATUSES.join(', ')}`);
-  return null;
+  return tooLong([n.text, LIMITS.text, 'the text'], [n.detail, LIMITS.detail, 'the detail'], [n.bandReason, LIMITS.text, 'the reason']);
 }
 
 /** A referenced node must exist, and may live on main or on the same compare branch. */
@@ -93,6 +109,9 @@ function checkEdgeFields(store, e) {
   if (!Array.isArray(e.assumptions) || !e.assumptions.every(isStr)) return fail('invalid', 'edge.assumptions must be an array of ids');
   if (!Array.isArray(e.evidence) || !e.evidence.every(isStr)) return fail('invalid', 'edge.evidence must be an array of ids');
   if (e.because !== undefined && e.because !== null && !isStr(e.because)) return fail('invalid', 'edge.because must be a string');
+  const long = tooLong([e.because, LIMITS.text, 'the reason']);
+  if (long) return long;
+  if (e.assumptions.length > LIMITS.refs || e.evidence.length > LIMITS.refs) return fail('invalid', `a link can name at most ${LIMITS.refs} assumptions or signals`);
   if (!STATUSES.includes(e.status)) return fail('invalid', `status must be one of ${STATUSES.join(', ')}`);
   if (e.from === e.to) return fail('invalid', 'an edge cannot point at its own source');
   for (const [id, what] of [[e.from, 'from'], [e.to, 'to']]) {
@@ -144,7 +163,8 @@ function checkAuthor(env, rec) {
   const actor = env.actor;
   if (rec.author === undefined) { rec.author = actor; return null; }
   const a = rec.author;
-  if (!a || !['agent', 'person'].includes(a.kind) || !nonEmpty(a.id)) return fail('invalid', 'author must be { kind, id, name }');
+  if (!a || !['agent', 'person'].includes(a.kind) || !isId(a.id)) return fail('invalid', 'author must be { kind, id, name }');
+  rec.author = { kind: a.kind, id: a.id, ...(isStr(a.name) ? { name: a.name.slice(0, 60) } : {}) };
   // An agent may not put words in a person's mouth. Exception: the orchestrator seeds the idea
   // node from the person's own first message.
   if (isAgent(actor) && isPerson(a) && rec.type !== 'idea') return fail('forbidden', 'an agent cannot author items as a person');
@@ -172,8 +192,10 @@ export const HANDLERS = {
       const { op } = env;
       if (!op.node || typeof op.node !== 'object') return fail('invalid', 'add_node needs a node');
       const n = op.node;
+      keepOnly(n, NODE_KEYS); // among others prefs, bandMoves and objections: they have their own ops
       n.id ??= shortId('n');
-      if (!nonEmpty(n.id)) return fail('invalid', 'node.id must be a string');
+      if (!isId(n.id)) return fail('invalid', 'node.id must be a short id without spaces');
+      if (store.nodes.size >= LIMITS.nodes) return fail('full', `this map is full (${LIMITS.nodes} items)`);
       if (store.nodes.has(n.id) || store.edges.has(n.id)) return fail('conflict', `id "${n.id}" already exists`);
       const err = checkAuthor(env, n);
       if (err) return err;
@@ -197,9 +219,8 @@ export const HANDLERS = {
         if (s.code) return s;
         n.source = s.source;
       }
-      // Social records only change through their own ops.
-      delete n.prefs; delete n.bandMoves; delete n.objections; delete n.protected;
       n.version = 1;
+      if (!isId(n.prompt)) delete n.prompt;
       if (env.prompt !== undefined && n.prompt === undefined) n.prompt = env.prompt;
       return null;
     },
@@ -215,8 +236,10 @@ export const HANDLERS = {
       const { op } = env;
       if (!op.edge || typeof op.edge !== 'object') return fail('invalid', 'add_edge needs an edge');
       const e = op.edge;
+      keepOnly(e, EDGE_KEYS);
       e.id ??= shortId('e');
-      if (!nonEmpty(e.id)) return fail('invalid', 'edge.id must be a string');
+      if (!isId(e.id)) return fail('invalid', 'edge.id must be a short id without spaces');
+      if (store.edges.size >= LIMITS.edges) return fail('full', `this map is full (${LIMITS.edges} links)`);
       if (store.nodes.has(e.id) || store.edges.has(e.id)) return fail('conflict', `id "${e.id}" already exists`);
       const err = checkAuthor(env, e);
       if (err) return err;
@@ -235,8 +258,8 @@ export const HANDLERS = {
       if (isAgent(env.actor) && [e.from, e.to, ...e.assumptions, ...e.evidence].some((id) => dead(store.nodes.get(id)))) {
         e.status = 'held';
       }
-      delete e.objections; delete e.protected;
       e.version = 1;
+      if (!isId(e.prompt)) delete e.prompt;
       if (env.prompt !== undefined && e.prompt === undefined) e.prompt = env.prompt;
       return null;
     },
@@ -335,7 +358,11 @@ export const HANDLERS = {
       const o = op.objection;
       if (!o || !nonEmpty(o.text)) return fail('invalid', 'objection.text is required');
       if (o.premise !== undefined && o.premise !== null && !isStr(o.premise)) return fail('invalid', 'objection.premise must be a string');
-      o.id ??= shortId('o');
+      const long = tooLong([o.text, LIMITS.text, 'the objection'], [o.premise, LIMITS.text, 'the premise']);
+      if (long) return long;
+      if ((item.objections || []).length >= LIMITS.records) return fail('full', `at most ${LIMITS.records} objections to one item`);
+      keepOnly(o, ['id', 'text', 'premise']);
+      if (!isId(o.id)) o.id = shortId('o');
       o.by = env.actor; // an objection is always recorded under whoever raised it
       o.at = env.at;
       o.text = o.text.trim();
@@ -385,6 +412,9 @@ export const HANDLERS = {
       if (n.type !== 'scenario') return fail('invalid', 'only scenarios sit in plausibility bands');
       if (!BANDS.includes(op.band)) return fail('invalid', `band must be one of ${BANDS.join(', ')}`);
       if (op.reason !== undefined && op.reason !== null && !isStr(op.reason)) return fail('invalid', 'reason must be a string');
+      const long = tooLong([op.reason, LIMITS.text, 'the reason']);
+      if (long) return long;
+      if ((n.bandMoves || []).length >= LIMITS.records) return fail('full', `at most ${LIMITS.records} moves of one item`);
       env.branch = n.branch;
       return null;
     },
@@ -406,7 +436,7 @@ export const HANDLERS = {
       env.branch = item.branch;
       if (isAgent(actor) && humanOwned(item)) return fail('forbidden', 'agents cannot hide human items');
       if (item.status === 'superseded') return fail('conflict', `${op.kind} "${op.id}" is already superseded`);
-      if (op.by !== undefined && op.by !== null && !isStr(op.by)) return fail('invalid', 'by must be an id');
+      if (op.by !== undefined && op.by !== null && !isId(op.by)) return fail('invalid', 'by must be an id');
       return null;
     },
     run(store, env) {
@@ -446,11 +476,10 @@ export const HANDLERS = {
       if (!p || typeof p !== 'object' || Object.keys(p).length === 0) return fail('invalid', 'set_settings needs a patch');
       const bad = Object.keys(p).filter((k) => !SETTINGS_KEYS.includes(k));
       if (bad.length) return fail('invalid', `unknown settings ${bad.join(', ')}`);
-      const intOk = (v) => Number.isInteger(v) && v > 1900 && v < 3000;
-      if ('now' in p && !intOk(p.now)) return fail('invalid', 'now must be a year');
-      if ('horizon' in p && !intOk(p.horizon)) return fail('invalid', 'horizon must be a year');
+      if ('now' in p && !isYearSetting(p.now)) return fail('invalid', 'now must be a year');
+      if ('horizon' in p && !isYearSetting(p.horizon)) return fail('invalid', 'horizon must be a year');
       if ((p.horizon ?? store.settings.horizon) <= (p.now ?? store.settings.now)) return fail('invalid', 'horizon must be after now');
-      if ('method' in p && !(isStr(p.method) && METHODS[p.method])) return fail('invalid', `method must be one of ${Object.keys(METHODS).join(', ')}`);
+      if ('method' in p && !isMethod(p.method)) return fail('invalid', `method must be one of ${Object.keys(METHODS).join(', ')}`);
       // The phase belongs to the method. Switching method without naming a phase moves to the new
       // method's first phase when the current one does not exist there (normalised into the op).
       const method = methodOf(p.method ?? store.settings.method);
@@ -460,7 +489,7 @@ export const HANDLERS = {
       if ('intent' in p && !INTENTS.includes(p.intent)) return fail('invalid', `intent must be one of ${INTENTS.join(', ')}`);
       if ('mode' in p && !MODES.includes(p.mode)) return fail('invalid', `mode must be one of ${MODES.join(', ')}`);
       if ('paused' in p && typeof p.paused !== 'boolean') return fail('invalid', 'paused must be a boolean');
-      if ('muted' in p && !(Array.isArray(p.muted) && p.muted.every(isStr))) return fail('invalid', 'muted must be an array of agent ids');
+      if ('muted' in p && !(Array.isArray(p.muted) && p.muted.length <= LIMITS.refs && p.muted.every(isAgentId))) return fail('invalid', 'muted must be an array of agent ids');
       // People steer: an agent may pause itself into silence, never resume or unmute.
       if (isAgent(actor)) {
         if (p.paused === false) return fail('forbidden', 'only a person can resume');
@@ -480,8 +509,10 @@ export const HANDLERS = {
       env.branch = 'main';
       const b = op.branch;
       if (!b || typeof b !== 'object') return fail('invalid', 'branch op needs a branch');
+      keepOnly(b, ['id', 'base', 'changed', 'replacement', 'label', 'variantAssumption']);
       b.id ??= shortId('b');
-      if (!nonEmpty(b.id) || b.id === 'main') return fail('invalid', 'branch.id must be a string other than "main"');
+      if (store.branches.size >= LIMITS.branches) return fail('full', `at most ${LIMITS.branches} comparisons on one map`);
+      if (!isId(b.id) || b.id === 'main') return fail('invalid', 'branch.id must be a string other than "main"');
       if (store.branches.has(b.id)) return fail('conflict', `branch "${b.id}" already exists`);
       b.base ??= 'main';
       if (b.base !== 'main') return fail('invalid', 'branches start from main');
@@ -491,9 +522,11 @@ export const HANDLERS = {
       if (a.status === 'superseded') return fail('conflict', 'that assumption is already superseded');
       if (!nonEmpty(b.replacement)) return fail('invalid', 'branch.replacement is required');
       b.replacement = b.replacement.trim();
-      b.label ??= b.replacement.length > 60 ? `${b.replacement.slice(0, 57)}…` : b.replacement;
-      b.groups ??= walk(store, b.changed);
-      if (b.variantAssumption !== undefined && !nonEmpty(b.variantAssumption)) return fail('invalid', 'variantAssumption must be an id');
+      if (!nonEmpty(b.label)) b.label = b.replacement.length > 60 ? `${b.replacement.slice(0, 57)}…` : b.replacement;
+      const long = tooLong([b.replacement, LIMITS.text, 'the replacement'], [b.label, LIMITS.short, 'the label']);
+      if (long) return long;
+      b.groups = walk(store, b.changed);
+      if (b.variantAssumption !== undefined && !isId(b.variantAssumption)) return fail('invalid', 'variantAssumption must be an id');
       b.state = 'open';
       b.createdBy = env.actor;
       b.at = env.at;

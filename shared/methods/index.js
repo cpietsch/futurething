@@ -34,7 +34,7 @@ export const CORE_ACTIONS = ['expand', 'critique', 'object', 'compare', 'keep', 
 export function methodOf(settingsOrId) {
   if (settingsOrId && typeof settingsOrId === 'object' && settingsOrId.types && settingsOrId.axis) return settingsOrId;
   const id = typeof settingsOrId === 'string' ? settingsOrId : settingsOrId?.method;
-  return METHODS[id] || METHODS[DEFAULT_METHOD];
+  return Object.hasOwn(METHODS, id ?? '') ? METHODS[id] : METHODS[DEFAULT_METHOD];
 }
 
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);

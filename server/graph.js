@@ -5,9 +5,14 @@
 import { EventEmitter } from 'node:events';
 import { OPS, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
 import { HANDLERS } from './graph-ops.js';
+import { cleanSnapshot } from './validate.js';
 import { methodOf } from '../shared/methods/index.js';
 
 const isStr = (s) => typeof s === 'string' && s.length > 0;
+const clip = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+// Per line of a prompt's map: a long text or a hub with a hundred links must not crowd out the rest.
+const LINE_TEXT = 300;
+const LINE_LINKS = 12;
 
 export class GraphStore extends EventEmitter {
   /** @param {{ session?: string, settings?: Partial<import('../shared/protocol.js').Settings> }} opts */
@@ -29,7 +34,7 @@ export class GraphStore extends EventEmitter {
    * @returns {{ ok: true, envelope: object } | { ok: false, code: string, error: string }}
    */
   apply({ opId, actor, branch = 'main', prompt, round, op } = {}) {
-    if (opId !== undefined && !isStr(opId)) return { ok: false, code: 'invalid', error: 'opId must be a string' };
+    if (opId !== undefined && (!isStr(opId) || opId.length > 200)) return { ok: false, code: 'invalid', error: 'opId must be a string of at most 200 characters' };
     if (opId && this.opIds.has(opId)) return { ok: false, code: 'duplicate', error: `op ${opId} was already applied` };
     if (!actor || !['agent', 'person'].includes(actor.kind) || !isStr(actor.id)) {
       return { ok: false, code: 'invalid', error: 'actor must be { kind: agent|person, id, name }' };
@@ -127,7 +132,7 @@ export class GraphStore extends EventEmitter {
     const axis = methodOf(this.settings).axis;
     const lines = order.slice(0, limit).map((id) => {
       const n = this.nodes.get(id);
-      let line = `${id} [${n.type}] ${n.text}`;
+      let line = `${id} [${n.type}] ${clip(n.text, LINE_TEXT)}`;
       if (axis.kind === 'stages') { if (Number.isInteger(n.stage)) line += ` (stage ${n.stage}: ${axis.stops[n.stage] ?? '?'})`; }
       else if (n.year !== undefined) line += ` (${n.year})`;
       const marks = [];
@@ -136,9 +141,9 @@ export class GraphStore extends EventEmitter {
       if (n.band) marks.push(n.band);
       if (n.source) marks.push(`source ${n.source.state}`);
       if (marks.length) line += ` {${marks.join(', ')}}`;
-      const links = edges.filter((e) => e.from === id).map((e) => {
+      const links = edges.filter((e) => e.from === id).slice(0, LINE_LINKS).map((e) => {
         let l = `${e.verb}->${e.to}`;
-        if (e.assumptions.length) l += ` (assumes ${e.assumptions.join(',')})`;
+        if (e.assumptions.length) l += ` (assumes ${e.assumptions.slice(0, LINE_LINKS).join(',')})`;
         if (e.status === 'contested') l += ' (contested)';
         return l;
       });
@@ -149,32 +154,17 @@ export class GraphStore extends EventEmitter {
     return lines.join('\n');
   }
 
-  /** Rebuild a store from a serialised snapshot (used by stateless serverless endpoints). */
-  static fromSnapshot({ session = null, settings = {}, seq = 0, nodes = [], edges = [], branches = [] } = {}) {
+  /**
+   * Rebuild a store from a snapshot that a browser sent (stateless serverless endpoints). The sender
+   * may be anyone, so every record passes through cleanSnapshot() first.
+   */
+  static fromSnapshot({ session = null, ...raw } = {}) {
+    const { settings, seq, nodes, edges, branches } = cleanSnapshot(raw);
     const store = new GraphStore({ session, settings });
-    store.seq = Number.isInteger(seq) && seq >= 0 ? seq : 0;
-    for (const raw of nodes || []) {
-      if (!raw || typeof raw !== 'object' || !raw.id) continue;
-      const n = structuredClone(raw);
-      delete n._seq;
-      delete n._pending;
-      store.nodes.set(n.id, n);
-    }
-    for (const raw of edges || []) {
-      if (!raw || typeof raw !== 'object' || !raw.id) continue;
-      const e = structuredClone(raw);
-      delete e._seq;
-      if (!Array.isArray(e.assumptions)) e.assumptions = [];
-      if (!Array.isArray(e.evidence)) e.evidence = [];
-      store.edges.set(e.id, e);
-    }
-    for (const raw of branches || []) {
-      if (!raw || typeof raw !== 'object' || !raw.id) continue;
-      const b = structuredClone(raw);
-      b.state = b.state || (b.resolved ? 'resolved' : 'open');
-      if (b.keep === undefined && b.resolved) b.keep = b.resolved;
-      store.branches.set(b.id, b);
-    }
+    store.seq = seq;
+    for (const n of nodes) store.nodes.set(n.id, n);
+    for (const e of edges) store.edges.set(e.id, e);
+    for (const b of branches) store.branches.set(b.id, b);
     return store;
   }
 

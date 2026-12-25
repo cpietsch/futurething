@@ -682,3 +682,22 @@ select option { background: var(--surface); color: var(--ink); }
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
   .ellipsis i, .agents-line.is-busy::before { opacity: .7; }
 }
+
+/* ---- passcode screen ------------------------------------------------------------------------- */
+.gate {
+  width: min(400px, calc(100vw - 32px)); padding: 26px 26px 22px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+  background: var(--surface); color: var(--ink); box-shadow: var(--shadow-panel);
+}
+.gate:focus-visible { outline: none; } /* the closed notice takes focus itself: nothing in it can */
+.gate::backdrop { background: rgba(8, 7, 6, 0.78); }
+.gate h1 { margin: 12px 0 4px; font-size: 24px; line-height: 1.2; font-weight: 400; }
+.gate p { margin: 0; font-size: 16px; line-height: 1.45; }
+.gate-form { margin-top: 18px; }
+.gate-form label { display: block; margin-bottom: 6px; }
+.gate-row { display: flex; gap: 8px; }
+.gate-row input {
+  flex: 1; min-width: 0; min-height: 40px; padding: 7px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  background: var(--surface-2); font: 400 16px/1.4 var(--mono);
+}
+.gate-row .btn-primary { min-height: 40px; }
+.gate .gate-error { min-height: 1.45em; margin-top: 8px; font-size: 15px; color: var(--hot-text); }

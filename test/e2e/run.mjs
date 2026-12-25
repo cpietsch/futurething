@@ -45,6 +45,7 @@ async function startServer() {
   const port = Number(opt('port', 0)) || await freePort();
   const dataDir = path.join(OUT, `e2e-data-${Date.now()}`);
   const env = { ...process.env, PORT: String(port), FS_DATA_DIR: dataDir };
+  delete env.FS_PASSCODE; // from .env; the passcode screen has its own test (gate.mjs)
   if (LIVE) { env.NODE_USE_ENV_PROXY = '1'; delete env.FS_MOCK; } else env.FS_MOCK = '1';
   const child = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   const log = [];

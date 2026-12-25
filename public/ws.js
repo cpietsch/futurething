@@ -3,14 +3,19 @@
 import { C2S, S2C, shortId } from '/shared/protocol.js';
 
 const SESSION_KEY_PREFIX = 'ft-session:';
+// Close codes from server/index.js: the passcode is missing or old, or this copy is not open.
+const CLOSE_PASSCODE = 4401;
+const CLOSE_REFUSED = 4403;
 const isValidSession = (id) => typeof id === 'string' && /^s_[a-z0-9]{4,24}$/.test(id);
 const isValidPerson = (id) => typeof id === 'string' && /^p_[a-z0-9]{4,24}$/.test(id);
 
 /**
  * @param {{ onMessage: (msg: object) => void, onState: (s: 'connecting'|'open'|'closed') => void,
- *           hello: () => object, snapshot?: () => object }} opts
+ *           hello: () => object, snapshot?: () => object,
+ *           onLocked?: (info: { access: 'passcode'|'closed', reason?: string }) => Promise<void> }} opts
+ *   onLocked: the server wants a passcode; resolves when this browser has signed in
  */
-export function connect({ onMessage, onState, hello, snapshot }) {
+export function connect({ onMessage, onState, hello, snapshot, onLocked = () => new Promise(() => {}) }) {
   const queue = [];
   let mode = 'probing'; // 'probing' | 'ws' | 'sse'
   let closed = false;
@@ -27,6 +32,15 @@ export function connect({ onMessage, onState, hello, snapshot }) {
   let activeRoundCtl = null;
   const activeCtls = new Set();
   let saveTimer = null;
+
+  /** What the server says about this visitor: its transport, and whether a passcode is needed. */
+  const health = () => fetch('/api/health', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+
+  /** Ask for the passcode if the server still wants one (another tab may have signed in). */
+  async function unlock(info) {
+    const now = info || await health();
+    if (now && now.access !== 'ok') await onLocked(now);
+  }
 
   function rawWs(obj) { sock.send(JSON.stringify(obj)); }
 
@@ -46,9 +60,13 @@ export function connect({ onMessage, onState, hello, snapshot }) {
       try { msg = JSON.parse(ev.data); } catch { console.warn('[ws] bad frame'); return; }
       onMessage(msg);
     });
-    sock.addEventListener('close', () => {
+    sock.addEventListener('close', async (ev) => {
       onState('closed');
       if (closed) return;
+      if (ev.code === CLOSE_PASSCODE || ev.code === CLOSE_REFUSED) {
+        await unlock();
+        if (closed) return;
+      }
       timer = setTimeout(openWs, delay);
       delay = Math.min(delay * 2, 5000);
     });
@@ -113,6 +131,29 @@ export function connect({ onMessage, onState, hello, snapshot }) {
     while (queue.length) sendSse(queue.shift());
   }
 
+  /** One request with the map as it is now: the server keeps nothing between requests. */
+  function post(frame, signal) {
+    const cur = snapshot ? snapshot() : {};
+    return fetch('/api/run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        session: sseSession,
+        you: sseYou,
+        snapshot: {
+          seq: sseSeq,
+          settings: cur.settings || {},
+          nodes: cur.nodes || [],
+          edges: cur.edges || [],
+          branches: cur.branches || [],
+        },
+        round: Math.max(0, ...(cur.messages || []).map((m) => m.round || 0)),
+        request: frame,
+      }),
+      signal,
+    });
+  }
+
   async function sendSse(frame) {
     if (!frame || frame.t === C2S.presence) return;
     if (frame.t === C2S.send || frame.t === C2S.pause || (frame.t === C2S.op && frame.op?.type === 'set_settings' && frame.op.patch?.paused === true)) {
@@ -120,33 +161,20 @@ export function connect({ onMessage, onState, hello, snapshot }) {
       activeRoundCtl = null;
     }
 
-    const cur = snapshot ? snapshot() : { seq: sseSeq, settings: {}, nodes: [], edges: [], branches: [], messages: [] };
     const ctl = new AbortController();
     activeCtls.add(ctl);
     if (frame.t === C2S.send) activeRoundCtl = ctl;
 
     try {
-      const res = await fetch('/api/run', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          session: sseSession,
-          you: sseYou,
-          snapshot: {
-            seq: sseSeq,
-            settings: cur.settings || {},
-            nodes: cur.nodes || [],
-            edges: cur.edges || [],
-            branches: cur.branches || [],
-          },
-          messages: cur.messages || [],
-          request: frame,
-        }),
-        signal: ctl.signal,
-      });
+      let res = await post(frame, ctl.signal);
+      if (res.status === 401) { // the cookie ran out, or the passcode changed: ask, then send it again
+        await unlock();
+        res = await post(frame, ctl.signal);
+      }
 
       if (!res.ok || !res.body) {
-        onMessage({ t: S2C.error, message: `request failed (${res.status})`, clientId: frame.clientId, opId: frame.opId });
+        const why = await res.json().catch(() => null);
+        onMessage({ t: S2C.error, message: why?.error || `request failed (${res.status})`, clientId: frame.clientId, opId: frame.opId });
         return;
       }
 
@@ -223,14 +251,12 @@ export function connect({ onMessage, onState, hello, snapshot }) {
   }
 
   onState('connecting');
-  fetch('/api/health', { cache: 'no-store' })
-    .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null)
-    .then((info) => {
-      if (closed) return;
-      if (info && info.transport === 'sse') startSse();
-      else openWs();
-    });
+  health().then(async (info) => {
+    if (info?.access && info.access !== 'ok') await unlock(info);
+    if (closed) return;
+    if (info && info.transport === 'sse') startSse();
+    else openWs();
+  });
 
   return { send, rehello, close };
 }

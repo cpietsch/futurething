@@ -107,7 +107,7 @@ function methodAction(o, spec, { t0, params, ask, start, user, label, err }) {
   const task = val(spec.task, params, ctx);
   const m = ask(val(spec.say, node ? label(t0) : '', params, ctx));
   const limit = val(spec.limit, params, ctx);
-  const target = node ? o.describe(t0) + (spec.withDetail ? ` | ${node.detail || ''}` : '') : undefined;
+  const target = node ? o.describe(t0) + (spec.withDetail ? ` | ${clip(node.detail, 1200)}` : '') : undefined;
   return start(task, { prompt: m.id, user: user({ target, limit, extra: val(spec.extra, params, ctx) || [], task: val(spec.ask, params, ctx) }) });
 }
 

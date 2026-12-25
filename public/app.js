@@ -15,6 +15,7 @@ import { createViewSwitch, initialView, rememberView, renderHint, dismissHint } 
 import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
 import { attachMapKeys } from './ui/map-keys.js';
 import { createWizard } from './ui/wizard.js';
+import { createGate } from './ui/gate.js';
 
 const $ = (sel) => document.querySelector(sel);
 const appEl = $('.app');
@@ -53,6 +54,7 @@ const ws = connect({
   snapshot: () => store.exportSnapshot(),
   onState: (st) => store.setConnection(st),
   onMessage: handle,
+  onLocked: createGate(),
 });
 
 function handle(msg) {

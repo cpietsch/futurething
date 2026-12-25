@@ -7,6 +7,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { WebSocket } from 'ws';
 import { startServer } from '../server/index.js';
+import { accessConfig, createLimits } from '../server/guard.js';
 import { shortId, nowIso } from '../shared/protocol.js';
 
 const quiet = { log() {}, info() {}, warn() {}, error() {} };
@@ -109,7 +110,7 @@ test('static files: content types, no caching, no path traversal', async () => {
 test('a malformed request target gets an error reply and the server lives on', async () => {
   const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, log: quiet });
   const raw = (target) => new Promise((resolve, reject) => {
-    const s = net.connect(srv.port, 'localhost', () => s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+    const s = net.connect(srv.port, 'localhost', () => s.write(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`));
     let out = '';
     s.on('data', (d) => { out += d; });
     s.on('close', () => resolve(Number(out.split(' ')[1])));
@@ -120,6 +121,61 @@ test('a malformed request target gets an error reply and the server lives on', a
     assert.equal(await raw('/api/session/%/graph'), 404);
     assert.equal(await raw('/%'), 404);
     assert.equal(await raw('/healthz'), 200);
+  } finally { await srv.close(); }
+});
+
+test('the lock: passcode for the socket and the export, foreign websites refused', async () => {
+  const access = accessConfig({ FS_PASSCODE: 'open sesame 42' });
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, access, log: quiet });
+  /** Open a socket with these headers; resolves with the close code, or 'open' when it stays. */
+  const socket = (headers) => new Promise((resolve) => {
+    const ws = new WebSocket(srv.url.replace('http', 'ws') + '/ws', { headers });
+    ws.on('open', () => ws.send(JSON.stringify({ t: 'hello', name: 'Ana' })));
+    ws.on('message', (d) => { resolve(JSON.parse(String(d)).t); ws.close(); });
+    ws.on('close', (code) => resolve(code));
+    ws.on('unexpected-response', (_, res) => { resolve(`HTTP ${res.statusCode}`); ws.terminate(); });
+    ws.on('error', () => {});
+  });
+  const login = (passcode, headers = {}) => fetch(`${srv.url}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ passcode }) });
+  try {
+    assert.equal(await socket({}), 4401);
+    assert.equal(await socket({ cookie: 'ft_access=9999999999999.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }), 4401);
+    assert.equal(JSON.parse((await rawGet(srv.port, '/api/health')).body).access, 'passcode');
+    assert.equal((await rawGet(srv.port, '/')).status, 200, 'the page itself loads, so it can ask');
+
+    const wrong = await login('open sesame');
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.headers.get('set-cookie'), null);
+    const right = await login('  open sesame 42 ');
+    assert.equal(right.status, 200);
+    const cookie = right.headers.get('set-cookie').split(';')[0];
+    assert.doesNotMatch(right.headers.get('set-cookie'), /Secure/, 'plain http on this computer');
+    assert.equal(await socket({ cookie }), 'welcome');
+    assert.equal(await socket({ cookie, origin: 'https://evil.example' }), 'HTTP 401');
+    assert.equal(await socket({ cookie, origin: srv.url }), 'welcome');
+
+    const [session] = srv.sessions.keys();
+    const graph = (headers) => fetch(`${srv.url}/api/session/${session}/graph`, { headers }).then((r) => r.status);
+    assert.equal(await graph({}), 401);
+    assert.equal(await graph({ cookie }), 200);
+    assert.equal((await login('x'.repeat(5000))).status, 413);
+    assert.equal((await login('open sesame 42', { 'content-type': 'text/plain' })).status, 415);
+  } finally { await srv.close(); }
+});
+
+test('a run limit holds across the connections of one address', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, limits: createLimits({ FS_RUNS_PER_MIN: '2' }), log: quiet });
+  try {
+    for (const expected of ['message', 'message', 'error']) {
+      const c = await client(srv.url);
+      c.send({ t: 'hello', name: 'Ana' });
+      await c.next((m) => m.t === 'welcome');
+      c.send({ t: 'send', text: 'What if?', clientId: 'c1' });
+      const m = await c.next((x) => x.t === 'message' || x.t === 'error');
+      assert.equal(m.t, expected);
+      if (expected === 'error') assert.deepEqual([m.code, m.clientId], ['rate_limited', 'c1']);
+      await c.close();
+    }
   } finally { await srv.close(); }
 });
 

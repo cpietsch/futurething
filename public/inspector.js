@@ -226,7 +226,7 @@ export function createInspector(mapEl, o) {
       h('span', { class: 'mono', 'data-testid': 'source-state' },
         h('span', { class: src.state === 'checked' ? 'soft' : 'dim' }, src.state === 'attached' ? 'source attached' : src.state || 'unverified'),
         src.retrieved ? h('span', { class: 'dim' }, ` · retrieved ${String(src.retrieved).slice(0, 10)}`) : null),
-      src.url ? h('a', { class: 'link', href: src.url, target: '_blank', rel: 'noopener noreferrer' }, truncate(src.url.replace(/^https?:\/\//, ''), 48)) : null,
+      /^https?:/i.test(src.url) ? h('a', { class: 'link', href: src.url, target: '_blank', rel: 'noopener noreferrer' }, truncate(src.url.replace(/^https?:\/\//, ''), 48)) : null,
       !src.url && src.location ? h('span', { class: 'sub' }, src.location) : null);
   }
 
@@ -389,7 +389,7 @@ export function createInspector(mapEl, o) {
   }
 
   function textarea(name, placeholder, value = '') {
-    const t = h('textarea', { name, rows: 2, placeholder, 'aria-label': placeholder || name, 'data-testid': `form-${name}` });
+    const t = h('textarea', { name, rows: 2, maxlength: 2000, placeholder, 'aria-label': placeholder || name, 'data-testid': `form-${name}` });
     t.value = value;
     t.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) t.form.requestSubmit(); });
     return t;
