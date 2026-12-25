@@ -125,7 +125,7 @@ function sendText(text) {
   if (first) { marks.sent = performance.now(); store.setPendingIdea(text); }
   store.addLocalMessage({ id, role: 'person', author: s.you || { kind: 'person', id: 'me', name: myName }, text, selection, contributions: [], at: new Date().toISOString() });
   ws.send({ t: C2S.send, text, selection, clientId: id });
-  store.setSelection([]);
+  if (!inspector.typing) store.setSelection([]); // the card would close over a half-written objection
 }
 
 const asked = new Map(); // clientId -> an action on its way: its text and its button come back if the server refuses it
@@ -149,7 +149,8 @@ function giveBack(id) {
   if (a?.params.message) { chat.reoffer(a.params.message); return; } // it came from a button in the chat
   if (!a || typeof a.target !== 'string' || !(a.params.text || a.params.replacement)) return;
   if (compare.isOpen && a.kind === 'object') { compare.restore(a.target, a.params.text); return; }
-  if (compare.isOpen || inspector.typing) return; // never over something being typed now
+  // Never over something being typed there now: then it waits in the composer.
+  if (compare.isOpen || inspector.typing) { chat.restore(a.params.text || a.params.replacement); return; }
   select([a.target]);
   queueMicrotask(() => inspector.openForm(a.kind, a.params)); // after the card shows the item
 }

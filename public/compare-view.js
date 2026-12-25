@@ -51,6 +51,8 @@ export function createCompareView(mapEl, o) {
     // remember in-progress text before rebuilding
     for (const t of el.querySelectorAll('textarea[data-for]')) if (openForms.has(t.dataset.for)) openForms.set(t.dataset.for, t.value);
     const scrollTop = el.querySelector('.panel-body')?.scrollTop || 0;
+    const at = document.activeElement?.closest?.('textarea[data-for]');
+    const cursor = at && el.contains(at) ? { id: at.dataset.for, from: at.selectionStart, to: at.selectionEnd } : null;
 
     const changedId = c.changed || b.changed;
     const original = store.item(changedId)?.text || 'the original assumption';
@@ -95,6 +97,8 @@ export function createCompareView(mapEl, o) {
       h('button', { type: 'button', class: 'btn-text', disabled: done, 'data-testid': 'keep-original', onclick: keep('original') }, 'Keep the original'),
       h('button', { type: 'button', class: 'btn-text', disabled: done, 'data-testid': 'keep-variant', onclick: keep('variant') }, 'Keep the change'),
       h('span', { class: 'note mono dim' }, done ? 'Both versions stay in the history.' : 'Nothing is deleted. The other version stays in replay.')));
+    const again = cursor && [...body.querySelectorAll('textarea[data-for]')].find((t) => t.dataset.for === cursor.id);
+    if (again) { again.focus({ preventScroll: true }); again.setSelectionRange(cursor.from, cursor.to); }
   }
 
   /** pairs (server extension): original id -> regenerated id, shown as "under the change" / "instead of". */

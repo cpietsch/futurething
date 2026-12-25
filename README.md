@@ -172,6 +172,7 @@ On Vercel the browser automatically detects `api/health` (`transport: "sse"`), s
 - `shared/protocol.js` — the contract: node types, verbs, ops, envelopes, chat and WebSocket messages, agent NDJSON lines.
 - `shared/methods/*` — declarative method packs (`futures`, `decision`, `research`), axis mapping (`axisPos`, `axisTicks`, `axisLabel`), display names and declarative first-draft rules (`draftStatus`).
 - `server/index.js` — static files, WebSocket hub on `/ws`, one session (store + orchestrator) per id, 16 ms op batching, rate limits and idle session eviction.
+- `server/outbox.js` — what waits to be read by each browser: a slow one gets the whole map again once it has caught up, and large maps go out in turns.
 - `server/persist.js` — append-only JSONL per session; restore on restart or after idle eviction.
 - `server/graph.js`, `server/graph-ops.js` — `GraphStore`: the only way the graph changes; validates every op (a causal link needs `because` plus assumptions or evidence), permissions (agents cannot overwrite human edits, act while paused, prefer or decide), idempotency, replay.
 - `server/compare.js` — dependency walk (still holds / needs review / no longer follows) and comparison branches.

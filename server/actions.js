@@ -27,10 +27,7 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
     return err(`${kind} is not part of the ${method.name.toLowerCase()} method`);
   }
   const needsAgent = !PERSON_ONLY.has(kind) && kind !== 'keep';
-  if (needsAgent && store.settings.paused) {
-    o.say('Paused. Resume to let the agents work on this.', { role: 'system' });
-    return { ok: false, error: 'paused' };
-  }
+  if (needsAgent && store.settings.paused) return err('Paused. Resume to let the agents work on this.');
   if (needsAgent && store.full) return err(FULL);
   const targets = [].concat(target ?? []).filter(Boolean);
   const t0 = targets[0];

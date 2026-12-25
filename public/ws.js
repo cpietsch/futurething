@@ -78,7 +78,7 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
         if (await unlock()) delay = 250; // signed in just now: go on at once
         if (closed) return;
       }
-      timer = setTimeout(openWs, delay);
+      timer = setTimeout(openWs, delay * (0.5 + Math.random())); // a whole class must not come back in step
       delay = Math.min(delay * 2, 5000);
     });
     sock.addEventListener('error', () => { /* close follows */ });

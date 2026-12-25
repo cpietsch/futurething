@@ -4,12 +4,14 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import v8 from 'node:v8';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { C2S, S2C, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
 import { methodOf } from '../shared/methods/index.js';
 import { GraphStore } from './graph.js';
+import { createOutbox } from './outbox.js';
 import { SessionLog, loadSession, isValidSessionId } from './persist.js';
 import { accessConfig, accessInfo, checkAccess, clientAddress, createLimits, login, readJson, refusal, sameOrigin, sendJson } from './guard.js';
 import { cleanAction, cleanSend, echo, ids, isObj } from './validate.js';
@@ -18,10 +20,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_SESSIONS = 1000;          // held in memory at once
 const MAX_SOCKETS = 100;            // open connections from one address (a class behind one router)
 const BATCH_CHARS = 1 << 20;        // send edits at once when this much has queued up
-// Bytes waiting for browsers that do not read. Over either limit the connection is dropped.
-const MAX_BUFFERED = 8 << 20;       // for one connection, on top of the map it was sent when it joined
-const MAX_QUEUED = 1000;            // the same in messages: each costs memory, however short
-const MISSED_PINGS = 4;             // in a row; a large map on a slow line holds up the answers for a while
+const MISSED_PINGS = 4;             // in a row, then the connection is dropped; a large map on a slow line takes a while
 const MAX_CONNECTIONS = 5000;       // of any kind, before anybody has signed in
 // Close codes the browser understands (public/ws.js).
 const CLOSE_ORIGIN = 4400;          // the page's address is not the server's
@@ -73,6 +72,11 @@ function readStatic(file, st) {
   let hit = files.get(file);
   if (hit?.stamp !== stamp) files.set(file, hit = { stamp, data: fs.readFileSync(file) });
   return hit.data;
+}
+
+/** What this process may use: the heap, the machine or the container, whichever is smallest. */
+function memory() {
+  return Math.min(v8.getHeapStatistics().heap_size_limit, os.totalmem(), process.constrainedMemory?.() || Infinity);
 }
 
 function serveStatic(req, res, url) {
@@ -134,7 +138,8 @@ async function defaultOrchestratorFactory(log) {
  * @param {{ port?: number, dataDir?: string, createOrchestrator?: ({store, emit, session}) => object,
  *           idleSessionMs?: number, rateLimit?: { burst?: number, perSec?: number } | false,
  *           access?: object, limits?: object, maxSessions?: number, maxHeld?: number, heartbeatMs?: number, log?: Console }} opts
- *   maxHeld: size of all maps in memory together (GraphStore.size), about a third of the heap once parsed
+ *   maxHeld: size of all maps in memory together (GraphStore.size), about a third of the memory once
+ *   parsed; and again for all that waits to be read by browsers (outbox.js)
  *   rateLimit: messages per connection; limits: runs and sign-ins per address (guard.js createLimits)
  * @returns {Promise<{ port: number, url: string, sessions: Map, server: http.Server, close: () => Promise<void> }>}
  */
@@ -148,7 +153,7 @@ export async function startServer({
   access = accessConfig(),
   limits = createLimits(),
   maxSessions = MAX_SESSIONS,
-  maxHeld = v8.getHeapStatistics().heap_size_limit / 8, // also for all that waits for slow browsers
+  maxHeld = memory() / 8,
   heartbeatMs = 30000,
   log = console,
 } = {}) {
@@ -194,25 +199,17 @@ export async function startServer({
     session.counted = session.store.size;
   }
 
-  const queues = new WeakMap(); // connection -> { n: messages not yet sent, room: bytes that may wait }
-  /** Send, or drop a browser that is too far behind: it reconnects and gets the whole map. */
-  function push(ws, data, room = 0) {
-    if (ws.readyState !== 1) return;
-    let q = queues.get(ws);
-    if (!q) queues.set(ws, q = { n: 0, room: MAX_BUFFERED });
-    let behind = q.n > MAX_QUEUED || ws.bufferedAmount > q.room;
-    if (!behind && ws.bufferedAmount > 1 << 20) { // rare
-      let all = 0;
-      for (const c of wss.clients) all += c.bufferedAmount;
-      behind = all > maxHeld;
-    }
-    if (behind) { ws.terminate(); return; }
-    if (room) q.room = MAX_BUFFERED + room;
-    q.n++;
-    ws.send(data, () => { q.n--; });
+  const joined = new WeakMap(); // connection -> its client, once it has opened a map
+  const outbox = createOutbox({
+    max: maxHeld,
+    size: (ws) => joined.get(ws)?.session?.store.size || 0,
+    welcome: (ws) => { const c = joined.get(ws); return c?.session ? welcome(c) : null; },
+  });
+  function broadcastRaw(session, data, opts) {
+    const buf = Buffer.from(data); // one copy for everybody
+    for (const ws of session.clients.keys()) outbox.push(ws, buf, opts);
   }
-  function broadcastRaw(session, data) { for (const ws of session.clients.keys()) push(ws, data); }
-  const broadcast = (session, msg) => broadcastRaw(session, JSON.stringify(msg));
+  const broadcast = (session, msg, opts) => broadcastRaw(session, JSON.stringify(msg), opts);
 
   // Envelopes applied within the same 16ms tick go out as one S2C.ops batch. They are written out one
   // by one as they come: an item with many long objections is large, and hundreds of them in a single
@@ -231,7 +228,23 @@ export async function startServer({
     const people = [...session.clients.values()].filter((c) => c.you).map((c) => ({
       id: c.you.id, name: c.you.name, role: c.role, selection: c.selection || [], camera: c.camera,
     }));
-    broadcast(session, { t: S2C.presence, people });
+    broadcast(session, { t: S2C.presence, people }, { latest: true });
+  }
+
+  /** The whole map as it is now, for this client. */
+  function welcome({ session, you }) {
+    flushOps(session); // the snapshot must not miss or repeat queued envelopes
+    const snap = session.store.snapshot();
+    return JSON.stringify({
+      t: S2C.welcome,
+      session: session.id,
+      you,
+      settings: snap.settings,
+      snapshot: { seq: snap.seq, nodes: snap.nodes, edges: snap.edges, branches: snap.branches },
+      messages: session.orchestrator.messages || [],
+      presence: { people: [...session.clients.values()].map((c) => ({ id: c.you.id, name: c.you.name, role: c.role, selection: c.selection })) },
+      metrics: session.orchestrator.metrics,
+    });
   }
 
   function openSession(id, { create = true } = {}) {
@@ -332,8 +345,12 @@ export async function startServer({
 
   // A laptop that goes to sleep never says goodbye: ask every connection for a sign of life.
   const missed = new WeakMap(); // connection -> pings without an answer
+  const pongs = new WeakSet();  // those that answered the last one
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
+      const p = outbox.progress(ws); // an answer to a ping may be held up behind a large map
+      if (p === 'moving' || (p === 'idle' && pongs.has(ws))) missed.delete(ws);
+      pongs.delete(ws);
       const n = missed.get(ws) || 0;
       if (n >= MISSED_PINGS) { ws.terminate(); continue; }
       missed.set(ws, n + 1);
@@ -344,7 +361,7 @@ export async function startServer({
 
   wss.on('connection', (ws, req) => {
     ws.on('error', () => {});
-    ws.on('pong', () => missed.delete(ws));
+    ws.on('pong', () => pongs.add(ws));
     if (!sameOrigin(req)) {
       if (!toldOrigin) log.warn(`[server] refused a page from ${String(req.headers.origin).slice(0, 200)}: this server knows itself as ${String(req.headers.host).slice(0, 200)}. Behind a proxy, pass on the Host header.`);
       toldOrigin = true;
@@ -359,8 +376,8 @@ export async function startServer({
     ws.on('close', () => { const n = sockets.get(address) - 1; if (n > 0) sockets.set(address, n); else sockets.delete(address); });
 
     const client = { you: null, role: 'participant', selection: [], camera: undefined, session: null };
-    const reply = (msg) => { const data = JSON.stringify(msg); push(ws, data, msg.t === S2C.welcome ? Buffer.byteLength(data) : 0); };
-    const error = (message, extra = {}) => reply({ t: S2C.error, message, ...extra });
+    joined.set(ws, client);
+    const error = (message, extra = {}) => outbox.push(ws, JSON.stringify({ t: S2C.error, message, ...extra }));
 
     /** A token bucket for this connection. */
     function bucket(burst, perSec) {
@@ -396,7 +413,6 @@ export async function startServer({
       if (!sessions.has(id) && !makeRoom(1)) { ws.close(CLOSE_BUSY, 'The server is full.'); return; }
       if (!id) { do id = shortId('s'); while (sessions.has(id) || loadSession(dataDir, id)); }
       const session = openSession(id);
-      flushOps(session); // the snapshot below must not miss or repeat queued envelopes
       const name = typeof msg.name === 'string' && msg.name.trim() ? msg.name.trim().slice(0, 60) : 'Guest';
       // Extension: a client may send back its earlier person id so prefs survive reconnects.
       const pid = typeof msg.personId === 'string' && /^p_[a-z0-9]{4,24}$/.test(msg.personId) ? msg.personId : shortId('p');
@@ -404,17 +420,7 @@ export async function startServer({
       client.role = msg.role === 'facilitator' ? 'facilitator' : 'participant';
       client.session = session;
       session.clients.set(ws, client);
-      const snap = session.store.snapshot();
-      reply({
-        t: S2C.welcome,
-        session: id,
-        you: client.you,
-        settings: snap.settings,
-        snapshot: { seq: snap.seq, nodes: snap.nodes, edges: snap.edges, branches: snap.branches },
-        messages: session.orchestrator.messages || [],
-        presence: { people: [...session.clients.values()].map((c) => ({ id: c.you.id, name: c.you.name, role: c.role, selection: c.selection })) },
-        metrics: session.orchestrator.metrics,
-      });
+      outbox.join(ws);
       presence(session);
     }
 
