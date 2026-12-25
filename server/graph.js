@@ -4,12 +4,13 @@
 
 import { EventEmitter } from 'node:events';
 import { OPS, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
-import { HANDLERS } from './graph-ops.js';
-import { cleanSnapshot } from './validate.js';
+import { HANDLERS, cleanOp } from './graph-ops.js';
+import { LIMITS, cleanSnapshot } from './validate.js';
 import { methodOf } from '../shared/methods/index.js';
 
 const isStr = (s) => typeof s === 'string' && s.length > 0;
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+const oneLine = (s) => s.replace(/\s+/g, ' ');
 // Per line of a prompt's map: a long text or a hub with a hundred links must not crowd out the rest.
 const LINE_TEXT = 300;
 const LINE_LINKS = 12;
@@ -26,6 +27,7 @@ export class GraphStore extends EventEmitter {
     this.edges = new Map();
     this.branches = new Map();
     this.log = [];
+    this.size = 0; // characters of all ops so far
     this.opIds = new Set();
   }
 
@@ -52,7 +54,7 @@ export class GraphStore extends EventEmitter {
       actor: { kind: actor.kind, id: actor.id, name: actor.name ?? actor.id },
       branch: isStr(branch) ? branch : 'main',
       at: nowIso(),
-      op: structuredClone(op), // never keep a caller's object: they may reuse it
+      op: structuredClone(cleanOp(op)), // never keep a caller's object: they may reuse it
     };
     if (prompt !== undefined) env.prompt = prompt;
     if (round !== undefined) env.round = round;
@@ -65,16 +67,23 @@ export class GraphStore extends EventEmitter {
       err = { code: 'invalid', error: `malformed op: ${e.message}` };
     }
     if (err) return { ok: false, code: err.code, error: err.error };
-    this.#commit(env);
-    return { ok: true, envelope: env };
+    if (this.size > LIMITS.session && op.type !== 'set_settings') return { ok: false, code: 'full', error: 'this map has reached its size limit' };
+    return { ok: true, envelope: this.#commit(env) };
   }
 
-  #commit(env) {
-    env.effects = HANDLERS[env.op.type].run(this, env);
-    this.seq = env.seq;
-    this.opIds.add(env.opId);
-    this.log.push(env);
+  /** No room for another item: a run could only talk, not add anything. */
+  get full() { return this.nodes.size >= LIMITS.nodes || this.size > LIMITS.session; }
+
+  /** The log keeps the op alone. `effects` (a copy of every touched item) goes to the listeners and is
+   *  gone: kept for each op, a few long items would fill the memory. */
+  #commit(op) {
+    const env = { ...op, effects: HANDLERS[op.op.type].run(this, op) };
+    this.seq = op.seq;
+    this.size += JSON.stringify(op.op).length;
+    this.opIds.add(op.opId);
+    this.log.push(op);
     this.emit('op', env);
+    return env;
   }
 
   /** Full graph state (copies), for welcome messages and exports. */
@@ -132,7 +141,7 @@ export class GraphStore extends EventEmitter {
     const axis = methodOf(this.settings).axis;
     const lines = order.slice(0, limit).map((id) => {
       const n = this.nodes.get(id);
-      let line = `${id} [${n.type}] ${clip(n.text, LINE_TEXT)}`;
+      let line = `${id} [${n.type}] ${clip(oneLine(n.text), LINE_TEXT)}`;
       if (axis.kind === 'stages') { if (Number.isInteger(n.stage)) line += ` (stage ${n.stage}: ${axis.stops[n.stage] ?? '?'})`; }
       else if (n.year !== undefined) line += ` (${n.year})`;
       const marks = [];

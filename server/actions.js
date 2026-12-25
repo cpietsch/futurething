@@ -13,6 +13,7 @@ import { startCompare } from './compare.js';
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
 const live = (x) => x && x.status !== 'superseded' && x.status !== 'held';
 const SUPPORT = new Set(['may_lead_to', 'affects', 'requires', 'amplifies', 'dampens', 'evidence_for', 'varies', 'part_of']);
+export const FULL = 'This map is full. Start a new one with New.';
 const PERSON_ONLY = new Set(['object', 'keep', 'prefer', 'comment']);
 const CORE_REPLIER = { assumption: 'critic', tension: 'critic', signal: 'scout', stakeholder: 'systems', consequence: 'systems' };
 
@@ -30,6 +31,7 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
     o.say('Paused. Resume to let the agents work on this.', { role: 'system' });
     return { ok: false, error: 'paused' };
   }
+  if (needsAgent && store.full) return err(FULL);
   const targets = [].concat(target ?? []).filter(Boolean);
   const t0 = targets[0];
   const needsTarget = ['expand', 'critique', 'object', 'prefer', 'comment'].includes(kind) || (spec?.target && !spec.targetOptional);
@@ -38,7 +40,7 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
   }
   // Preferences and keep decisions are not rounds of agent work.
   const round = kind === 'prefer' || kind === 'keep' ? o.roundNo ?? 0 : o.nextRound();
-  const ask = (text) => o.personMessage({ text, selection: targets, actor, round });
+  const ask = (text) => o.personMessage({ text, selection: targets, actor, round, clientId });
   const label = (id) => clip(store.node(id)?.text || (store.edge(id) ? 'this link' : id), 60);
 
   // A new focus for the same kind of task makes the previous one obsolete.
@@ -64,7 +66,7 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
       const links = e ? [o.linkLine(e)] : store.edgesOf(t0).in.filter((x) => live(x) && isCausal(x.verb)).slice(0, 4).map((x) => o.linkLine(x));
       return start('critic:critique', { prompt: m.id, user: user({ target: o.describe(t0), links, limit: 3, extra: [`CLAIM: ${e ? e.to : t0}`], task: 'Give a counterexample, a missing stakeholder or a condition under which the TARGET fails. Record hidden premises as inferred assumptions.' }) });
     }
-    case 'object': return object(o, { t0, params, actor, round, ask, start, user });
+    case 'object': return object(o, { t0, params, actor, clientId, round, ask, start, user });
     case 'compare': return compare(o, { t0, params, actor, round, ask, err });
     case 'keep': {
       const branch = params.branch || t0;
@@ -120,14 +122,14 @@ function replier(o, id) {
 }
 
 // "I don't think that follows."
-async function object(o, { t0, params, actor, round, ask, start, user }) {
+async function object(o, { t0, params, actor, clientId, round, ask, start, user }) {
   const { store } = o;
   const kind = store.edge(t0) ? 'edge' : 'node';
   const text = String(params.text || "I don't think that follows.").trim();
   const m = ask(text);
   const premise = String(params.premise || '').trim();
   const r = store.apply({ opId: shortId('op'), actor, prompt: m.id, round, op: { type: 'object', target: { kind, id: t0 }, objection: { text, ...(premise ? { premise } : {}) } } });
-  if (!r.ok) { o.emit(S2C.error, { message: r.error }); return r; }
+  if (!r.ok) { o.emit(S2C.error, { message: r.error, clientId }); return r; }
   const edge = store.edge(t0);
   const claim = edge ? edge.to : t0;
   if (premise) {

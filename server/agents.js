@@ -193,10 +193,13 @@ export class AgentRun {
   }
 
   isLiveAssumptionText(text) {
-    const want = text.toLowerCase().replace(/[.\s]+$/, '');
+    // Agents write at most 160 characters. Skipping longer texts also keeps this pattern, which is
+    // slow on a long run of dots, away from whatever people paste.
+    const bare = (s) => s.toLowerCase().replace(/[.\s]+$/, '');
+    const want = bare(text.slice(0, 200));
     for (const n of this.store.nodes.values()) {
       if (n.type === 'assumption' && n.status !== 'superseded' && (n.branch === this.branch || n.branch === 'main')
-        && n.text.toLowerCase().replace(/[.\s]+$/, '') === want) return n.id;
+        && n.text.length <= 200 && bare(n.text) === want) return n.id;
     }
     return null;
   }

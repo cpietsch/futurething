@@ -3,5 +3,5 @@
 import { accessConfig, accessInfo, sendJson } from '../server/guard.js';
 
 export default function handler(req, res) {
-  sendJson(res, 200, { ok: true, transport: 'sse', ...accessInfo(req, accessConfig()) });
+  sendJson(res, 200, { ok: true, transport: 'sse', ...accessInfo(req, accessConfig(process.env, { vercel: true })) });
 }

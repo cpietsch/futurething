@@ -3,9 +3,13 @@
 import { C2S, S2C, shortId } from '/shared/protocol.js';
 
 const SESSION_KEY_PREFIX = 'ft-session:';
-// Close codes from server/index.js: the passcode is missing or old, or this copy is not open.
+// Close codes from server/index.js: the page's address is not the server's, the passcode is missing
+// or old, this copy is not open, or it has no room right now (the reason says why).
+const CLOSE_ORIGIN = 4400;
 const CLOSE_PASSCODE = 4401;
 const CLOSE_REFUSED = 4403;
+const CLOSE_BUSY = 1013;
+const WRONG_ORIGIN = 'The address of this page is not the one the server knows. If you run it behind a proxy, pass on the Host header.';
 const isValidSession = (id) => typeof id === 'string' && /^s_[a-z0-9]{4,24}$/.test(id);
 const isValidPerson = (id) => typeof id === 'string' && /^p_[a-z0-9]{4,24}$/.test(id);
 
@@ -22,6 +26,7 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
 
   // WebSocket state
   let sock = null;
+  let welcomed = false; // until then the server may still refuse this connection, and drop what it was sent
   let delay = 250;
   let timer = null;
 
@@ -48,21 +53,25 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
     mode = 'ws';
     onState('connecting');
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    welcomed = false;
     sock = new WebSocket(`${proto}//${location.host}/ws`);
-    sock.addEventListener('open', () => {
-      delay = 250;
-      onState('open');
-      rawWs({ t: C2S.hello, ...hello() });
-      while (queue.length && sock.readyState === WebSocket.OPEN) rawWs(queue.shift());
-    });
+    sock.addEventListener('open', () => rawWs({ t: C2S.hello, ...hello() }));
     sock.addEventListener('message', (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { console.warn('[ws] bad frame'); return; }
       onMessage(msg);
+      if (msg.t !== S2C.welcome || welcomed) return;
+      welcomed = true;
+      delay = 250;
+      onState('open');
+      while (queue.length && sock.readyState === WebSocket.OPEN) rawWs(queue.shift());
     });
     sock.addEventListener('close', async (ev) => {
+      welcomed = false;
       onState('closed');
       if (closed) return;
+      if (ev.code === CLOSE_ORIGIN) await onLocked({ access: 'closed', reason: WRONG_ORIGIN });
+      if (ev.code === CLOSE_BUSY) onMessage({ t: S2C.error, message: `${ev.reason || 'The server is busy.'} Trying again.`, opId: 'busy' });
       if (ev.code === CLOSE_PASSCODE || ev.code === CLOSE_REFUSED) {
         await unlock();
         if (closed) return;
@@ -228,7 +237,7 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
 
   function send(obj) {
     if (mode === 'ws') {
-      if (sock && sock.readyState === WebSocket.OPEN) rawWs(obj); else queue.push(obj);
+      if (welcomed && sock.readyState === WebSocket.OPEN) rawWs(obj); else queue.push(obj);
     } else if (mode === 'sse') {
       sendSse(obj);
     } else {
@@ -237,7 +246,7 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
   }
 
   function rehello() {
-    if (mode === 'ws' && sock && sock.readyState === WebSocket.OPEN) rawWs({ t: C2S.hello, ...hello() });
+    if (mode === 'ws' && welcomed && sock.readyState === WebSocket.OPEN) rawWs({ t: C2S.hello, ...hello() });
   }
 
   function close() {

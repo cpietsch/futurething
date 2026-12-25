@@ -18,6 +18,9 @@ export function createGate() {
       const enter = h('button', { type: 'submit', class: 'btn-primary', 'data-testid': 'gate-submit' }, 'Enter');
       const error = h('p', { class: 'gate-error', id: 'gate-error', role: 'alert', 'data-testid': 'gate-error' });
 
+      let done = false;
+      const show = () => { dialog.showModal(); if (!closed) input.focus(); };
+
       const form = h('form', {
         class: 'gate-form',
         async onsubmit(e) {
@@ -31,6 +34,7 @@ export function createGate() {
             if (res.ok && now?.access === 'passcode') {
               error.textContent = 'The passcode is right, but this browser did not keep the cookie. Allow cookies for this page.';
             } else if (res.ok) {
+              done = true;
               dialog.close();
               dialog.remove();
               showing = null;
@@ -58,10 +62,13 @@ export function createGate() {
         h('h1', { id: 'gate-title' }, closed ? 'Not open yet' : 'Enter the passcode'),
         h('p', { class: 'soft', 'data-testid': 'gate-text' }, closed ? info.reason || 'The owner has not opened this copy.' : 'You get it from the person who shared this page.'),
         closed ? null : form);
-      dialog.addEventListener('cancel', (e) => e.preventDefault()); // Escape leads nowhere
+      // Escape leads nowhere. A browser may close the dialog on a second Escape all the same: open it
+      // again, or the page behind it would take questions that never reach the server.
+      dialog.addEventListener('cancel', (e) => e.preventDefault());
+      dialog.addEventListener('close', () => { if (!done) show(); });
+      dialog.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); e.stopPropagation(); }); // no map shortcuts from in here
       document.body.append(dialog);
-      dialog.showModal();
-      if (!closed) input.focus();
+      show();
     });
   }
 

@@ -4,6 +4,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { C2S, S2C, DEFAULT_SETTINGS, shortId, nowIso } from '../shared/protocol.js';
@@ -16,9 +17,13 @@ import { cleanAction, cleanSend, echo, ids, isObj } from './validate.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_SESSIONS = 1000;          // held in memory at once
 const MAX_SOCKETS = 100;            // open connections from one address (a class behind one router)
-// Close codes the browser understands (public/ws.js): ask for the passcode, or give up.
-const CLOSE_PASSCODE = 4401;
-const CLOSE_REFUSED = 4403;
+const BATCH_CHARS = 1 << 20;        // send edits at once when this much has queued up
+const MAX_BUFFERED = 32 << 20;      // bytes waiting for a browser that does not read; then it is dropped
+// Close codes the browser understands (public/ws.js).
+const CLOSE_ORIGIN = 4400;          // the page's address is not the server's
+const CLOSE_PASSCODE = 4401;        // ask for the passcode
+const CLOSE_REFUSED = 4403;         // this copy is closed
+const CLOSE_BUSY = 1013;            // try again later
 
 // Longest prefix first: /vendor/three/addons/ must win over /vendor/three/.
 const MOUNTS = [
@@ -73,7 +78,7 @@ function serveStatic(req, res, url) {
       'referrer-policy': 'no-referrer',
     });
     if (req.method === 'HEAD') { res.end(); return; }
-    fs.createReadStream(file).pipe(res);
+    pipeline(fs.createReadStream(file), res, () => {}); // unlike pipe(), closes the file when the visitor leaves
   });
 }
 
@@ -113,22 +118,25 @@ async function defaultOrchestratorFactory(log) {
  * Start the server.
  * @param {{ port?: number, dataDir?: string, createOrchestrator?: ({store, emit, session}) => object,
  *           idleSessionMs?: number, rateLimit?: { burst?: number, perSec?: number } | false,
- *           access?: object, limits?: object, log?: Console }} opts
+ *           access?: object, limits?: object, maxSessions?: number, heartbeatMs?: number, log?: Console }} opts
  *   rateLimit: messages per connection; limits: runs and sign-ins per address (guard.js createLimits)
  * @returns {Promise<{ port: number, url: string, sessions: Map, server: http.Server, close: () => Promise<void> }>}
  */
 export async function startServer({
   port = Number(process.env.PORT || 8787),
-  dataDir = process.env.FS_DATA_DIR || path.join(ROOT, 'data'),
+  // The mock lets everybody in, so it gets a folder of its own and not the real maps.
+  dataDir = process.env.FS_DATA_DIR || path.join(ROOT, process.env.FS_MOCK === '1' ? 'data/mock' : 'data'),
   createOrchestrator,
   idleSessionMs = Number(process.env.FS_IDLE_SESSION_MS ?? 30 * 60 * 1000),
   rateLimit = { burst: 60, perSec: 20 },
   access = accessConfig(),
   limits = createLimits(),
+  maxSessions = MAX_SESSIONS,
+  heartbeatMs = 30000,
   log = console,
 } = {}) {
   const makeOrchestrator = createOrchestrator || await defaultOrchestratorFactory(log);
-  /** @type {Map<string, {id, store, orchestrator, clients: Map, persist: SessionLog, pending: object[], timer, lastActive: number}>} */
+  /** @type {Map<string, {id, store, orchestrator, clients: Map, persist: SessionLog, pending: string[], pendingChars: number, timer, lastActive: number}>} */
   const sessions = new Map();
 
   function evictSession(session) {
@@ -150,19 +158,35 @@ export async function startServer({
     sweepTimer.unref?.();
   }
 
-  function broadcast(session, msg) {
-    const data = JSON.stringify(msg);
-    for (const ws of session.clients.keys()) if (ws.readyState === 1) ws.send(data);
+  /** Make room for one more session: drop the one that has been empty the longest. */
+  function makeRoom() {
+    if (sessions.size < maxSessions) return true;
+    let oldest = null;
+    for (const s of sessions.values()) if (s.clients.size === 0 && (!oldest || s.lastActive < oldest.lastActive)) oldest = s;
+    if (oldest) evictSession(oldest);
+    return !!oldest;
   }
 
-  // Envelopes applied within the same 16ms tick go out as one S2C.ops batch.
+  function broadcastRaw(session, data) {
+    for (const ws of session.clients.keys()) {
+      if (ws.readyState !== 1) continue;
+      if (ws.bufferedAmount > MAX_BUFFERED) ws.terminate(); // it reconnects and gets the whole map
+      else ws.send(data);
+    }
+  }
+  const broadcast = (session, msg) => broadcastRaw(session, JSON.stringify(msg));
+
+  // Envelopes applied within the same 16ms tick go out as one S2C.ops batch. They are written out one
+  // by one as they come: an item with many long objections is large, and hundreds of them in a single
+  // JSON.stringify would pass the length a string can have.
   function flushOps(session) {
     clearTimeout(session.timer);
     session.timer = null;
     if (!session.pending.length) return;
     const batch = session.pending;
     session.pending = [];
-    broadcast(session, { t: S2C.ops, batch });
+    session.pendingChars = 0;
+    broadcastRaw(session, `{"t":${JSON.stringify(S2C.ops)},"batch":[${batch.join(',')}]}`);
   }
 
   function presence(session) {
@@ -184,7 +208,7 @@ export async function startServer({
       store = new GraphStore({ session: id, settings: DEFAULT_SETTINGS });
       persist.writeMeta({ session: id, settings: store.initialSettings, at: nowIso() });
     }
-    const session = { id, store, clients: new Map(), persist, pending: [], timer: null, lastActive: Date.now() };
+    const session = { id, store, clients: new Map(), persist, pending: [], pendingChars: 0, timer: null, lastActive: Date.now() };
     const emit = (type, payload = {}) => {
       flushOps(session); // a message may name items from ops still queued: send those first
       if (type === S2C.message && payload.message) persist.upsertMessage(payload.message);
@@ -198,8 +222,11 @@ export async function startServer({
     }
     store.on('op', (env) => {
       persist.appendOp(env);
-      session.pending.push(env);
-      if (!session.timer) session.timer = setTimeout(() => flushOps(session), 16);
+      const data = JSON.stringify(env);
+      session.pending.push(data);
+      session.pendingChars += data.length;
+      if (session.pendingChars > BATCH_CHARS) flushOps(session);
+      else if (!session.timer) session.timer = setTimeout(() => flushOps(session), 16);
     });
     sessions.set(id, session);
     return session;
@@ -221,6 +248,7 @@ export async function startServer({
       const no = refusal(req, access);
       if (no) return sendJson(res, no.status, no.body);
       const id = m[1]; // valid ids need no decoding
+      if (!sessions.has(id)) makeRoom();
       const session = isValidSessionId(id) ? openSession(id, { create: false }) : null;
       if (!session) return sendJson(res, 404, { error: 'no such session' });
       const body = { session: id, exportedAt: nowIso(), ...session.store.snapshot(), messages: session.orchestrator.messages || [] };
@@ -252,17 +280,37 @@ export async function startServer({
   // WebSocket
   // ------------------------------------------------------------------------------------------
 
-  // Another website cannot open a socket through a visitor's browser. A missing passcode is told
-  // after the handshake instead, because a browser cannot read why a handshake failed.
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1 << 18, verifyClient: ({ req }) => sameOrigin(req) });
+  // Whoever may not come in is told after the handshake, because a browser cannot read why a
+  // handshake failed. Nothing is sent and no frame is read before these checks.
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1 << 17 });
   const sockets = new Map(); // address -> open connections
+  let toldOrigin = false;
+
+  // A laptop that goes to sleep never says goodbye: ask every connection for a sign of life.
+  const alive = new WeakSet();
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (!alive.has(ws)) { ws.terminate(); continue; }
+      alive.delete(ws);
+      ws.ping();
+    }
+  }, heartbeatMs);
+  heartbeat.unref?.();
 
   wss.on('connection', (ws, req) => {
     ws.on('error', () => {});
+    alive.add(ws);
+    ws.on('pong', () => alive.add(ws));
+    if (!sameOrigin(req)) {
+      if (!toldOrigin) log.warn(`[server] refused a page from ${String(req.headers.origin).slice(0, 200)}: this server knows itself as ${String(req.headers.host).slice(0, 200)}. Behind a proxy, pass on the Host header.`);
+      toldOrigin = true;
+      ws.close(CLOSE_ORIGIN, 'origin');
+      return;
+    }
     const entry = checkAccess(req, access);
     if (entry !== 'ok') { ws.close(entry === 'passcode' ? CLOSE_PASSCODE : CLOSE_REFUSED, entry); return; }
     const address = clientAddress(req, access);
-    if ((sockets.get(address) || 0) >= MAX_SOCKETS) { ws.close(1013, 'too many connections'); return; }
+    if ((sockets.get(address) || 0) >= MAX_SOCKETS) { ws.close(CLOSE_BUSY, 'Too many people are connected from your network.'); return; }
     sockets.set(address, (sockets.get(address) || 0) + 1);
     ws.on('close', () => { const n = sockets.get(address) - 1; if (n > 0) sockets.set(address, n); else sockets.delete(address); });
 
@@ -300,7 +348,7 @@ export async function startServer({
       leave();
       let id = msg.session;
       if (id !== undefined && id !== null && id !== '' && !isValidSessionId(id)) return error('invalid session id');
-      if (!sessions.has(id) && sessions.size >= MAX_SESSIONS) return error('The server is full. Try again later.', { code: 'full' });
+      if (!sessions.has(id) && !makeRoom()) { ws.close(CLOSE_BUSY, 'The server is full.'); return; }
       if (!id) { do id = shortId('s'); while (sessions.has(id) || loadSession(dataDir, id)); }
       const session = openSession(id);
       flushOps(session); // the snapshot below must not miss or repeat queued envelopes
@@ -407,6 +455,7 @@ export async function startServer({
   const actualPort = server.address().port;
 
   async function close() {
+    clearInterval(heartbeat);
     clearInterval(sweepTimer);
     sweepTimer = null;
     for (const s of [...sessions.values()]) evictSession(s);
@@ -424,7 +473,7 @@ if (isMain) {
   console.log(`FutureThing on ${srv.url}${process.env.FS_MOCK === '1' ? ' (mock LLM)' : ''}`);
   const { mode, reason } = accessConfig();
   if (mode === 'passcode') console.log('Visitors need the passcode in FS_PASSCODE.');
-  else if (mode === 'local') console.log('Only this computer can use it. Set FS_PASSCODE to let others in.');
+  else if (mode === 'local') console.log('Only this computer can use it. Set FS_PASSCODE to let others in, and always behind a proxy or tunnel.');
   else if (mode === 'closed') console.warn(reason);
   else if (process.env.FS_MOCK !== '1') console.warn('FS_OPEN=1: anyone who can reach this server can spend your Fireworks credit.');
   const stop = async () => { await srv.close(); process.exit(0); };

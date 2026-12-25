@@ -11,13 +11,11 @@ import { LIMITS, cleanAction, cleanRound, cleanSend, echo, isObj } from '../serv
 // Counted in this instance's memory. Vercel reuses an instance for many requests but may run several,
 // so these are a brake, not a guarantee; README.md "Deploy to Vercel" has the firewall rule for that.
 const limits = createLimits();
-const MAX_OPEN = 12; // streams one address may hold open at once
-const open = new Map();
 const STARTS_AGENTS = new Set([C2S.send, C2S.action]);
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' }, { allow: 'POST' });
-  const config = accessConfig();
+  const config = accessConfig(process.env, { vercel: true });
   const no = refusal(req, config);
   if (no) return sendJson(res, no.status, no.body);
 
@@ -37,18 +35,11 @@ export default async function handler(req, res) {
   if (!isObj(request) || typeof request.t !== 'string') {
     return sendJson(res, 400, { error: 'request must be an object with string field t' });
   }
-  if ((open.get(address) || 0) >= MAX_OPEN) return busy(5, 'Too many requests at once. Wait for one to finish.');
   if (STARTS_AGENTS.has(request.t)) {
     const run = limits.run(address);
     if (!run.ok) return busy(run.retryAfter, run.error);
   }
-  open.set(address, (open.get(address) || 0) + 1);
-  try {
-    await stream(res, body, request);
-  } finally {
-    const left = open.get(address) - 1;
-    if (left > 0) open.set(address, left); else open.delete(address);
-  }
+  await stream(res, body, request);
 }
 
 async function stream(res, body, request) {

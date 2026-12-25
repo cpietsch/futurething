@@ -18,10 +18,12 @@ export const LIMITS = {
   url: 2000,
   id: 64,
   refs: 50,              // assumptions or evidence on one link, items in a selection
-  records: 200,          // objections, stars, band moves on one item
+  records: 200,          // stars on one item
+  notes: 50,             // objections or band moves on one item: each may be a long text
   nodes: 2000,
   edges: 4000,
   branches: 200,
+  session: 20 * 1024 * 1024, // characters of all edits together on the Node server, kept in memory and on disk
 };
 
 export const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -75,7 +77,7 @@ function source(s) {
 const common = (r) => ({
   author: author(r.author), status: oneOf(r.status, STATUSES) || 'proposed', prevStatus: oneOf(r.prevStatus, STATUSES),
   branch: id(r.branch) || 'main', fromBranch: id(r.fromBranch), version: int(r.version, 1, 1e6) || 1,
-  protected: bool(r.protected), prompt: id(r.prompt), objections: list(r.objections, objection),
+  protected: bool(r.protected), prompt: id(r.prompt), objections: list(r.objections, objection, LIMITS.notes),
   supersededBy: author(r.supersededBy), replacedBy: id(r.replacedBy),
 });
 
@@ -84,7 +86,7 @@ function node(n) {
   return pack({
     id: n.id, type: n.type, text: str(n.text, LIMITS.text), detail: str(n.detail, LIMITS.detail),
     year: int(n.year, -9999, 9999), stage: int(n.stage, 0, 20), band: oneOf(n.band, BANDS), bandReason: str(n.bandReason, LIMITS.text),
-    inferred: bool(n.inferred), source: source(n.source), prefs: list(n.prefs, pref), bandMoves: list(n.bandMoves, move),
+    inferred: bool(n.inferred), source: source(n.source), prefs: list(n.prefs, pref), bandMoves: list(n.bandMoves, move, LIMITS.notes),
     ...common(n),
   });
 }

@@ -4,7 +4,8 @@
 // "node" runs server/index.js; "vercel" serves dist/ plus the api/ functions the way Vercel does.
 // Checks: it asks, refuses a wrong passcode, lets the right one in, does not ask again after a
 // reload, asks when the passcode changes (and then does what was asked), says so when the owner has
-// set none, and that the analytics tag of the Vercel build never sees the session id or a name.
+// set none, hands back a question the server refused, and that the analytics tag of the Vercel build
+// never sees the session id or a name.
 import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -27,7 +28,8 @@ const check = (name, ok, extra = '') => { if (!ok) failures++; console.log(`${ok
 /** transport: { name, url, restart(passcode | null) } */
 async function flow({ name, url, restart }) {
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: SHOTS ? 2 : 1 });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: SHOTS ? 2 : 1 });
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const id = (x) => page.getByTestId(x);
@@ -38,8 +40,12 @@ async function flow({ name, url, restart }) {
   try {
     await page.goto(url);
     await id('gate').waitFor({ timeout: 8000 });
-    await page.keyboard.press('Escape');
-    check(`${name}: asks for the passcode, and Escape does not get past it`, await id('gate').isVisible());
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Escape'); // Chromium lets a page refuse only the first
+    await id('gate-submit').focus();
+    const view = () => page.evaluate(() => document.querySelector('.app').dataset.view);
+    const before = await view();
+    await page.keyboard.press('v');
+    check(`${name}: asks for the passcode, and no key gets past it`, await id('gate').isVisible() && await view() === before);
     await enter('wrong one');
     await page.waitForFunction(() => document.querySelector('[data-testid=gate-error]').textContent);
     check(`${name}: refuses a wrong passcode`, /not right/.test(await id('gate-error').textContent()));
@@ -55,14 +61,45 @@ async function flow({ name, url, restart }) {
     await page.waitForFunction(() => window.__fs.store.state.nodes.size > 10, null, { timeout: 8000 });
     check(`${name}: a reload does not ask again`, !(await id('gate').count()));
 
-    await restart(SECOND);
+    // The server refuses: what was typed comes back, on the first question and in a form.
+    const refuse = await context.newPage();
+    refuse.on('pageerror', (e) => errors.push(e.message));
+    await refuse.goto(`${url}?name=Ana`);
+    await refuse.waitForFunction(() => window.__fs.store.state.connection === 'open');
+    const long = 'What if a question were refused?';
+    // Use up this address's runs with requests that need no agent: there is nothing to expand.
+    await refuse.evaluate(() => { for (let i = 0; i < 31; i++) window.__fs.ws.send({ t: 'action', kind: 'expand', clientId: `used_${i}` }); });
+    await refuse.waitForFunction(() => window.__fs.store.state.messages.filter((m) => m.state === 'error').length === 31, null, { timeout: 8000 });
+    await refuse.getByTestId('composer-input').fill(long);
+    await refuse.keyboard.press('Enter');
+    await refuse.waitForFunction(() => window.__fs.store.state.messages.filter((m) => m.state === 'error').length === 32, null, { timeout: 8000 });
+    check(`${name}: a refused question goes back to the composer`, await refuse.getByTestId('composer-input').inputValue() === long
+      && await refuse.evaluate(() => !window.__fs.store.state.pendingIdea && !window.__fs.store.state.messages.some((m) => m.role === 'person')));
+    if (SHOTS) await refuse.screenshot({ path: path.join(OUT, `gate-${name}-refused.png`) });
+    await refuse.close();
+    const target = (await items('scenario'))[0];
+    await page.evaluate((x) => window.__fs.store.setSelection([x]), target);
+    await page.getByRole('button', { name: 'Object', exact: true }).click();
+    await id('form-text').fill('Not in our street');
+    await id('form-submit').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid=form-text]')?.value === 'Not in our street', null, { timeout: 8000 });
+    check(`${name}: a refused objection goes back to its form`, true);
+
+    const restarted = restart(SECOND);
+    const late = 'And who repairs them?';
+    if (name === 'node') { // sent while the page is reconnecting: it must wait for the passcode, not vanish
+      await page.waitForFunction(() => window.__fs.store.state.connection !== 'open', null, { timeout: 8000 });
+      await id('composer-input').fill(late);
+      await page.keyboard.press('Enter');
+    }
+    await restarted;
     const [star] = await items('scenario');
     const prefer = (node) => page.evaluate((n) => window.__fs.ws.send({ t: 'op', opId: 'op_star', op: { type: 'prefer', id: n, on: true } }), node);
     if (name === 'vercel') await prefer(star); // no open connection to notice it: the next request does
     await id('gate').waitFor({ timeout: 12000 });
     await enter(SECOND);
     await gone();
-    if (name === 'node') { await page.waitForFunction(() => window.__fs.store.state.connection === 'open', null, { timeout: 8000 }); await prefer(star); }
+    if (name === 'node') { await page.waitForFunction((t) => window.__fs.store.state.messages.some((m) => m.text === t && !m._local), late, { timeout: 8000 }); await prefer(star); }
     await page.waitForFunction((n) => window.__fs.store.state.nodes.get(n)?.prefs?.length === 1, star, { timeout: 8000 });
     check(`${name}: asks again when the passcode changes, then carries on`, true);
 
@@ -104,7 +141,9 @@ async function onVercel() {
   const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
   // Stands in for Vercel's script: takes the queued calls and notes the address it would report.
   const INSIGHTS = 'let f = (e) => e; for (const [name, arg] of window.vaq || []) if (name === "beforeSend") f = arg; window.__reported = f({ type: "pageview", url: location.href }).url;';
+  const referers = [];
   const server = http.createServer((req, res) => {
+    if (req.headers.referer) referers.push(req.headers.referer);
     const { pathname } = new URL(req.url, 'http://x');
     if (api[pathname]) { req.headers['x-vercel-forwarded-for'] = '203.0.113.5'; api[pathname](req, res); return; }
     if (pathname === '/_vercel/insights/script.js') { res.writeHead(200, { 'content-type': TYPES['.js'] }); res.end(INSIGHTS); return; }
@@ -120,7 +159,7 @@ async function onVercel() {
     await page.goto(`${url}?s=s_secret1&name=Ana#x`);
     await page.waitForFunction(() => window.__reported);
     const reported = await page.evaluate(() => window.__reported);
-    check('vercel: analytics sees the page, not the session or the name', reported === url, reported);
+    check('vercel: analytics sees the page, not the session or the name', reported === url && !referers.length, `${reported} ${referers[0]}`);
     await browser.close();
     await flow({ name: 'vercel', url, restart });
   } finally { server.close(); server.closeAllConnections(); }

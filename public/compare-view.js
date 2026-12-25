@@ -49,7 +49,7 @@ export function createCompareView(mapEl, o) {
     if (sig === lastSig) return;
     lastSig = sig;
     // remember in-progress text before rebuilding
-    for (const t of el.querySelectorAll('textarea[data-for]')) openForms.set(t.dataset.for, t.value);
+    for (const t of el.querySelectorAll('textarea[data-for]')) if (openForms.has(t.dataset.for)) openForms.set(t.dataset.for, t.value);
     const scrollTop = el.querySelector('.panel-body')?.scrollTop || 0;
 
     const changedId = c.changed || b.changed;
@@ -132,5 +132,8 @@ export function createCompareView(mapEl, o) {
     return h('p', { class: 'because' }, h('span', { class: 'mono dim' }, isNew ? 'instead of  ' : 'under the change  '), o2.text);
   }
 
-  return { open, close, render, get isOpen() { return !!el; }, get branch() { return branchId; } };
+  /** Put a refused objection back into its card. */
+  function restore(id, text) { openForms.set(id, text); lastSig = ''; render(); }
+
+  return { open, close, render, restore, get isOpen() { return !!el; }, get branch() { return branchId; } };
 }

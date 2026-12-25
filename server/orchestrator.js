@@ -15,7 +15,7 @@ import { methodOf, draftStatus } from '../shared/methods/index.js';
 import { AgentRun, agentAuthor, countLabel } from './agents.js';
 import { systemPrompt, userPrompt } from './prompts.js';
 import { serverMethod, DEFAULT_EXTRA } from './methods/index.js';
-import { runAction } from './actions.js';
+import { FULL, runAction } from './actions.js';
 
 const ORCH = agentAuthor('orchestrator');
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
@@ -68,8 +68,8 @@ export class Orchestrator {
     return this.upsert(m);
   }
 
-  personMessage({ text, selection = [], actor, round }) {
-    return this.upsert({ id: shortId('m'), role: 'person', author: actor, text, selection, contributions: [], round, at: nowIso() });
+  personMessage({ text, selection = [], actor, round, clientId }) {
+    return this.upsert({ id: shortId('m'), ...(clientId ? { clientId } : {}), role: 'person', author: actor, text, selection, contributions: [], round, at: nowIso() });
   }
 
   nextRound() {
@@ -81,6 +81,7 @@ export class Orchestrator {
   // Person message: show it, seed the idea, start a round.
 
   async send({ text, selection = [], actor, clientId } = {}) {
+    if (this.store.full) { this.emit(S2C.error, { message: FULL, clientId }); return; }
     // A message about one link is a challenge to that link (concept: "Our local branch has a
     // sewing machine…"): mark it contested, let the Critic name the premise and offer Compare.
     // It does not set the whole map in motion, so the round in progress keeps going.
@@ -88,7 +89,7 @@ export class Orchestrator {
       return runAction(this, { kind: 'object', target: selection[0], params: { text, fromChat: true }, actor, clientId });
     }
     const round = this.nextRound();
-    const msg = this.personMessage({ text, selection, actor, round });
+    const msg = this.personMessage({ text, selection, actor, round, clientId });
     const isFirst = !this.store.node('idea');
     if (isFirst) {
       this.metrics = { sentAt: Date.now(), firstContributionMs: null, firstDraftMs: null };
@@ -386,6 +387,7 @@ export class Orchestrator {
       else if (!parts.say && !salvageSummary(res.text, parts)) this.log.warn?.('[orchestrator] summary had no say line:', clip(res.text || '', 300));
     }
     if (R.ctl.signal.aborted) return;
+    for (const k of Object.keys(parts)) parts[k] = clip(parts[k], 300);
     const counts = {};
     for (const id of ids) { const t = this.store.node(id).type; counts[t] = (counts[t] || 0) + 1; }
     if (!parts.say) parts.say = ids.length ? `Added ${Object.entries(counts).map(([t, k]) => countLabel(k, t, this.method)).join(', ')}.` : 'Nothing new this round.';
@@ -431,10 +433,14 @@ export class Orchestrator {
   /** The live main assumption the most links rest on (contested and inferred ones first). */
   mostLeanedOn() {
     let best = null, bestScore = 0;
+    const leaning = new Map(); // assumption -> links that name it
+    for (const e of this.store.edges.values()) {
+      if (!live(e)) continue;
+      for (const id of new Set([...(e.assumptions || []), ...(e.verb === 'rests_on' ? [e.to] : [])])) leaning.set(id, (leaning.get(id) || 0) + 1);
+    }
     for (const n of this.store.nodes.values()) {
       if (n.type !== 'assumption' || !live(n) || n.branch !== 'main') continue;
-      let score = 0;
-      for (const e of this.store.edges.values()) if (live(e) && ((e.assumptions || []).includes(n.id) || (e.verb === 'rests_on' && e.to === n.id))) score++;
+      let score = leaning.get(n.id) || 0;
       if (n.status === 'contested') score += 3;
       if (n.inferred) score += 1;
       if (score > bestScore) { best = n; bestScore = score; }

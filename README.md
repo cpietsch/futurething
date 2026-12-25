@@ -107,13 +107,13 @@ Everything else is **optional** and has a working default:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FS_MOCK=1` | off | Use the offline mock LLM instead of Fireworks (`npm run mock` sets it). `FS_MOCK_SPEED` speeds it up or slows it down (default 1). |
-| `FS_PASSCODE` | none | What visitors must enter once per browser, at least 8 characters. Without it, only the computer the server runs on gets in. See [Who can use it](#who-can-use-it). |
+| `FS_PASSCODE` | none | What visitors must enter once per browser, at least 8 characters. Without it, only the computer the server runs on gets in. Always set it behind a proxy or tunnel. See [Who can use it](#who-can-use-it). |
 | `FS_OPEN=1` | off | No passcode, on purpose: anyone who can reach the page can spend your Fireworks credit. |
 | `FS_RUNS_PER_MIN` | 30 | Messages and actions that may start agents, per address and minute. `0` means no limit. A class behind one router counts as one address. |
-| `FS_RUNS_PER_HOUR` | none | The same, for all visitors together. Set it when you use `FS_OPEN=1`. |
+| `FS_RUNS_PER_HOUR` | none | The same, for all visitors together, in any 60 minutes. Set it when you use `FS_OPEN=1`. A value that is not a plain number closes the server instead of lifting the limit. |
 | `FS_TRUST_PROXY=1` | off | Behind your own reverse proxy: count the address the proxy adds to `X-Forwarded-For`. Never set it without such a proxy. |
 | `PORT` | 8787 | HTTP port. |
-| `FS_DATA_DIR` | `data/` | Where session files are saved. |
+| `FS_DATA_DIR` | `data/` | Where session files are saved. The mock, which lets everybody in, uses `data/mock/`. |
 | `FS_IDLE_SESSION_MS` | 30 min | Drops idle sessions from memory; they are restored from disk on return. |
 | `FS_MODEL_FAST` | `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast` | Model for proposals; falls back to `accounts/fireworks/models/deepseek-v4p1-flash`. |
 | `FS_MODEL_SMART` | `accounts/fireworks/routers/kimi-k3p1-pro-ultrafast` (a preview) | Model for framing, critique and summaries; falls back to DeepSeek ultra-fast, then `accounts/fireworks/models/glm-5p3`. |
@@ -129,12 +129,24 @@ A session lives at `/?s=<id>` (with optional `&view=graph|helix` and `&method=de
 
 Every message starts several model calls on your Fireworks account, so the server is closed by default. `server/guard.js` decides, the same way for the Node server and for Vercel:
 
-- **No passcode set:** only the computer the server runs on gets in. On Vercel, nobody does.
-- **`FS_PASSCODE` set:** the page asks for it once and keeps a signed cookie for 30 days. Changing the passcode signs everyone out. Ten wrong tries from one address, then one per minute.
+- **No passcode set:** only the computer the server runs on gets in. On Vercel, nobody does. A proxy or tunnel on that computer (nginx, `ssh -R`) can make every visitor look local, so set a passcode before you put one in front.
+- **`FS_PASSCODE` set:** the page asks for it once and keeps a signed cookie for 30 days. Changing the passcode signs everyone out. Twenty wrong tries from one address, then two per minute.
 - **`FS_OPEN=1`:** no passcode. Set `FS_RUNS_PER_HOUR` with it.
 - **Mock mode** needs none of this: it costs nothing.
 
-Whoever is in still meets limits: requests from other websites are refused, runs are counted per address, a message or a claim has at most 2,000 characters, and what a browser sends is rebuilt field by field before it reaches the map or a prompt (`server/validate.js`). The agents are told to turn down work that is not about the map. That last one is a rule for a language model, not a lock: someone with the passcode may still talk it round. Set a spending limit at Fireworks as the last line.
+Whoever is in still meets limits: requests from other websites are refused, runs are counted per address, a message or a claim has at most 2,000 characters, a map at most 2,000 items, and what a browser sends is rebuilt field by field before it reaches the map or a prompt (`server/validate.js`). The agents are told to turn down work that is not about the map. That last one is a rule for a language model, not a lock: someone with the passcode may still talk it round. Set a spending limit at Fireworks as the last line.
+
+**Behind your own reverse proxy**, pass the address of the page and of the visitor on, and set `FS_TRUST_PROXY=1`. For nginx:
+
+```nginx
+proxy_pass http://127.0.0.1:8787;
+proxy_http_version 1.1;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
 
 ## Deploy to Vercel
 
@@ -147,9 +159,11 @@ In Vercel **Settings → Environment Variables**, set:
 
 Then deploy again: Vercel applies new variables only to new deployments.
 
-The limits per address are counted in the memory of one function instance, and Vercel may run several, so there they are a brake and not a guarantee. For a firm limit, add a rule under **Firewall → Configure → New Rule**: *Request Path equals `/api/run`*, then *Rate Limit* by IP, for example 60 per 60 seconds. A second rule for `/api/login` stops guessing (Hobby projects have one rate limit rule; `/api/run` matters more once the passcode is long).
+**Old deployments keep their old code, key and passcode**, each at its own address. After the update that brought the passcode, and whenever a passcode leaks, create a new Fireworks key and revoke the old one. That shuts all of them at once. **Settings → Deployment Protection** can also put these addresses behind a Vercel login.
 
-**Analytics.** The Vercel build (`scripts/build.mjs`) loads Vercel Web Analytics. Switch it on once under **Analytics → Enable** and deploy again; until then the browser logs a harmless 404 for its script. The query string is cut off before anything is sent, because it holds the session id. The app has no React, so this is Vercel's plain-HTML script and not the `<Analytics/>` component.
+The limits per address are counted in the memory of one function instance, and Vercel may run several, so there they (and `FS_RUNS_PER_HOUR`) are a brake and not a guarantee. For a firm limit, add a rule under **Firewall → Configure → New Rule**: *Request Path starts with `/api/run`*, then *Rate Limit* by IP, for example 60 per 60 seconds (more if a whole class shares one address). A second rule for `/api/login` stops guessing (Hobby projects have one rate limit rule; `/api/run` matters more once the passcode is long).
+
+**Analytics.** The Vercel build (`scripts/build.mjs`) loads Vercel Web Analytics. Switch it on once under **Analytics → Enable** and deploy again; until then the browser logs a harmless 404 for its script. The query string is cut off before anything is sent, and the page sends no Referer, because the address holds the session id. The app has no React, so this is Vercel's plain-HTML script and not the `<Analytics/>` component.
 
 On Vercel the browser automatically detects `api/health` (`transport: "sse"`), switches from WebSockets to streaming SSE over `/api/run`, and persists session state in `localStorage` so reloading `/?s=<id>` restores the map and chat.
 

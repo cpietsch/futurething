@@ -75,6 +75,7 @@ function handle(msg) {
       if (store.applyOps(msg.batch).gap) ws.rehello();
       break;
     case S2C.message:
+      typed.delete(msg.message.clientId); // it arrived: nothing to give back
       store.upsertMessage(msg.message);
       break;
     case S2C.agent:
@@ -99,6 +100,7 @@ function handle(msg) {
       break;
     case S2C.error:
       console.warn('[server]', msg.message);
+      giveBack(msg.clientId);
       store.upsertMessage({ id: `err-${msg.opId || msg.clientId || Date.now()}`, role: 'system', state: 'error', text: msg.message, contributions: [], _synthetic: true });
       break;
     default:
@@ -126,9 +128,30 @@ function sendText(text) {
   store.setSelection([]);
 }
 
+const typed = new Map(); // clientId -> the action whose text would be lost if the server refuses it
+
 function action(kind, target, params = {}) {
   if (kind === 'compare') askedCompare = true;
-  ws.send({ t: C2S.action, kind, ...(target !== undefined ? { target } : {}), params, clientId: clientId('a') });
+  const id = clientId('a');
+  if (['object', 'compare', 'comment', 'wildcard'].includes(kind) && (params.text || params.replacement)) {
+    typed.set(id, { kind, target, params });
+    if (typed.size > 20) typed.delete(typed.keys().next().value);
+  }
+  ws.send({ t: C2S.action, kind, ...(target !== undefined ? { target } : {}), params, clientId: id });
+}
+
+/** The server refused this request (too many at once, a full map): put what was typed back. */
+function giveBack(id) {
+  if (!id) return;
+  const m = store.dropLocalMessage(id);
+  if (m) { chat.restore(m.text); if (m.selection?.length && !store.state.selection.length) store.setSelection(m.selection); }
+  const a = typed.get(id);
+  typed.delete(id);
+  if (!a || typeof a.target !== 'string') return;
+  if (compare.isOpen && a.kind === 'object') { compare.restore(a.target, a.params.text); return; }
+  if (compare.isOpen || inspector.typing) return; // never over something being typed now
+  select([a.target]);
+  queueMicrotask(() => inspector.openForm(a.kind, a.params)); // after the card shows the item
 }
 
 function op(o) {

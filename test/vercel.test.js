@@ -160,6 +160,14 @@ test('api/run refuses oversized bodies, other content types and too many runs', 
   });
 });
 
+test('api/run: a class behind one router can all ask at once', async () => {
+  await withEnv({ ...LIVE, FS_MOCK: '1', FS_MOCK_SPEED: '0.02' }, async () => {
+    const send = { request: { t: 'send', text: 'What if every neighbourhood had a library of things by 2040?' } };
+    const all = await Promise.all(Array.from({ length: 25 }, () => call(runHandler, { body: send, ip: '203.0.113.30' })));
+    assert.deepEqual([...new Set(all.map((r) => r.status))], [200]);
+  });
+});
+
 test('api/run: a forged map cannot reach the prompts, and errors name no internals', async () => {
   const prompts = [];
   const realFetch = globalThis.fetch;

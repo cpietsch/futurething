@@ -11,10 +11,16 @@ test('without a passcode only this computer gets in, unless the owner opens it',
   assert.equal(checkAccess(req({ ip: '::ffff:127.0.0.1' }), local), 'ok');
   assert.equal(checkAccess(req({ ip: '::1', host: '[::1]:8787' }), local), 'ok');
   assert.equal(checkAccess(req({ ip: '192.168.1.20' }), local), 'closed');
-  assert.equal(checkAccess(req({ 'x-forwarded-for': '203.0.113.7' }), local), 'closed', 'through a proxy on this computer');
+  for (const h of ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'forwarded', 'via', 'cf-connecting-ip']) {
+    assert.equal(checkAccess(req({ [h]: '203.0.113.7' }), local), 'closed', `${h}: through a proxy on this computer`);
+  }
+  assert.equal(checkAccess(req({ origin: 'https://ft.example', 'sec-fetch-site': 'same-origin' }), local), 'closed', 'a page with a public address');
+  assert.equal(checkAccess(req({ origin: 'http://localhost:8787' }), local), 'ok');
+  assert.equal(checkAccess(req(), accessConfig({ FS_TRUST_PROXY: '1' })), 'closed', 'the owner says there is a proxy');
   assert.equal(checkAccess(req({ host: 'rebound.example' }), local), 'closed', 'a foreign name that resolves to 127.0.0.1');
   assert.equal(checkAccess(req({ host: 'localhost.evil.example' }), local), 'closed');
   assert.equal(checkAccess(req(), accessConfig({ VERCEL: '1' })), 'closed', 'on Vercel nothing is local');
+  assert.equal(checkAccess(req(), accessConfig({}, { vercel: true })), 'closed', 'also without the VERCEL variable');
   assert.equal(checkAccess(req({ ip: '192.168.1.20' }), accessConfig({ FS_OPEN: '1' })), 'ok');
   assert.equal(checkAccess(req({ ip: '192.168.1.20' }), accessConfig({ FS_MOCK: '1' })), 'ok', 'the mock costs nothing');
   assert.equal(checkAccess(req(), accessConfig({ FS_PASSCODE: 'short', FS_OPEN: '1' })), 'closed', 'a passcode that is too short is a mistake, not an open door');
@@ -38,8 +44,8 @@ test('wrong passcodes are counted per address, right ones are not', async () => 
   const attempt = (passcode, ip = '198.51.100.7') => login(req({ ip }), { passcode }, config, logins, { failDelayMs: 0 });
   for (let i = 0; i < 20; i++) assert.equal((await attempt(PASSCODE)).status, 200);
   // Sent at the same time: each guess must count before the next is judged.
-  const tries = await Promise.all(Array.from({ length: 14 }, (_, i) => attempt(`guess number ${i}`)));
-  assert.deepEqual(tries.map((r) => r.status), [...Array(10).fill(401), ...Array(4).fill(429)]);
+  const tries = await Promise.all(Array.from({ length: 24 }, (_, i) => attempt(`guess number ${i}`)));
+  assert.deepEqual(tries.map((r) => r.status), [...Array(20).fill(401), ...Array(4).fill(429)]);
   assert.equal((await attempt(PASSCODE)).status, 429, 'no more tries, right or wrong');
   assert.equal((await attempt(PASSCODE, '198.51.100.8')).status, 200);
   for (const odd of [undefined, null, 5, {}, [PASSCODE], 'x'.repeat(600)]) assert.equal((await attempt(odd, '198.51.100.9')).status, 401);
@@ -68,6 +74,31 @@ test('the address that is counted cannot be chosen by the visitor', () => {
   assert.equal(v6('2001:db8:1:2:aaaa::1'), v6('2001:0db8:0001:0002::ffff'));
   assert.notEqual(v6('2001:db8:1:2::1'), v6('2001:db8:1:3::1'));
   assert.equal(v6('::ffff:198.51.100.7'), '198.51.100.7');
+  // Some proxies add the port, which changes with every connection.
+  const via = (v) => clientAddress(req({ 'x-forwarded-for': v }), proxied);
+  assert.equal(via('198.51.100.7:50123'), '198.51.100.7');
+  assert.equal(via('[2001:db8:1:2::1]:50123'), v6('2001:db8:1:2::1'));
+  assert.equal(via('no address'), '127.0.0.1', 'then the connection itself counts');
+});
+
+test('someone with thousands of IPv6 networks does not get thousands of guesses', () => {
+  const { logins } = createLimits({});
+  let allowed = 0;
+  for (let i = 0; i < 5000; i++) {
+    const key = clientAddress(req({ ip: `2001:db8:1:${i.toString(16)}::1` }), accessConfig({}));
+    if (logins.peek(key, 0).ok) { allowed++; logins.take(key, 0); }
+  }
+  assert.equal(allowed, 100);
+  assert.equal(logins.peek(clientAddress(req({ ip: '2001:db8:2:1::1' }), accessConfig({})), 0).ok, true, 'their neighbours are not affected');
+});
+
+test('a limit that cannot be read closes the copy and says which one', () => {
+  for (const [name, value] of [['FS_RUNS_PER_HOUR', '1,000'], ['FS_RUNS_PER_HOUR', '100/h'], ['FS_RUNS_PER_MIN', '-5'], ['FS_RUNS_PER_MIN', 'none']]) {
+    const c = accessConfig({ FS_OPEN: '1', [name]: value });
+    assert.equal(checkAccess(req(), c), 'closed', `${name}=${value}`);
+    assert.match(c.reason, new RegExp(name));
+  }
+  for (const value of ['', '0', '100', ' 100 ']) assert.equal(accessConfig({ FS_OPEN: '1', FS_RUNS_PER_HOUR: value }).mode, 'open', `"${value}"`);
 });
 
 test('rate limiter: burst, refill, own bucket per key, bounded memory', () => {
@@ -85,6 +116,12 @@ test('an hourly limit for everybody together', () => {
   const l = createLimits({ FS_RUNS_PER_HOUR: '3', FS_RUNS_PER_MIN: '10' });
   assert.deepEqual(['a', 'b', 'c', 'd'].map((k) => l.run(k).ok), [true, true, true, false]);
   assert.match(l.run('e').error, /hourly limit/);
+  // Never more than the number in any 60 minutes, also not in the first hour.
+  const h = createLimits({ FS_RUNS_PER_HOUR: '60', FS_RUNS_PER_MIN: '0' });
+  const passed = [];
+  for (let s = 0; s < 3 * 3600; s += 5) if (h.run('a', s * 1000).ok) passed.push(s);
+  for (const from of passed) assert.ok(passed.filter((s) => s >= from && s < from + 3600).length <= 60);
+  assert.equal(passed.length, 180, 'and it keeps going hour after hour');
   const off = createLimits({ FS_RUNS_PER_MIN: '0' });
   for (let i = 0; i < 100; i++) assert.equal(off.run('a').ok, true);
 });

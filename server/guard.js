@@ -11,6 +11,7 @@
 // server. Everyone else can spend the owner's money, so that has to be a decision (FS_OPEN=1).
 
 import crypto from 'node:crypto';
+import net from 'node:net';
 
 export const COOKIE = 'ft_access';
 export const MIN_PASSCODE = 8;
@@ -19,10 +20,16 @@ const COOKIE_DAYS = 30;
 const NO_PASSCODE = 'This copy of FutureThing has no passcode yet. Its owner needs to set FS_PASSCODE before others can use it.';
 const SHORT_PASSCODE = `The passcode of this copy of FutureThing is too short. Its owner needs to set FS_PASSCODE to at least ${MIN_PASSCODE} characters.`;
 
-/** @returns {{ mode: 'passcode'|'open'|'local'|'closed', passcode?: string, reason?: string, vercel: boolean, trustProxy: boolean }} */
-export function accessConfig(env = process.env) {
+/**
+ * @param {{ vercel?: boolean }} at  api/*.js say so themselves: the VERCEL variable can be switched off
+ * @returns {{ mode: 'passcode'|'open'|'local'|'closed', passcode?: string, reason?: string, vercel: boolean, trustProxy: boolean }}
+ */
+export function accessConfig(env = process.env, { vercel = !!env.VERCEL } = {}) {
   const passcode = (env.FS_PASSCODE || '').trim();
-  const base = { vercel: !!env.VERCEL, trustProxy: env.FS_TRUST_PROXY === '1' };
+  const base = { vercel, trustProxy: env.FS_TRUST_PROXY === '1' };
+  // A limit that cannot be read must not turn into "no limit" without a word.
+  const unread = ['FS_RUNS_PER_MIN', 'FS_RUNS_PER_HOUR'].find((k) => env[k] && num(env[k], null) === null);
+  if (unread) return { ...base, mode: 'closed', reason: `This copy of FutureThing is not set up correctly. Its owner needs to set ${unread} to a plain number, such as 100.` };
   if (passcode.length >= MIN_PASSCODE) return { ...base, mode: 'passcode', passcode };
   if (passcode) return { ...base, mode: 'closed', reason: SHORT_PASSCODE };
   if (env.FS_OPEN === '1' || env.FS_MOCK === '1') return { ...base, mode: 'open' }; // the mock costs nothing
@@ -38,12 +45,21 @@ const header = (req, name) => { const v = req.headers?.[name]; return Array.isAr
 const isLoopback = (ip) => /^(?:::ffff:)?127\./.test(ip || '') || ip === '::1';
 const LOCAL_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i;
 
-/** This very computer: a loopback connection to a loopback name, with no proxy in between. The name
- *  matters: a website can point its own domain at 127.0.0.1 (DNS rebinding). */
+const FORWARDED = /^(?:x-forwarded-.+|x-real-ip|x-client-ip|forwarded|via|cf-.+|true-client-ip)$/;
+
+/** This very computer: a loopback connection to a loopback name, with no sign of a proxy in between.
+ *  The name matters: a website can point its own domain at 127.0.0.1 (DNS rebinding). A proxy or
+ *  tunnel on this computer that adds no header cannot be told apart from its owner, which is why
+ *  README.md asks for a passcode behind any of them. */
 function isLocal(req) {
-  if (header(req, 'x-forwarded-for') || header(req, 'forwarded') || header(req, 'x-real-ip')) return false;
+  if (Object.keys(req.headers || {}).some((k) => FORWARDED.test(k))) return false;
+  const origin = header(req, 'origin');
+  if (origin && !LOCAL_HOST.test(origin.replace(/^https?:\/\//i, ''))) return false;
   return isLoopback(req.socket?.remoteAddress) && LOCAL_HOST.test(header(req, 'host') || '');
 }
+
+/** Some proxies write the port too: "203.0.113.7:50123", "[2001:db8::1]:50123". */
+const withoutPort = (ip) => ip.replace(/^\[(.+)\](?::\d+)?$/, '$1').replace(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/, '$1');
 
 /** The first four groups of an IPv6 address: one household or machine owns all the rest. */
 function networkOf(ip) {
@@ -63,8 +79,11 @@ export function clientAddress(req, config) {
   let ip;
   if (config.vercel) ip = (header(req, 'x-vercel-forwarded-for') || header(req, 'x-forwarded-for') || '').split(',')[0].trim();
   else if (config.trustProxy) ip = (header(req, 'x-forwarded-for') || '').split(',').pop().trim();
-  return networkOf(String(ip || req.socket?.remoteAddress || 'unknown').slice(0, 64));
+  ip = withoutPort(String(ip || ''));
+  return networkOf(net.isIP(ip) ? ip : req.socket?.remoteAddress || 'unknown');
 }
+
+export const WRONG_ORIGIN = 'The address of this page is not the one the server knows. Behind a proxy, its owner needs to pass on the Host header.';
 
 /** False when a browser says another site made this request. Programs send no such headers; for
  *  them the passcode is the check. */
@@ -109,7 +128,7 @@ function cookieOf(req) {
 export function checkAccess(req, config) {
   if (config.mode === 'open') return 'ok';
   if (config.mode === 'passcode') return validToken(config, cookieOf(req)) ? 'ok' : 'passcode';
-  return config.mode === 'local' && isLocal(req) ? 'ok' : 'closed';
+  return config.mode === 'local' && !config.trustProxy && isLocal(req) ? 'ok' : 'closed';
 }
 
 /** What /api/health tells the browser, so it can ask for the passcode before anything else. */
@@ -120,7 +139,7 @@ export function accessInfo(req, config) {
 
 /** Why a request may not go on, as an HTTP status and body; null when it may. */
 export function refusal(req, config) {
-  if (!sameOrigin(req)) return { status: 403, body: { error: 'requests from other websites are not accepted', code: 'origin' } };
+  if (!sameOrigin(req)) return { status: 403, body: { error: WRONG_ORIGIN, code: 'origin' } };
   const access = checkAccess(req, config);
   if (access === 'passcode') return { status: 401, body: { error: 'Enter the passcode to continue.', code: 'passcode' } };
   if (access === 'closed') return { status: 403, body: { error: config.reason, code: 'closed' } };
@@ -131,14 +150,14 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** POST /api/login { passcode }. Only wrong tries count against the address. */
 export async function login(req, body, config, limiter, { failDelayMs = 400 } = {}) {
-  if (!sameOrigin(req)) return { status: 403, body: { error: 'requests from other websites are not accepted', code: 'origin' } };
+  if (!sameOrigin(req)) return { status: 403, body: { error: WRONG_ORIGIN, code: 'origin' } };
   if (config.mode !== 'passcode') {
     const access = checkAccess(req, config);
     return access === 'ok' ? { status: 200, body: { ok: true } } : { status: 403, body: { error: config.reason, code: 'closed' } };
   }
   const key = clientAddress(req, config);
   const left = limiter.peek(key);
-  if (!left.ok) return { status: 429, headers: { 'retry-after': String(left.retryAfter) }, body: { error: `Too many wrong tries. Wait ${inWords(left.retryAfter)}.`, code: 'rate_limited' } };
+  if (!left.ok) return { status: 429, headers: { 'retry-after': String(left.retryAfter) }, body: { error: `Too many wrong tries from this network. Wait ${inWords(left.retryAfter)}.`, code: 'rate_limited' } };
   const given = typeof body?.passcode === 'string' ? body.passcode.trim() : '';
   if (!given || given.length > 500 || !same(given, config.passcode)) {
     limiter.take(key); // before the pause, so parallel guesses count too
@@ -187,22 +206,47 @@ export class RateLimiter {
   }
 }
 
-const num = (v, fallback) => (v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : fallback);
+/** At most `max` in any 60 minutes, for everybody together. 0 means no limit. */
+class HourlyLimit {
+  constructor(max) { Object.assign(this, { max, starts: [] }); }
+
+  take(now = Date.now()) {
+    if (!(this.max > 0)) return { ok: true, retryAfter: 0 };
+    while (this.starts.length && this.starts[0] <= now - 3600_000) this.starts.shift();
+    if (this.starts.length >= this.max) return { ok: false, retryAfter: Math.max(1, Math.ceil((this.starts[0] + 3600_000 - now) / 1000)) };
+    this.starts.push(now);
+    return { ok: true, retryAfter: 0 };
+  }
+}
+
+/** Wrong sign-ins: 20 at once and then 2 a minute per address (a class shares one, and people
+ *  mistype). Someone may own thousands of IPv6 networks, so their common /48 counts as well. */
+function signInLimit() {
+  const near = new RateLimiter({ perMin: 2, burst: 20 });
+  const wide = new RateLimiter({ perMin: 10, burst: 100 });
+  const site = (key) => (key.endsWith('::/64') ? key.split(':').slice(0, 3).join(':') : key);
+  return {
+    peek(key, now) { const a = near.peek(key, now); return a.ok ? wide.peek(site(key), now) : a; },
+    take(key, now) { near.take(key, now); wide.take(site(key), now); },
+  };
+}
+
+function num(v, fallback) { return /^\d+(?:\.\d+)?$/.test(String(v ?? '').trim()) ? Number(v) : fallback; }
 
 /** The limits both transports share. runs: requests that start model calls. */
 export function createLimits(env = process.env) {
   const perMin = num(env.FS_RUNS_PER_MIN, 30);
   const perHour = num(env.FS_RUNS_PER_HOUR, 0);
   const runs = new RateLimiter({ perMin });
-  const total = new RateLimiter({ perMin: perHour / 60, burst: Math.max(1, perHour) });
+  const total = new HourlyLimit(perHour);
   return {
-    logins: new RateLimiter({ perMin: 1, burst: 10 }),
+    logins: signInLimit(),
     requests: new RateLimiter({ perMin: 300 }),
     /** One run for this address, or the message that says when to try again. */
-    run(key) {
-      const mine = runs.take(key);
+    run(key, now = Date.now()) {
+      const mine = runs.take(key, now);
       if (!mine.ok) return { ok: false, retryAfter: mine.retryAfter, error: `That is a lot at once. Try again in ${inWords(mine.retryAfter)}.` };
-      const all = total.take('all');
+      const all = total.take(now);
       if (!all.ok) return { ok: false, retryAfter: all.retryAfter, error: `This copy of FutureThing has reached its hourly limit. Try again in ${inWords(all.retryAfter)}.` };
       return { ok: true };
     },
@@ -218,7 +262,7 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 /** The JSON body as an object. Vercel has usually parsed it already; its size still counts. */
 export async function readJson(req, maxBytes) {
   if (!/^application\/json\b/i.test(header(req, 'content-type') || '')) throw httpError(415, 'send JSON (content-type: application/json)');
-  const tooLarge = () => httpError(413, 'this map is too large to send');
+  const tooLarge = () => httpError(413, 'This map is too large to send. Start a new one with New.');
   if (Number(header(req, 'content-length')) > maxBytes) throw tooLarge();
   let body;
   try { body = req.body; } catch { throw httpError(400, 'the body is not valid JSON'); } // Vercel parses on access

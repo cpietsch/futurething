@@ -545,6 +545,8 @@ export function createChat(root, o) {
   }
 
   function focusComposer() { input.focus(); }
+  /** Put back a message the server refused, in front of anything typed since. */
+  function restore(text) { input.value = [text, input.value.trim()].filter(Boolean).join(' '); }
 
-  return { render, ports, scrollToMessage, focusComposer, announce, get ideaMsgId() { return ideaMsgId; } };
+  return { render, ports, scrollToMessage, focusComposer, restore, announce, get ideaMsgId() { return ideaMsgId; } };
 }

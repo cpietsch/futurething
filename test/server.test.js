@@ -124,18 +124,33 @@ test('a malformed request target gets an error reply and the server lives on', a
   } finally { await srv.close(); }
 });
 
+/** Say hello on a socket with these headers; resolves with the type of the first answer, or the close code. */
+const knock = (srv, headers = {}) => new Promise((resolve) => {
+  const ws = new WebSocket(srv.url.replace('http', 'ws') + '/ws', { headers });
+  ws.on('open', () => ws.send(JSON.stringify({ t: 'hello', name: 'Ana' })));
+  ws.on('message', (d) => { resolve(JSON.parse(String(d)).t); ws.close(); });
+  ws.on('close', (code) => resolve(code));
+  ws.on('error', () => {});
+});
+
+test('the lock without a passcode: this computer gets in, everybody else does not', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, access: accessConfig({}), log: quiet });
+  const proxied = { 'x-forwarded-for': '203.0.113.5' };
+  try {
+    assert.equal(await knock(srv), 'welcome');
+    const [session] = srv.sessions.keys();
+    assert.equal(await knock(srv, proxied), 4403);
+    assert.equal(await knock(srv, { host: 'ft.example' }), 4403);
+    const graph = `${srv.url}/api/session/${session}/graph`;
+    assert.deepEqual([(await fetch(graph)).status, (await fetch(graph, { headers: proxied })).status], [200, 403]);
+  } finally { await srv.close(); }
+});
+
 test('the lock: passcode for the socket and the export, foreign websites refused', async () => {
   const access = accessConfig({ FS_PASSCODE: 'open sesame 42' });
-  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, access, log: quiet });
-  /** Open a socket with these headers; resolves with the close code, or 'open' when it stays. */
-  const socket = (headers) => new Promise((resolve) => {
-    const ws = new WebSocket(srv.url.replace('http', 'ws') + '/ws', { headers });
-    ws.on('open', () => ws.send(JSON.stringify({ t: 'hello', name: 'Ana' })));
-    ws.on('message', (d) => { resolve(JSON.parse(String(d)).t); ws.close(); });
-    ws.on('close', (code) => resolve(code));
-    ws.on('unexpected-response', (_, res) => { resolve(`HTTP ${res.statusCode}`); ws.terminate(); });
-    ws.on('error', () => {});
-  });
+  const warned = [];
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, access, log: { ...quiet, warn: (m) => warned.push(m) } });
+  const socket = (headers) => knock(srv, headers);
   const login = (passcode, headers = {}) => fetch(`${srv.url}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ passcode }) });
   try {
     assert.equal(await socket({}), 4401);
@@ -151,7 +166,10 @@ test('the lock: passcode for the socket and the export, foreign websites refused
     const cookie = right.headers.get('set-cookie').split(';')[0];
     assert.doesNotMatch(right.headers.get('set-cookie'), /Secure/, 'plain http on this computer');
     assert.equal(await socket({ cookie }), 'welcome');
-    assert.equal(await socket({ cookie, origin: 'https://evil.example' }), 'HTTP 401');
+    assert.equal(await socket({ cookie, origin: 'https://evil.example' }), 4400);
+    assert.equal(await socket({ cookie, origin: 'https://evil.example' }), 4400);
+    assert.equal(warned.length, 1, 'the owner is told once');
+    assert.match(warned[0], /evil\.example.*Host header/);
     assert.equal(await socket({ cookie, origin: srv.url }), 'welcome');
 
     const [session] = srv.sessions.keys();
@@ -160,6 +178,83 @@ test('the lock: passcode for the socket and the export, foreign websites refused
     assert.equal(await graph({ cookie }), 200);
     assert.equal((await login('x'.repeat(5000))).status, 413);
     assert.equal((await login('open sesame 42', { 'content-type': 'text/plain' })).status, 415);
+  } finally { await srv.close(); }
+});
+
+test('downloads that are cut off do not keep files open', { skip: process.platform !== 'linux' }, async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, log: quiet });
+  const open = () => fs.readdirSync('/proc/self/fd').filter((fd) => { try { return fs.readlinkSync(`/proc/self/fd/${fd}`).endsWith('three.core.js'); } catch { return false; } }).length;
+  try {
+    await Promise.all(Array.from({ length: 40 }, () => new Promise((resolve) => {
+      const s = net.connect(srv.port, 'localhost', () => s.write('GET /vendor/three/three.core.js HTTP/1.1\r\nHost: localhost\r\n\r\n'));
+      s.once('data', () => { s.destroy(); resolve(); });
+    })));
+    for (let i = 0; i < 40 && open(); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(open(), 0);
+    assert.equal((await rawGet(srv.port, '/vendor/three/three.core.js')).status, 200);
+  } finally { await srv.close(); }
+});
+
+test('large items: edits go out in several frames, and the log keeps no copies', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, rateLimit: false, log: quiet });
+  try {
+    const c = await client(srv.url);
+    c.send({ t: 'hello', name: 'Ana' });
+    const { session } = await c.next((m) => m.t === 'welcome');
+    const store = srv.sessions.get(session).store;
+    const ana = { kind: 'person', id: 'p_ana1', name: 'Ana' };
+    const ok = (op) => { const r = store.apply({ actor: ana, op }); assert.equal(r.ok, true, r.error); };
+    ok({ type: 'add_node', node: { id: 'n_1', type: 'scenario', text: 'Shops lend', band: 'possible' } });
+    const long = 'x'.repeat(2000);
+    for (let i = 0; i < 50; i++) ok({ type: 'object', target: { kind: 'node', id: 'n_1' }, objection: { text: long, premise: long } });
+    assert.equal(store.apply({ actor: ana, op: { type: 'object', target: { kind: 'node', id: 'n_1' }, objection: { text: 'one more' } } }).code, 'full');
+    for (let i = 0; i < 100; i++) ok({ type: 'prefer', id: 'n_1', on: i % 2 === 0 });
+    let seq = 0;
+    let frames = 0;
+    while (seq < 151) { const m = await c.next((x) => x.t === 'ops'); for (const e of m.batch) assert.equal(e.seq, ++seq); frames++; }
+    assert.ok(frames > 10, `${frames} frames`);
+    assert.ok(JSON.stringify(store.log).length < 300_000, 'the log holds each objection once');
+    // What a client adds to an op is not kept, sent on or saved.
+    c.send({ t: 'op', opId: 'op_x', op: { type: 'prefer', id: 'n_1', on: true, junk: 'JUNK', target: { junk: 'JUNK' } } });
+    const { batch } = await c.next((x) => x.t === 'ops');
+    assert.deepEqual(batch[0].op, { type: 'prefer', id: 'n_1', on: true });
+    await c.close();
+  } finally { await srv.close(); }
+});
+
+test('a full server drops the session nobody is in, and only then turns people away', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, maxSessions: 2, log: quiet });
+  const join = async (session) => { const c = await client(srv.url); c.send({ t: 'hello', name: 'Ana', session }); return c; };
+  const id = async (c) => (await c.next((m) => m.t === 'welcome')).session;
+  try {
+    const a = await join();
+    const first = await id(a);
+    a.send({ t: 'send', text: 'What if?' });
+    await a.next((m) => m.t === 'ops');
+    await a.close();
+    const b = await join();
+    const c = await join();
+    await Promise.all([id(b), id(c)]);
+    assert.equal(srv.sessions.has(first), false, 'the empty one made room');
+    const d = await join(first);
+    assert.equal(await new Promise((r) => d.ws.once('close', (code) => r(code))), 1013);
+    await b.close();
+    const back = await join(first);
+    const w = await back.next((m) => m.t === 'welcome');
+    assert.equal(w.snapshot.nodes[0].text, 'What if?', 'and its map was saved');
+    await Promise.all([c.close(), back.close()]);
+  } finally { await srv.close(); }
+});
+
+test('a connection that shows no sign of life is closed', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, heartbeatMs: 60, log: quiet });
+  try {
+    const dead = new WebSocket(srv.url.replace('http', 'ws') + '/ws', { autoPong: false });
+    const c = await client(srv.url);
+    await new Promise((r) => dead.once('close', r));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(c.ws.readyState, WebSocket.OPEN, 'one that answers stays');
+    await c.close();
   } finally { await srv.close(); }
 });
 

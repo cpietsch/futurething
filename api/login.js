@@ -6,7 +6,7 @@ const { logins } = createLimits();
 export default async function handler(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' }, { allow: 'POST' });
   try {
-    const r = await login(req, await readJson(req, 2048), accessConfig(), logins);
+    const r = await login(req, await readJson(req, 2048), accessConfig(process.env, { vercel: true }), logins);
     return sendJson(res, r.status, r.body, r.headers);
   } catch (err) {
     if (!err.status) console.error('[api/login]', err);

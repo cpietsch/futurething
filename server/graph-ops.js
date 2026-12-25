@@ -21,6 +21,12 @@ const NODE_KEYS = ['id', 'type', ...NODE_PATCH, 'author', 'branch', 'prompt'];
 const EDGE_KEYS = ['id', 'from', 'to', ...EDGE_PATCH, 'author', 'branch', 'prompt'];
 const SOURCE_KEYS = ['publisher', 'url', 'location', 'passage', 'observed', 'retrieved', 'state'];
 const SETTINGS_KEYS = Object.keys(DEFAULT_SETTINGS);
+// The same for the op around it.
+const OP_KEYS = {
+  add_node: ['node'], add_edge: ['edge'], update_node: ['id', 'patch', 'baseVersion'], update_edge: ['id', 'patch', 'baseVersion'],
+  object: ['target', 'objection'], prefer: ['id', 'on'], move_band: ['id', 'band', 'reason'], supersede: ['kind', 'id', 'by'],
+  restore: ['kind', 'id'], set_settings: ['patch'], branch: ['branch'], resolve_branch: ['branch', 'keep'],
+};
 const AGENT_STATUSES = ['proposed', 'held'];
 
 const fail = (code, error) => ({ code, error });
@@ -161,7 +167,8 @@ function defaultStatus(given, author) {
 
 function checkAuthor(env, rec) {
   const actor = env.actor;
-  if (rec.author === undefined) { rec.author = actor; return null; }
+  // People sign with their own name: nobody adds a claim as someone else, or as the Critic.
+  if (rec.author === undefined || isPerson(actor)) { rec.author = actor; return null; }
   const a = rec.author;
   if (!a || !['agent', 'person'].includes(a.kind) || !isId(a.id)) return fail('invalid', 'author must be { kind, id, name }');
   rec.author = { kind: a.kind, id: a.id, ...(isStr(a.name) ? { name: a.name.slice(0, 60) } : {}) };
@@ -174,6 +181,13 @@ function checkAuthor(env, rec) {
 // ---------------------------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------------------------
+
+/** The op with the fields its type has, and nothing else. */
+export const cleanOp = (op) => {
+  const out = { type: op.type, ...pick(op, OP_KEYS[op.type]) };
+  if (op.type === 'object' && out.target && typeof out.target === 'object') out.target = pick(out.target, ['kind', 'id']);
+  return out;
+};
 
 const clone = (x) => structuredClone(x);
 const fx = (store, { nodes = [], edges = [], branches = [], settings = false } = {}) => {
@@ -195,6 +209,7 @@ export const HANDLERS = {
       keepOnly(n, NODE_KEYS); // among others prefs, bandMoves and objections: they have their own ops
       n.id ??= shortId('n');
       if (!isId(n.id)) return fail('invalid', 'node.id must be a short id without spaces');
+      if ((n.id === 'idea') !== (n.type === 'idea')) return fail('invalid', 'the id "idea" belongs to the idea');
       if (store.nodes.size >= LIMITS.nodes) return fail('full', `this map is full (${LIMITS.nodes} items)`);
       if (store.nodes.has(n.id) || store.edges.has(n.id)) return fail('conflict', `id "${n.id}" already exists`);
       const err = checkAuthor(env, n);
@@ -238,7 +253,7 @@ export const HANDLERS = {
       const e = op.edge;
       keepOnly(e, EDGE_KEYS);
       e.id ??= shortId('e');
-      if (!isId(e.id)) return fail('invalid', 'edge.id must be a short id without spaces');
+      if (!isId(e.id) || e.id === 'idea') return fail('invalid', 'edge.id must be a short id without spaces, and not "idea"');
       if (store.edges.size >= LIMITS.edges) return fail('full', `this map is full (${LIMITS.edges} links)`);
       if (store.nodes.has(e.id) || store.edges.has(e.id)) return fail('conflict', `id "${e.id}" already exists`);
       const err = checkAuthor(env, e);
@@ -360,7 +375,7 @@ export const HANDLERS = {
       if (o.premise !== undefined && o.premise !== null && !isStr(o.premise)) return fail('invalid', 'objection.premise must be a string');
       const long = tooLong([o.text, LIMITS.text, 'the objection'], [o.premise, LIMITS.text, 'the premise']);
       if (long) return long;
-      if ((item.objections || []).length >= LIMITS.records) return fail('full', `at most ${LIMITS.records} objections to one item`);
+      if ((item.objections || []).length >= LIMITS.notes) return fail('full', `at most ${LIMITS.notes} objections to one item`);
       keepOnly(o, ['id', 'text', 'premise']);
       if (!isId(o.id)) o.id = shortId('o');
       o.by = env.actor; // an objection is always recorded under whoever raised it
@@ -414,7 +429,7 @@ export const HANDLERS = {
       if (op.reason !== undefined && op.reason !== null && !isStr(op.reason)) return fail('invalid', 'reason must be a string');
       const long = tooLong([op.reason, LIMITS.text, 'the reason']);
       if (long) return long;
-      if ((n.bandMoves || []).length >= LIMITS.records) return fail('full', `at most ${LIMITS.records} moves of one item`);
+      if ((n.bandMoves || []).length >= LIMITS.notes) return fail('full', `at most ${LIMITS.notes} moves of one item`);
       env.branch = n.branch;
       return null;
     },
