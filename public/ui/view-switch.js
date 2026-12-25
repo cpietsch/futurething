@@ -1,5 +1,5 @@
 // Segmented "Graph | Helix" toggle in the top map toolbar, plus URL/localStorage persistence
-// and context-aware interaction hints (rendered as compact icon badges with tooltips).
+// and the one-line navigation hint that shows until the map has been moved once.
 import { h, clear } from './dom.js';
 
 export const VIEWS = [
@@ -8,6 +8,7 @@ export const VIEWS = [
 ];
 
 const KEY = 'ft-view';
+const HINT_KEY = 'ft-hint-done';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const VIEW_ICONS = {
@@ -101,9 +102,14 @@ export function rememberView(mode) {
   if (u.href !== location.href) history.replaceState(history.state, '', u);
 }
 
-/** Structured interaction hint items for the current view and axis kind. */
-export function hintItemsFor(mode, axisKind) {
+/** What moves the map in the current view, for a mouse or for fingers. */
+export function hintItemsFor(mode, axisKind, touch = false) {
   const stages = axisKind === 'stages';
+  if (touch) {
+    return mode === 'graph'
+      ? [{ icon: 'pan', label: 'Drag to pan' }, { icon: 'zoom', label: 'Pinch to zoom' }]
+      : [{ icon: 'rotate', label: 'Drag sideways to rotate' }, { icon: 'scroll', label: stages ? 'Up or down for the stages' : 'Up or down for time' }, { icon: 'zoom', label: 'Pinch to zoom' }];
+  }
   return [
     mode === 'graph'
       ? { icon: 'pan', label: 'Drag to pan' }
@@ -115,24 +121,21 @@ export function hintItemsFor(mode, axisKind) {
   ];
 }
 
-/** Contextual interaction hint text for the current view and axis kind. */
-export function hintFor(mode, axisKind) {
-  return hintItemsFor(mode, axisKind).map((it) => it.label).join(' · ');
+const hintDone = () => { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } };
+
+/** Render the navigation hint, or nothing for someone who has moved the map before. */
+export function renderHint(el, mode, axisKind, { touch = false } = {}) {
+  if (!el) return;
+  el.hidden = hintDone();
+  clear(el);
+  for (const it of hintItemsFor(mode, axisKind, touch)) el.append(h('span', { class: 'hint-item' }, makeHintSvg(it.icon), it.label));
 }
 
-/** Render the icon-only hint bar with accessible labels and instant hover tooltips. */
-export function renderHint(el, mode, axisKind) {
-  if (!el) return;
-  clear(el);
-  for (const it of hintItemsFor(mode, axisKind)) {
-    el.append(h('span', {
-      class: 'hint-item',
-      role: 'img',
-      tabindex: '0',
-      'aria-label': it.label,
-      'data-tooltip': it.label,
-    }, makeHintSvg(it.icon)));
-  }
+/** The map has been moved: the hint has done its work, now and on later visits. */
+export function dismissHint(el) {
+  if (!el || el.hidden) return;
+  el.hidden = true;
+  try { localStorage.setItem(HINT_KEY, '1'); } catch { /* private mode */ }
 }
 
 /**

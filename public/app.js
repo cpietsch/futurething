@@ -11,7 +11,7 @@ import { createCompareView } from './compare-view.js';
 import { createOutline } from './outline.js';
 import { createGraph } from './graph.js';
 import { h, clear, clientId } from './ui/dom.js';
-import { createViewSwitch, initialView, rememberView, renderHint } from './ui/view-switch.js';
+import { createViewSwitch, initialView, rememberView, renderHint, dismissHint } from './ui/view-switch.js';
 import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
 import { attachMapKeys } from './ui/map-keys.js';
 import { createWizard } from './ui/wizard.js';
@@ -28,6 +28,8 @@ const pausedNote = $('.paused-note');
 const connEl = $('.conn');
 const params = new URLSearchParams(location.search);
 const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+const narrowQuery = matchMedia('(max-width: 860px)');   // one pane at a time: Chat | Map
+const touchQuery = matchMedia('(pointer: coarse)');
 
 const store = createStore();
 const marks = {};                 // first-minute marks in performance.now() ms, read by the e2e
@@ -40,6 +42,7 @@ let viewMode = initialView();     // 'helix' | 'graph'
 let zoomState = { z: 1, level: 'structure' };
 let renderedMethod = '';
 let appliedUrlMethod = false;
+let askedCompare = false;         // this browser asked for a Compare: on a phone, show it when it opens
 
 // ---- socket ----------------------------------------------------------------------------------------
 const myName = params.get('name') || localStorage.getItem('fs-name') || (params.get('role') === 'participant' ? 'Participant' : 'Facilitator');
@@ -122,6 +125,7 @@ function sendText(text) {
 }
 
 function action(kind, target, params = {}) {
+  if (kind === 'compare') askedCompare = true;
   ws.send({ t: C2S.action, kind, ...(target !== undefined ? { target } : {}), params, clientId: clientId('a') });
 }
 
@@ -150,19 +154,28 @@ const chat = createChat($('.chat'), {
     if (a.kind === 'compare' && !p.replacement) {
       // The orchestrator offered Compare without a replacement: ask for one in the inspector.
       const id = target || (m.selection || [])[0];
-      if (id) { select([id]); queueMicrotask(() => inspector.openForm('compare')); }
+      if (id) { select([id]); showPane('map'); queueMicrotask(() => inspector.openForm('compare')); }
       return;
     }
     action(a.kind, target ?? (m.selection?.length ? (m.selection.length === 1 ? m.selection[0] : m.selection) : undefined), { ...p, message: m.id });
   },
   onFocusMessage: (id) => store.setFocusMessage(id),
-  onShowOnMap: (id) => graph?.frame(id),
-  onSelectItem: (id) => select([id]),
+  onShowOnMap: (id) => { showPane('map'); graph?.frame(id); },
+  onSelectItem: (id) => { showPane('map'); select([id]); },
   onSettings: settings,
   onStartTour: () => wizard.open(0),
 });
 
-const wizard = createWizard();
+// ---- one pane at a time on a narrow screen ----------------------------------------------------------
+const paneSwitch = $('.pane-switch');
+const paneCount = $('.pane-count');
+function showPane(pane) {
+  appEl.dataset.pane = pane;
+  for (const b of paneSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.pane === pane));
+}
+paneSwitch.addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) showPane(b.dataset.pane); });
+
+const wizard = createWizard({ onStep: (step) => { if (step.pane) showPane(step.pane); }, onClose: () => { if (!store.state.messages.length) showPane('chat'); } });
 $('.guide-btn')?.addEventListener('click', () => wizard.open(0));
 
 // ---- map panels -------------------------------------------------------------------------------------
@@ -179,6 +192,7 @@ function inspectorShowInChat(id) {
   const m = store.messageFor(id);
   if (!m) return flashHint('No chat message produced this item.');
   store.setFocusMessage(m.id);
+  showPane('chat');
   chat.scrollToMessage(m.id);
 }
 
@@ -192,6 +206,7 @@ const compare = createCompareView(mapEl, {
 function openCompare(branch) {
   outline.close();
   compare.open(branch);
+  if (askedCompare) { askedCompare = false; showPane('map'); }
   syncPanels();
 }
 
@@ -288,17 +303,7 @@ function onGraphMode(mode) {
 
 function updateHint() {
   const axisKind = methodOf(store.state.settings).axis.kind;
-  renderHint(hintEl, viewMode, axisKind);
-}
-/** The hint steps aside when there is too little room left of the zoom bar. */
-function fitHint() {
-  const nav = $('.phase-nav').getBoundingClientRect(), m = mapEl.getBoundingClientRect();
-  if (!m.width) return;
-  const zc = zoomCtl?.el && !zoomCtl.el.hidden ? zoomCtl.el.getBoundingClientRect() : null;
-  const rightEdge = zc && zc.width ? Math.min(nav.left, zc.left) : nav.left;
-  const room = Math.floor(rightEdge - m.left - 20 - 16);
-  hintEl.style.maxWidth = `${Math.max(0, room)}px`;
-  hintEl.classList.toggle('is-tight', room < 108);
+  renderHint(hintEl, viewMode, axisKind, { touch: touchQuery.matches });
 }
 function onGraphZoom(z, { quiet = false } = {}) {
   if (!z) return;
@@ -327,8 +332,9 @@ function zoomBy(f) {
   if (anchor) followSelection(id, 260);
 }
 function zoomToLevel(level) {
-  const id = lastSelected(), anchor = inFreeArea(id), z = zoomCtl.levelZoom[level];
-  if (anchor && z && graph?.setZoom) { graph.setZoom(z, { anchor }); followSelection(id, 420); } else graph?.zoomToLevel?.(level);
+  const id = lastSelected();
+  graph?.zoomToLevel?.(level);
+  if (id) followSelection(id, 420);
 }
 
 const mapPanelOpen = () => compare.isOpen || outline.isOpen || wizard.isOpen;
@@ -380,6 +386,9 @@ function syncInsets() {
   const m = mapEl.getBoundingClientRect();
   if (!m.width) return;
   const ins = { top: 0, right: 0, bottom: 0, left: 0 };
+  // On a phone the card is a sheet along the bottom: it covers height, not width.
+  const ir = inspector.el.hidden ? null : inspector.el.getBoundingClientRect();
+  if (ir && ir.width > m.width * 0.8 && ir.top - m.top > m.height * 0.2) ins.bottom = Math.ceil(m.bottom - ir.top) + 8;
   const nav = mapEl.querySelector(':scope > .phase-nav');
   if (nav && !nav.hidden) {
     const r = nav.getBoundingClientRect();
@@ -461,11 +470,12 @@ function renderSettings() {
     renderedMethod = m.id;
     if (mapEmptyLabel) mapEmptyLabel.textContent = axisTicks(st, m)[0]?.label || 'Now';
     updateHint();
-    fitHint();
   }
   appEl.dataset.method = m.id;
   pauseBtn.setAttribute('aria-pressed', String(!!st.paused));
   pauseBtn.setAttribute('aria-label', st.paused ? 'Resume agents' : 'Pause agents');
+  pauseBtn.title = st.paused ? 'Let the agents go on' : 'Agents stop adding to the map until you resume';
+  pauseBtn.querySelector('.pause-label').textContent = st.paused ? 'Resume' : 'Pause';
   pausedNote.hidden = !st.paused;
 }
 
@@ -497,6 +507,7 @@ function pushToGraph(changes) {
     const { nodes, edges } = store.liveGraph();
     graph.update({ nodes, edges, settings: s.settings, selection: sel, rounds: roundsForGraph() });
     mapEl.classList.toggle('has-graph', nodes.length > 0);
+    paneCount.textContent = nodes.length ? String(nodes.length) : '';
   } else graph.select(sel);
 }
 
@@ -526,7 +537,7 @@ const threads = createThreads($('.threads'), {
   mapEl,
   offscreenEl: $('.offscreen'),
   isHot: (id) => store.item(id)?.status === 'contested',
-  enabled: () => !!graph && !compare.isOpen && !outline.isOpen,
+  enabled: () => !!graph && !compare.isOpen && !outline.isOpen && !narrowQuery.matches,
   occluders: () => [inspector.el, zoomCtl.el].filter((el) => !el.hidden).map((el) => el.getBoundingClientRect()),
 });
 
@@ -549,12 +560,15 @@ try {
     mode: viewMode, onZoom: onGraphZoom, onMode: onGraphMode, onAction: onMapAction,
   });
   mapEl.classList.add('graph-ready');
-  new ResizeObserver(() => { graph.resize(); syncInsets(); fitHint(); }).observe(mapEl);
+  new ResizeObserver(() => { graph.resize(); syncInsets(); }).observe(mapEl);
+  const moved = (ev) => { if (ev.type === 'wheel' || ev.buttons || ev.type === 'click') dismissHint(hintEl); };
+  mapEl.querySelector('.gx-root')?.addEventListener('wheel', moved, { passive: true });
+  mapEl.querySelector('.gx-root')?.addEventListener('pointermove', moved);
+  mapEl.querySelector('.gx-root')?.addEventListener('click', moved);
   reducedMotionQuery.addEventListener('change', (e) => graph.setReducedMotion(e.matches));
   zoomCtl.el.hidden = false;
   onGraphZoom(graph.getZoom(), { quiet: true });
   syncInsets();
-  fitHint();
   updateHint();
   pushToGraph(new Set(['graph']));
 } catch (err) {

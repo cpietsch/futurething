@@ -1,13 +1,12 @@
-/* Map zoom control (− / four stops / + / level name / Fit), fixed top center of the map. */
+/* Map zoom control (− / four stops / + / level name / Fit), top left of the map. */
 
 .zoom-ctl {
-  position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 9;
+  position: absolute; top: 16px; left: 20px; z-index: 9;
   height: 36px; padding: 3px;
   display: inline-flex; flex-direction: row; align-items: center; gap: 2px;
-  background: var(--surface, #171411); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  background: var(--surface, #171411);
   border: 1px solid var(--border, #2E2822); border-radius: var(--radius-md, 8px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
-  font: 500 11.5px/1 var(--mono, 'DM Mono', ui-monospace, monospace); letter-spacing: .02em;
+  font: 500 12px/1 var(--mono, 'DM Mono', ui-monospace, monospace); letter-spacing: .02em;
   color: var(--dim, #9C9385);
   white-space: nowrap;
   user-select: none; -webkit-user-select: none;
@@ -25,8 +24,8 @@
 .zc-btn:disabled { opacity: .35; cursor: default; }
 
 .zc-level-label {
-  min-width: 72px; text-align: center; padding: 0 6px;
-  font: 500 11.5px/1 var(--mono, 'DM Mono', ui-monospace, monospace);
+  min-width: 78px; text-align: center; padding: 0 6px;
+  font: 500 12px/1 var(--mono, 'DM Mono', ui-monospace, monospace);
   color: var(--ink, #F1EADD);
   border-left: 1px solid var(--border, #2E2822);
   margin-left: 2px;
@@ -35,7 +34,7 @@
 .zc-fit {
   width: auto; height: 28px; padding: 0 9px; margin-left: 0;
   border-left: 1px solid var(--border, #2E2822);
-  border-radius: 0 6px 6px 0; font-size: 11.5px; color: var(--soft, #D2CABB);
+  border-radius: 0 6px 6px 0; font-size: 12px; color: var(--soft, #D2CABB);
 }
 .zc-fit:hover { border-left-color: var(--border-strong, #413930); }
 
@@ -63,9 +62,9 @@
   background: var(--ink, #F1EADD); pointer-events: none; will-change: transform;
 }
 
-@media (max-width: 1120px) {
-  .zc-level-label { display: none; }
-}
+@media (max-width: 1120px) { .zc-level-label { display: none; } }
+@media (max-width: 860px) { .zoom-ctl { top: 10px; left: 12px; } }
+@media (max-width: 520px) { .zc-track { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   .zc-btn, .zc-stop::before, .zc-name { transition: none; }
 }

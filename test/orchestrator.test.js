@@ -160,7 +160,7 @@ test('compare walks the graph, regenerates only review + fails on a branch, and 
   // The original stays visible on main until someone chooses.
   assert.equal([...store.nodes.values()].filter(liveMain).length, mainNodesBefore);
   const keepMsg = o.messages.at(-1);
-  assert.deepEqual(keepMsg.actions.map((x) => x.params.keep), ['original', 'variant', 'both']);
+  assert.deepEqual(keepMsg.actions.map((x) => x.params.keep), ['both', 'original', 'variant']);
 
   await o.action({ kind: 'keep', params: { branch: branch.id, keep: 'variant' }, actor: ANA });
   assert.equal(store.branches.get(branch.id).state, 'resolved');
@@ -185,7 +185,7 @@ test('pausing mid-compare ends the rewriting but leaves the comparison ready to 
   assert.equal(last.stopped, true);
   const msg = o.messages.at(-1);
   assert.match(msg.text, /Stopped after rewriting \d of \d/);
-  assert.deepEqual(msg.actions.map((x) => x.params.keep), ['original', 'variant', 'both']);
+  assert.deepEqual(msg.actions.map((x) => x.params.keep), ['both', 'original', 'variant']);
   // Choosing is a person's decision, so it works while paused.
   await o.action({ kind: 'keep', params: { branch: last.branch, keep: 'original' }, actor: ANA });
   assert.equal(store.branches.get(last.branch).state, 'resolved');

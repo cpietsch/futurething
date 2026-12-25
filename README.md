@@ -4,7 +4,7 @@
 
 ![The first draft a few seconds after asking “What if every neighbourhood had a library of things by 2040?”: agent lines in the chat on the left, each threaded to the part of the map it added on the right.](docs/images/futurething-draft.png)
 
-The chat is on the left and the map on the right. A thin thread joins each chat line to what it added to the map. Several agents (Scout, Systems, Critic, Scenarios…) write to the map at once. Each one adds claims, and every claim says *why* it follows and *what it rests on*. When you think a link is wrong, you pick the assumption under it, change it, and **Compare** shows which claims still hold. Both versions stay on the map.
+The chat is on the left and the map on the right. Thin threads join the newest chat lines to what they added to the map. Point at any older line to see its threads. Several agents (Scout, Systems, Critic, Scenarios…) write to the map at once. Each one adds claims, and every claim says *why* it follows and *what it rests on*. When you think a link is wrong, you pick the assumption under it, change it, and **Compare** shows which claims still hold. Both versions stay on the map.
 
 FutureThing works for any open question. A **method pack** shapes the map for the kind of question:
 
@@ -42,10 +42,10 @@ The **?** button at the top of the chat runs a five-step tour of the interface.
 | **Signal** | An observation from the present (blue square). Its source is *unverified*, *attached* or *checked*. |
 | **Strand** | The two halves of the helix: present-day material (signals, assumptions) and imagined material (claims, judgements). Method packs give the strands their own names. |
 | **Perspective / agent** | A role played by a model: Scout finds signals, Systems traces consequences, Critic finds hidden premises, Scenarios drafts contrasting worlds, and so on. Decision and Research add their own (Options, Advocate, Recommender; Hypotheses, Methodologist, Analyst). |
-| **Round** | One request and the agent runs it starts, ending in a short hand-back message. The `R1`, `R2`… brackets on the map’s left margin summarise each round. |
+| **Round** | One request and the agent runs it starts, ending in a short hand-back message. The `R1`, `R2`… brackets on the map’s left margin show where each round worked. Its summary is in the chat, and in the tooltip. |
 | **Contested** | Someone objected to the item or link (red). Objections are kept, never deleted. |
 | **Preferred** | Starred by a person (gold). Agents cannot prefer or decide. |
-| **Compare** | Change one assumption and sort what depends on it into *still holds*, *needs review* and *no longer follows*. Afterwards, keep the original, the variant or both. |
+| **Compare** | Change one assumption and sort what depends on it into *still holds*, *needs review* and *no longer follows*. Afterwards, keep both, the original or the change. |
 | **Semantic zoom** | Four levels, *Overview*, *Structure*, *Claims* and *Detail*, that fold or unfold the map by meaning, not only by scale. `+3` pills are folded clusters. |
 | **Helix / Graph** | The same map drawn as an airy 3D double helix or as a flat layered graph. |
 | **Pause** | Stops every agent at once. Agents never overwrite an edit a person made. |
@@ -144,7 +144,7 @@ On Vercel the browser automatically detects `api/health` (`transport: "sse"`), s
 - `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect.
 - `public/chat.js`, `threads.js` — conversation column, method picker and the thin threads from chat lines to the map.
 - `public/inspector.js`, `compare-view.js`, `outline.js` — item card with core and method controls, the flat Compare view, the text outline.
-- `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls.
+- `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls. In the Helix, names stand in columns beside the strands (`graph/columns.js`). Below 860 px the chat and the map take turns, with a `Chat | Map` switch along the bottom.
 - `public/ui/wizard.js` — the five-step interface tour behind the **?** button and the welcome panel’s *Take a quick tour*.
 
 ## The first minute

@@ -9,7 +9,7 @@ export const TOKENS = {
   surface: '#171411',
   ink: '#F1EADD',
   soft: '#D2CABB',
-  dim: '#A39A8C',
+  dim: '#ABA293',
   line: '#28231D',
   hot: '#FF6B5E',
   hotText: '#FF8E84',
@@ -46,11 +46,11 @@ export const C = {
 //   4: cluster bubble (hollow circle + dashed outer ring)
 const CONTEXT_SQUARES = new Set(['signal', 'driver', 'stakeholder', 'criterion']);
 const SIZE = {
-  idea: 11,
-  scenario: 10, option: 9, hypothesis: 9, recommendation: 9, finding: 9,
-  wildcard: 8.5, uncertainty: 8, assumption: 7.5, criterion: 7.5, driver: 7.5,
-  risk: 7.5, test: 7.5, signal: 7, consequence: 7, stakeholder: 7,
-  tension: 7, action: 7, persona: 6.5, artefact: 6.5,
+  idea: 12,
+  scenario: 11, option: 10, hypothesis: 10, recommendation: 10, finding: 10,
+  wildcard: 9.5, uncertainty: 9, assumption: 8.5, criterion: 8.5, driver: 8.5,
+  risk: 8.5, test: 8.5, signal: 8, consequence: 8.5, stakeholder: 8,
+  tension: 8, action: 8, persona: 7.5, artefact: 7.5,
 };
 const ANCHOR_TYPES = new Set(preferable());
 
@@ -114,8 +114,12 @@ export function nodeTag(n, method) {
   return { tag: parts.join(' · '), tone };
 }
 
+/** From this priority up an item is part of the skeleton: its links are drawn a little stronger. */
+export const SKELETON = 36;
+
 /**
- * Label priority for a node (0: label shown only when hovered/selected or at close zoom).
+ * Label priority for a node. Every item asks for a name; when there is not room for all of them
+ * the highest priorities win.
  */
 export function labelPriority(n, place) {
   if (n.id === 'idea' || n.type === 'idea') return 80;
@@ -128,7 +132,9 @@ export function labelPriority(n, place) {
   if (place?.on) return 36;
   if (n.type === 'assumption' && n.inferred) return 34;
   if (n.type === 'risk') return 32;
-  return 0;
+  if (n.type === 'consequence') return 30;
+  if (n.type === 'signal' || n.type === 'driver') return 24;
+  return 20;
 }
 
 /** Edge look: { color, alpha, width, dash }. */
@@ -136,10 +142,10 @@ export function edgeLook(e, highlighted) {
   if (isContested(e)) return { color: C.hot, alpha: 0.95, width: 1.8, dash: [7, 4] };
   if (isGhost(e)) return { color: C.ink, alpha: 0.65, width: 1.1, dash: [3, 4] };
   if (isFaded(e)) return { color: C.dim, alpha: 0.22, width: 1, dash: [2, 4] };
-  if (e.verb === 'rests_on') return { color: C.premise, alpha: highlighted ? 0.85 : 0.45, width: 1.1, dash: [4, 4] };
-  if (e.verb === 'evidence_for') return { color: C.context, alpha: highlighted ? 0.85 : 0.48, width: 1.1, dash: null };
+  if (e.verb === 'rests_on') return { color: C.premise, alpha: highlighted ? 0.6 : 0.36, width: 1.1, dash: [4, 4] };
+  if (e.verb === 'evidence_for') return { color: C.context, alpha: highlighted ? 0.62 : 0.4, width: 1.1, dash: null };
   if (e.verb === 'contradicts') return { color: C.hot, alpha: highlighted ? 0.9 : 0.55, width: 1.2, dash: [5, 3] };
-  return { color: C.soft, alpha: highlighted ? 0.8 : 0.42, width: 1.2, dash: null };
+  return { color: C.soft, alpha: highlighted ? 0.5 : 0.3, width: 1.2, dash: null };
 }
 
 export const verbText = (verb) => VERB_LABEL[verb] || verb;

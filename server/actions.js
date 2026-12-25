@@ -200,9 +200,9 @@ async function compare(o, { t0, params, actor, round, ask, err }) {
     o.say(`${n('holds')} still hold, ${n('review')} need review, ${n('fails')} no longer follow.${cut} Both versions stay until you choose.`, {
       round, anchor: variantAssumptionId, contributions: regenerated,
       actions: [
-        { kind: 'keep', label: 'Keep as it is', params: { branch: branch.id, keep: 'original' } },
-        { kind: 'keep', label: 'Keep the change', params: { branch: branch.id, keep: 'variant' } },
         { kind: 'keep', label: 'Keep both', params: { branch: branch.id, keep: 'both' } },
+        { kind: 'keep', label: 'Keep the original', params: { branch: branch.id, keep: 'original' } },
+        { kind: 'keep', label: 'Keep the change', params: { branch: branch.id, keep: 'variant' } },
       ],
     });
   };
