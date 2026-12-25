@@ -63,7 +63,7 @@ export function createCompareView(mapEl, o) {
           h('div', { class: 'cmp-diff-row is-from' }, h('span', { class: 'cmp-lbl mono' }, 'was'), h('s', {}, original)),
           h('div', { class: 'cmp-diff-row is-to' }, h('span', { class: 'cmp-lbl mono' }, 'now'), h('span', {}, replacement))),
         h('div', { class: 'cmp-state mono dim', 'data-testid': 'compare-state', 'aria-live': 'polite' },
-          b.resolved ? `Kept ${b.resolved}` : STATE_TEXT[c.state] || c.state || '')),
+          b.resolved ? `Kept ${b.resolved}` : c.stopped ? 'Stopped before every claim was rewritten' : STATE_TEXT[c.state] || c.state || '')),
       h('button', { type: 'button', class: 'btn-text', 'data-testid': 'compare-close', onclick: () => o.onClose() }, 'Close')));
 
     const body = h('div', { class: 'panel-body' });

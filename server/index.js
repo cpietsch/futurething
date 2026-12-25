@@ -56,8 +56,12 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function serveStatic(req, res) {
-  const url = new URL(req.url, 'http://x');
+/** The request target as a URL, or null when it is malformed ("//"). */
+function parseUrl(raw) {
+  try { return new URL(raw, 'http://x'); } catch { return null; }
+}
+
+function serveStatic(req, res, url) {
   let file = resolveStatic(url.pathname);
   if (!file) { res.writeHead(404, { 'content-type': TYPES['.txt'] }); res.end('not found'); return; }
   fs.stat(file, (err, st) => {
@@ -206,21 +210,30 @@ export async function startServer({
   // HTTP
   // ------------------------------------------------------------------------------------------
 
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://x');
+  function handle(req, res) {
+    const url = parseUrl(req.url);
+    if (!url) return sendJson(res, 400, { error: 'malformed URL' });
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
     if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, sessions: sessions.size });
     if (url.pathname === '/api/health') return sendJson(res, 200, { ok: true, transport: 'ws', sessions: sessions.size });
     const m = url.pathname.match(/^\/api\/session\/([^/]+)\/graph$/);
     if (m) {
-      const id = decodeURIComponent(m[1]);
+      const id = m[1]; // valid ids need no decoding
       const session = isValidSessionId(id) ? openSession(id, { create: false }) : null;
       if (!session) return sendJson(res, 404, { error: 'no such session' });
       const body = { session: id, exportedAt: nowIso(), ...session.store.snapshot(), messages: session.orchestrator.messages || [] };
       if (url.searchParams.get('log') === '1') body.log = session.store.log.map(({ effects, ...e }) => e);
       return sendJson(res, 200, body);
     }
-    serveStatic(req, res);
+    serveStatic(req, res, url);
+  }
+
+  // One request must never take down every session: an unexpected error costs only its own reply.
+  const server = http.createServer((req, res) => {
+    try { handle(req, res); } catch (err) {
+      log.error('[server]', req.method, req.url, err);
+      if (res.headersSent) res.destroy(); else sendJson(res, 500, { error: 'internal error' });
+    }
   });
 
   // ------------------------------------------------------------------------------------------

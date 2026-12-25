@@ -111,7 +111,7 @@ Everything else is **optional** and has a working default:
 | `FS_IDLE_SESSION_MS` | 30 min | Drops idle sessions from memory; they are restored from disk on return. |
 | `FS_MODEL_FAST` | `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast` | Model for proposals; falls back to `accounts/fireworks/models/deepseek-v4p1-flash`. |
 | `FS_MODEL_SMART` | `accounts/fireworks/routers/kimi-k3p1-pro-ultrafast` (a preview) | Model for framing, critique and summaries; falls back to DeepSeek ultra-fast, then `accounts/fireworks/models/glm-5p3`. |
-| `FS_FIRST_TOKEN_MS` | 6000 | A model silent this long is skipped for the next in its tier's chain. A 404, 429 or 5xx also moves down the chain. |
+| `FS_FIRST_TOKEN_MS` | 6000 | A model silent this long is skipped for the next in its tier's chain. A 404, 429 or 5xx also moves down the chain, and so does a reply without a single usable line (a model that writes out its reasoning instead). |
 | `FS_VERCEL_TIMEOUT_MS` | 54000 | Vercel only: how long one `/api/run` stream may run. |
 | `NODE_USE_ENV_PROXY=1` | set by the npm scripts | Makes Node's `fetch` use the HTTPS proxy. Only matters if you run `node server/index.js` directly behind a proxy; without it Fireworks answers 401. |
 

@@ -169,6 +169,59 @@ test('compare walks the graph, regenerates only review + fails on a branch, and 
   assert.ok(store.node(a.id), 'nothing is deleted');
 });
 
+test('pausing mid-compare ends the rewriting but leaves the comparison ready to decide', async () => {
+  const { store, o, of } = setup({ speed: 0.2 });
+  await o.send({ text: IDEA, actor: ANA });
+  await o.idle();
+  const a = findAssumption(store, /walking distance/);
+  o.llm = createMockLLM({ speed: 1 }); // slow enough to be caught in the act
+  await Promise.all([
+    o.action({ kind: 'compare', target: a.id, params: { replacement: 'Branches share one stock' }, actor: ANA }),
+    new Promise((r) => setTimeout(r, 60)).then(() => o.pause(ANA)),
+  ]);
+  await o.idle();
+  const last = of(S2C.compare).at(-1);
+  assert.equal(last.state, 'ready');
+  assert.equal(last.stopped, true);
+  const msg = o.messages.at(-1);
+  assert.match(msg.text, /Stopped after rewriting \d of \d/);
+  assert.deepEqual(msg.actions.map((x) => x.params.keep), ['original', 'variant', 'both']);
+  // Choosing is a person's decision, so it works while paused.
+  await o.action({ kind: 'keep', params: { branch: last.branch, keep: 'original' }, actor: ANA });
+  assert.equal(store.branches.get(last.branch).state, 'resolved');
+});
+
+test('closing a session mid-compare stays silent', async () => {
+  const { store, o, events } = setup({ speed: 0.2 });
+  await o.send({ text: IDEA, actor: ANA });
+  await o.idle();
+  o.llm = createMockLLM({ speed: 1 });
+  const p = o.action({ kind: 'compare', target: findAssumption(store, /walking distance/).id, params: { replacement: 'Branches share one stock' }, actor: ANA });
+  await new Promise((r) => setTimeout(r, 60));
+  o.close();
+  await p; await o.idle();
+  assert.ok(!events.some((e) => e.t === S2C.compare && e.p.state === 'ready'));
+});
+
+test('an unusable reply is reported as a failure, not as "nothing to add", and its links are read again', async () => {
+  const { store, o } = setup({ speed: 0.2 });
+  const mock = o.llm;
+  const reads = [];
+  o.llm = { ...mock, streamLines: async (args) => {
+    if (args.agent !== 'critic:links') return mock.streamLines(args);
+    reads.push([...args.user.matchAll(/^(e_\w+): /gm)].map((m) => m[1]));
+    if (reads.length > 1) return mock.streamLines(args);
+    return { lines: [], ttftMs: 1, ms: 1, usage: null, aborted: false, bad: 0, text: 'I need to…', error: 'the reply had no usable lines', empty: true };
+  } };
+  await o.send({ text: IDEA, actor: ANA });
+  await o.idle();
+  const critic = o.messages.filter((m) => m.author?.id === 'critic');
+  assert.equal(critic[0].state, 'error');
+  assert.equal(critic[0].text, 'The model’s reply could not be used.');
+  assert.ok(reads.length >= 2 && reads[0].every((id) => reads.slice(1).flat().includes(id)), 'the unread links went to the next pass');
+  assert.ok([...store.nodes.values()].some((n) => n.author.id === 'critic'), 'the second pass delivered');
+});
+
 test('object records the objection; a premise becomes an assumption with rests_on', async () => {
   const { store, o } = setup({ speed: 0.2 });
   await o.send({ text: IDEA, actor: ANA });

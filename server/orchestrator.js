@@ -317,7 +317,9 @@ export class Orchestrator {
     if (!ids.length) return;
     ids.forEach((id) => this.critiqued.add(id));
     const links = ids.map((id) => this.linkLine(this.store.edge(id)));
-    await this.runAgent({ ...common, task: 'critic:links', user: this.userFor({ question: R.frame || R.question, focus: ids, limit: 3, links, task: 'Find the tacit premises of these new LINKS (2-3), and at most one challenge.' }) });
+    const run = await this.runAgent({ ...common, task: 'critic:links', user: this.userFor({ question: R.frame || R.question, focus: ids, limit: 3, links, task: 'Find the tacit premises of these new LINKS (2-3), and at most one challenge.' }) });
+    // A failed read is no read: leave these links for the round's last pass.
+    if (run?.message.state === 'error') ids.forEach((id) => this.critiqued.delete(id));
   }
 
   /**
@@ -376,6 +378,7 @@ export class Orchestrator {
         system: systemPrompt('summary', this.store.settings),
         user: this.userFor({ question: R.frame || R.question, focus: ids.slice(0, 20), task: 'Summarise this round for the group.' }),
         onLine: (l) => readSummaryLine(l, parts, suggestions),
+        rescue: (text) => salvageSummary(text, parts),
       });
       if (res.error) this.log.warn?.('[orchestrator] summary failed:', res.error);
       else if (!parts.say && !salvageSummary(res.text, parts)) this.log.warn?.('[orchestrator] summary had no say line:', clip(res.text || '', 300));
@@ -477,7 +480,7 @@ export class Orchestrator {
     this.compareCtl?.abort();
   }
 
-  close() { this.abortAll('closed'); clearTimeout(this.draftTimer); }
+  close() { this.closed = true; this.abortAll('closed'); clearTimeout(this.draftTimer); }
 
   // ------------------------------------------------------------------------------------------
   // Metrics: first contribution and first draft, measured from the first send.

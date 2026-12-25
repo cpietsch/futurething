@@ -109,16 +109,20 @@ export class AgentRun {
       });
       this.counts.bad += result.bad || 0;
       if (result.error) this.log.warn?.(`[agents] ${this.task} error: ${result.error}`);
-      // One retry when the call failed outright and produced nothing.
-      if (result.error && this.counts.accepted === 0 && !this.signal.aborted) continue;
+      else if (result.unusable?.length) this.log.info?.(`[agents] ${this.task}: no usable lines from ${result.unusable.join(', ')}; used ${result.model}`);
+      // One retry when the call failed outright and produced nothing. An empty reply is not retried:
+      // every model in the chain has already been asked.
+      if (result.error && !result.empty && this.counts.accepted === 0 && !this.signal.aborted) continue;
       break;
     }
     if (!this.signal.aborted && !this.hooks.blocked?.(this)) this.retryPending(true);
     else if (this.pending?.length) this.counts.dropped += this.pending.length;
     this.result = result;
     const cancelled = this.signal.aborted;
-    this.message.state = cancelled ? 'cancelled' : (result.error && !this.counts.accepted ? 'error' : 'done');
-    if (!this.said) this.message.text = this.summaryText() || (cancelled ? 'Stopped.' : result.error ? 'Could not reach the model.' : 'Nothing to add this time.');
+    const timedOut = !cancelled && result.aborted && !this.said; // the time box ended before anything came
+    this.message.state = cancelled ? 'cancelled' : ((result.error || timedOut) && !this.counts.accepted ? 'error' : 'done');
+    // Say what went wrong: "Nothing to add" is an opinion about the map, never a cover for a failure.
+    if (!this.said) this.message.text = this.summaryText() || (cancelled ? 'Stopped.' : result.empty ? 'The model’s reply could not be used.' : result.error ? 'Could not reach the model.' : timedOut ? 'Ran out of time.' : 'Nothing to add this time.');
     hooks.message?.(this.message);
     hooks.agentState?.({ agent: this.agent, state: this.message.state === 'error' ? 'error' : cancelled ? 'idle' : 'done', round: this.round, count: this.counts.accepted, note: result.error ? clip(result.error, 80) : undefined });
     return this;

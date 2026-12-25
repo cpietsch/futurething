@@ -189,10 +189,15 @@ async function compare(o, { t0, params, actor, round, ask, err }) {
 
   const regen = order(store, [...groups.fails, ...groups.review], branch.changed).slice(0, 8);
   const regenerated = [];
+  const ctl = new AbortController();
   const finish = (run) => {
-    o.emit(S2C.compare, { ...base, regenerated, pairs: run?.pairs || {}, state: 'ready' });
+    // Pausing (or muting Systems) ends the rewriting, not the comparison: the three groups stand and
+    // the person can still choose, so say how far it got instead of leaving it "regenerating".
+    const stopped = ctl.signal.aborted || !!run?.cancelled;
+    o.emit(S2C.compare, { ...base, regenerated, pairs: run?.pairs || {}, state: 'ready', ...(stopped ? { stopped } : {}) });
     const n = (k) => groups[k].length;
-    o.say(`${n('holds')} still hold, ${n('review')} need review, ${n('fails')} no longer follow. Both versions stay until you choose.`, {
+    const cut = stopped ? ` Stopped after rewriting ${Math.min(regenerated.length, regen.length)} of ${regen.length}.` : '';
+    o.say(`${n('holds')} still hold, ${n('review')} need review, ${n('fails')} no longer follow.${cut} Both versions stay until you choose.`, {
       round, anchor: variantAssumptionId, contributions: regenerated,
       actions: [
         { kind: 'keep', label: 'Keep as it is', params: { branch: branch.id, keep: 'original' } },
@@ -204,7 +209,6 @@ async function compare(o, { t0, params, actor, round, ask, err }) {
   if (!regen.length) { finish(null); return { ok: true, branch: branch.id }; }
   o.emit(S2C.compare, { ...base, regenerated, state: 'regenerating' });
   const lines = regen.map(({ id, parent }) => `- ${id} [${groups.fails.includes(id) ? 'fails' : 'review'}] ${store.node(id).text} | parent ${parent}`);
-  const ctl = new AbortController();
   o.compareCtl = ctl;
   const p = o.runAgent({
     task: 'systems:compare', round, prompt: m.id, branch: branch.id, signal: ctl.signal, limit: regen.length + 1,
@@ -219,7 +223,7 @@ async function compare(o, { t0, params, actor, round, ask, err }) {
         o.emit(S2C.compare, { ...base, regenerated: [...regenerated], pairs: run.pairs, state: 'regenerating' });
       }
     },
-  }).then((run) => { if (!ctl.signal.aborted) finish(run); return run; });
+  }).then((run) => { if (!o.closed) finish(run); return run; });
   return o.track(p);
 }
 

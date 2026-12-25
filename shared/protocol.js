@@ -260,7 +260,7 @@ export const S2C = {
   message: 'message',   // { message: ChatMessage }                        new or replaced (same id) message
   agent: 'agent',       // { agent, state: 'idle'|'thinking'|'writing'|'done'|'error'|'muted', round, count, note? }
   round: 'round',       // { round, state: 'started'|'closing'|'done'|'cancelled', question, focus?, summary? }
-  compare: 'compare',   // { branch, changed, replacement, groups: { holds: id[], review: id[], fails: id[] }, regenerated: id[], state: 'walking'|'regenerating'|'ready' }
+  compare: 'compare',   // { branch, changed, replacement, groups: { holds: id[], review: id[], fails: id[] }, regenerated: id[], state: 'walking'|'regenerating'|'ready', stopped?: true when paused before every claim was rewritten }
   metrics: 'metrics',   // { sentAt, firstContributionMs?, firstDraftMs?, missing?: string[] }
   presence: 'presence', // { people: {id, name, selection?}[] }
   error: 'error',       // { message, opId?, clientId? }

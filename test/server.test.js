@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import net from 'node:net';
 import { WebSocket } from 'ws';
 import { startServer } from '../server/index.js';
 import { shortId, nowIso } from '../shared/protocol.js';
@@ -102,6 +103,23 @@ test('static files: content types, no caching, no path traversal', async () => {
       assert.equal(r.status, 404, p);
       assert.doesNotMatch(r.body, /futurething/);
     }
+  } finally { await srv.close(); }
+});
+
+test('a malformed request target gets an error reply and the server lives on', async () => {
+  const srv = await startServer({ port: 0, dataDir: tmp, createOrchestrator, log: quiet });
+  const raw = (target) => new Promise((resolve, reject) => {
+    const s = net.connect(srv.port, 'localhost', () => s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+    let out = '';
+    s.on('data', (d) => { out += d; });
+    s.on('close', () => resolve(Number(out.split(' ')[1])));
+    s.on('error', reject);
+  });
+  try {
+    assert.equal(await raw('//'), 400);
+    assert.equal(await raw('/api/session/%/graph'), 404);
+    assert.equal(await raw('/%'), 404);
+    assert.equal(await raw('/healthz'), 200);
   } finally { await srv.close(); }
 });
 
