@@ -90,7 +90,7 @@ Output exactly these lines (NDJSON, one object per line, no other text):
 {"t":"tension","text":"the sharpest unresolved tension or disagreement, at most 20 words"}
 {"t":"next","text":"one next question for the group, at most 18 words, ending with ?"}
 {"t":"suggest","kind":"compare","target":"<an assumption id from the MAP that many claims rest on>","replacement":"<a plausible opposite condition, at most 14 words>","label":"What if <replacement in 3-7 words>?"}${tail}
-Use only ids that appear in the MAP. Skip a suggest line if no fitting id exists. Write every text and label in the language of the IDEA.`;
+Use only ids that appear in the MAP. Skip a suggest line if no fitting id exists. Write every text and label in the language of the IDEA. The labels above are English patterns: in another language translate the whole label, the words around the name or condition too.`;
   },
 
   scout: (h, f) => `You are the Scout. ${h.intro}

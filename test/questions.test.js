@@ -18,5 +18,7 @@ test('the first word alone suggests a method, and only when it leaves no doubt',
   assert.equal(guessMethod('Should we move to Lisbon?'), 'decision');
   assert.equal(guessMethod('  which laptop is right for school'), 'decision');
   assert.equal(guessMethod('“Why do new starters leave?”'), 'research');
+  assert.equal(guessMethod('Sollten wir umziehen?'), 'decision');
+  assert.equal(guessMethod('Pourquoi partent-ils si vite ?'), 'research');
   for (const text of ['What if we all lived in smaller homes or shared them?', 'Shoulder pain at work', 'We should talk', 'Whichever way we go', '', null]) assert.equal(guessMethod(text), null);
 });

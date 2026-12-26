@@ -23,7 +23,7 @@ npm install
 npm run mock              # offline: a deterministic mock LLM, no API key needed
 ```
 
-Open http://localhost:8787 and click one of the example questions, or type your own. (A question that starts with *Should*, *Which* or *Why* is set to Decision or Research; one click takes that back.) A first draft appears in about 4 s; the line above the field says who is writing, and *Your turn* when they are done. Then:
+Open http://localhost:8787 and click one of the example questions, or type your own. (A question that starts with *Should*, *Which* or *Why*, or the same word in a few other languages, is set to Decision or Research; one click takes that back. The answers come in the language of the question.) A first draft appears in about 4 s; the line above the field says who is writing, and *Your turn* when they are done. Then:
 
 1. Click a gold diamond on the map: an assumption. (Or open **Outline** and click any assumption.) Its card opens on the right.
 2. Click **What if this changed?**, write a different version of the assumption and press **Compare**. It sorts the claims that depend on it into *still holds*, *needs review* and *no longer follows*. The summary in the chat offers one ready-made too, put as a question: *What if the tools travel instead?*

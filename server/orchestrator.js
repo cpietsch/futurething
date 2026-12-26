@@ -401,7 +401,7 @@ export class Orchestrator {
     for (const id of ids) { const t = this.store.node(id).type; counts[t] = (counts[t] || 0) + 1; }
     if (!parts.say) parts.say = ids.length ? `Added ${Object.entries(counts).map(([t, k]) => countLabel(k, t, this.method)).join(', ')}.` : 'Nothing new this round.';
     const actions = this.buttons(suggestions, R);
-    const text = [parts.say, parts.tension && `Unresolved: ${parts.tension}`, parts.next].filter(Boolean).join(' ');
+    const text = [parts.say, parts.tension, parts.next].filter(Boolean).join(' ');
     const hbType = this.serverMethod.handback?.type;
     const highlight = hbType && ids.find((id) => this.store.node(id)?.type === hbType);
     this.say(text, { round: R.round, task: 'orchestrator:summary', actions, contributions: ids, anchor: highlight || ids[0] });

@@ -15,11 +15,16 @@ export function whatIf(premise, texts = []) {
   return `What if ${name ? clause : clause.charAt(0).toLowerCase() + clause.slice(1)}?`;
 }
 
+const FIRST = {
+  decision: ['should', 'which', 'soll', 'sollen', 'sollte', 'sollten', 'devrait', 'devrions', 'faut', 'debería', 'deberíamos', 'dovremmo', 'moeten'],
+  research: ['why', 'warum', 'weshalb', 'wieso', 'pourquoi', 'perché', 'waarom'],
+};
+
 /**
- * The method a question asks for by its first word, or null. English only, and only words that leave no
- * doubt: "or" stands in many questions about the future too.
+ * The method a question asks for by its first word, or null. Only words that leave no doubt: "or" stands
+ * in many questions about the future too.
  */
 export function guessMethod(text) {
-  const first = String(text || '').match(/^\W*(should|which|why)\b/i)?.[1].toLowerCase();
-  return first ? (first === 'why' ? 'research' : 'decision') : null;
+  const first = words(text)[0]?.toLowerCase();
+  return Object.keys(FIRST).find((method) => FIRST[method].includes(first)) || null;
 }
