@@ -146,6 +146,8 @@ select option { background: var(--surface); color: var(--ink); }
 .head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .head-left > .brand { flex: none; }
 .head-left > .method-select { min-width: 0; text-overflow: ellipsis; }
+.head-left > .method-select.is-own { padding: 0 20px 0 7px; background-position: right 5px center; letter-spacing: 0; }
+.chat-head:has(.is-own), .chat-head:has(.is-own) .head-left { gap: 6px; }
 .brand { color: var(--ink); font-weight: 500; letter-spacing: 0.01em; }
 .method-select { height: 28px; padding: 0 26px 0 9px; }
 .app[data-started="false"] .method-select,

@@ -233,6 +233,8 @@ export function createChat(root, o) {
       ...own.map((x) => h('option', { value: x.id }, x.spec.name)),
       h('option', { value: TO_STUDIO }, spec ? 'Change this method…' : 'Make your own…'));
     methodSelect.value = methodOf(store.state.settings).id;
+    methodSelect.classList.toggle('is-own', !!spec);
+    methodSelect.title = spec ? spec.name : ''; // it may be too long for the menu
   }
 
   /** @param {object} [spec]  with 'studio': which of the visitor's own methods, else the last one worked on */
