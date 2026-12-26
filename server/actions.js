@@ -44,8 +44,9 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
   if ((needsTarget || (spec?.target && t0)) && !(store.node(t0) || store.edge(t0))) {
     return err(`${kind} needs a target that exists`);
   }
-  // Preferences and keep decisions are not rounds of agent work.
-  const round = kind === 'prefer' || kind === 'keep' ? o.roundNo ?? 0 : o.nextRound();
+  // Preferences and keep decisions are not rounds of agent work, and belong to none: the browser would
+  // take a line in the round of a stopped question for its answer.
+  const round = kind === 'prefer' || kind === 'keep' ? undefined : o.nextRound();
   const ask = (text) => o.personMessage({ text, selection: targets, actor, round, clientId });
   const label = (id) => clip(store.node(id)?.text || (store.edge(id) ? 'this link' : id), 60);
 
@@ -80,7 +81,7 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
       if (!r.ok) return err(r.error);
       const words = { original: 'The map keeps the original. The change is set aside, not deleted.', variant: 'The map now follows the change. What no longer follows from it is set aside, not deleted.', both: 'Both versions stay on the map.' };
       const b = store.branches.get(branch);
-      o.say(words[params.keep], { round, actions: o.buttons([], { created: [], changed: [b?.changed, b?.variantAssumption] }) });
+      o.say(words[params.keep], { actions: o.buttons([], { created: [], changed: [b?.changed, b?.variantAssumption] }) });
       return r;
     }
     case 'connect': {

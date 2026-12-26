@@ -31,7 +31,8 @@ export function joinTabs(session, o) {
   const id = shortId('t');
   const channel = new BroadcastChannel(`ft-map:${session}`);
   const runs = new Map(); // what other tabs have at work: run -> { from, work, timer }
-  let asking = null;      // since this tab asked for the map: { timer, met, late, heard: what was said meanwhile, here too }
+  let asking = null;      // since this tab asked for the map: { ask, timer, met, late, heard: what was said meanwhile, here too, later: who asked meanwhile }
+  let asks = 0;           // a tab that slept answers every question it missed: only the answer to the last one is the map as it is now
   const say = (kind, more) => channel.postMessage({ kind, from: id, ...more });
 
   function forget(run) { clearTimeout(runs.get(run)?.timer); runs.delete(run); }
@@ -56,14 +57,14 @@ export function joinTabs(session, o) {
     end(d) { asking?.heard.push(d); over(d.run); },
     stop(d) { o.stop(d.what, d.since); },
     hello(d) {
-      if (asking && !asking.late) return; // this tab does not know yet itself
+      if (asking && !asking.late) { asking.later.push(d); return; } // this tab does not know yet itself
       const map = o.give(), at = [...o.running().map((r) => ({ ...r, from: id })), ...[...runs].map(([run, r]) => ({ run, from: r.from, msgs: r.work.open }))];
       const same = at.every((r) => r.from === d.from || d.runs.includes(r.run)) && digest(map) === d.digest;
-      if (same) say('same', { to: d.from }); else say('map', { to: d.from, map, at });
+      if (same) say('same', { to: d.from, ask: d.ask }); else say('map', { to: d.from, ask: d.ask, map, at });
     },
-    same(d) { if (d.to === id) answered()?.met(); },
+    same(d) { if (d.to === id && d.ask === asking?.ask) answered()?.met(); },
     map(d) {
-      if (d.to !== id || !asking) return; // the first answer counts
+      if (d.to !== id || !asking || d.ask !== asking.ask) return; // the first answer counts
       const { heard, met } = answered(), at = d.at.filter((r) => r.from !== id);
       met();
       if (!o.take(d.map, at.flatMap((r) => r.msgs))) return;
@@ -76,6 +77,7 @@ export function joinTabs(session, o) {
     Object.assign(asking, { late: true, timer: setTimeout(answered, LATE_MS) });
     asking.met();
     o.alone();
+    asking.later.forEach(on.hello);
   }
   function answered() { const was = asking; clearTimeout(was?.timer); asking = null; return was; }
   channel.onmessage = ({ data }) => on[data.kind]?.(data);
@@ -85,8 +87,8 @@ export function joinTabs(session, o) {
     /** Is the map here still the one the others have? Resolves when it is, or nobody has answered. */
     ask() {
       answered();
-      const met = new Promise((ok) => { asking = { heard: [], met: ok, timer: setTimeout(alone, ANSWER_MS) }; });
-      say('hello', { digest: digest(o.give()), runs: [...runs.keys()] });
+      const met = new Promise((ok) => { asking = { ask: ++asks, heard: [], later: [], met: ok, timer: setTimeout(alone, ANSWER_MS) }; });
+      say('hello', { ask: asks, digest: digest(o.give()), runs: [...runs.keys()] });
       return met;
     },
     /** @param {string} [run]  the request it belongs to */

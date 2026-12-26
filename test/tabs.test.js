@@ -124,9 +124,34 @@ test('an answer that comes late still counts, with what happened since', async (
   b.lines.push('mine');
   const late = new BroadcastChannel('ft-map:s_test');
   t.after(() => late.close());
-  late.postMessage({ kind: 'map', from: 't_slow', to: b.tabs.id, map: { snapshot: map([]), messages: [{ id: 'question', text: 'question' }, { id: 'missed', text: 'missed' }] }, at: [] });
+  late.postMessage({ kind: 'map', from: 't_slow', to: b.tabs.id, ask: 1, map: { snapshot: map([]), messages: [{ id: 'question', text: 'question' }, { id: 'missed', text: 'missed' }] }, at: [] });
   await wait(30);
   assert.deepEqual(b.lines, ['question', 'missed', 'mine']);
+});
+
+test('a tab that slept answers every question it missed: only the answer to the last one counts', async (t) => {
+  const b = tab(t, ['question']), slow = new BroadcastChannel('ft-map:s_test');
+  t.after(() => slow.close());
+  const answer = (ask, texts) => slow.postMessage({ kind: 'map', from: 't_slow', to: b.tabs.id, ask, map: { snapshot: map([]), messages: texts.map((text) => ({ id: text, text })) }, at: [] });
+  await b.tabs.ask();
+  b.tabs.tell(line('mine'));
+  b.lines.push('mine');
+  await b.tabs.ask();
+  answer(1, ['question']); // the map as it was before 'mine' reached it
+  await wait(30);
+  assert.deepEqual(b.lines, ['question', 'mine']);
+  answer(2, ['question', 'missed', 'mine']);
+  await wait(30);
+  assert.deepEqual(b.lines, ['question', 'missed', 'mine']);
+});
+
+test('a tab that is asked while it asks itself answers once it knows', async (t) => {
+  const a = tab(t, ['question', 'newer']);
+  a.tabs.ask();
+  await wait(100);
+  const b = tab(t, ['question']);
+  await b.tabs.ask();
+  assert.deepEqual([a.left, b.left, b.lines], [1, 0, ['question', 'newer']]);
 });
 
 test('an agent at work in two tabs is at rest once both are done', async (t) => {

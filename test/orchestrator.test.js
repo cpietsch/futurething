@@ -174,6 +174,7 @@ test('compare walks the graph, regenerates only review + fails on a branch, and 
   assert.equal(next.length, 1);
   assert.equal(next[0].kind, 'compare');
   assert.notEqual(next[0].params.target, a.id);
+  assert.equal(o.messages.at(-1).round, undefined, 'in no round: the browser would take it for the answer to a question that was stopped');
 });
 
 test('pausing mid-compare ends the rewriting but leaves the comparison ready to decide', async () => {
