@@ -1,5 +1,6 @@
 // Interactive spotlight wizard: walks new users through the FutureThing interface step by step.
 import { h, clear } from './dom.js';
+import { local } from './storage.js';
 
 const TOUR_KEY = 'ft-tour-done';
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -82,11 +83,11 @@ const STEPS = [
 ];
 
 export function hasDoneTour() {
-  try { return localStorage.getItem(TOUR_KEY) === '1'; } catch { return false; }
+  return local.get(TOUR_KEY) === '1';
 }
 
 function markTourDone() {
-  try { localStorage.setItem(TOUR_KEY, '1'); } catch { /* private mode */ }
+  local.set(TOUR_KEY, '1');
 }
 
 /** @param {{ onClose?: () => void, onStep?: (step: object) => void }} [o] */

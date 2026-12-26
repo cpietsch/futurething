@@ -33,7 +33,13 @@ export function clear(el) { while (el.firstChild) el.removeChild(el.firstChild);
 /** Visible type names: follows the session method when given (e.g. 'signal' -> 'evidence' in decision). */
 export const typeLabel = (t, method) => (method ? typeInfo(t, method).label.toLowerCase() : (t || '').replace(/_/g, ' '));
 
-export function truncate(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; }
+/** Cut to n characters, at the end of a word where there is one. */
+export function truncate(s, n) {
+  s = String(s || '');
+  if (s.length <= n) return s;
+  const cut = s.slice(0, n - 1), space = cut.lastIndexOf(' ');
+  return (space > n * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.–—-]+$/, '') + '…';
+}
 
 let counter = 0;
 export function clientId(prefix = 'c') { return `${prefix}_${Date.now().toString(36)}${(counter++).toString(36)}`; }

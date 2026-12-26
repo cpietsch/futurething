@@ -139,6 +139,8 @@ select option { background: var(--surface); color: var(--ink); }
 .app[data-started="false"] .method-select,
 .app[data-started="false"] .new-session { display: none; }
 .head-right { display: flex; align-items: center; gap: 6px; }
+.head-right > * { flex: none; }
+.presence { cursor: help; }
 .guide-btn { width: 28px; padding: 0; }
 .conn { color: var(--soft); }
 .presence:empty, .conn:empty { display: none; }
@@ -410,6 +412,7 @@ select option { background: var(--surface); color: var(--ink); }
   position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 12;
   padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: 18px;
   background: rgba(23, 20, 17, 0.96); color: var(--ink); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100% - 24px);
 }
 .offscreen { position: absolute; left: 14px; z-index: 6; pointer-events: none; }
 .offscreen span {

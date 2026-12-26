@@ -77,7 +77,7 @@ export function createChat(root, o) {
   const form = root.querySelector('.composer');
   const input = form.querySelector('input');
   const agentsLine = root.querySelector('.agents-line');
-  const live = root.querySelector('[aria-live]');
+  const live = document.querySelector('[data-testid=live]');
   const horizonSel = root.querySelector('select[name="horizon"]');
   const horizonWrap = root.querySelector('.horizon-wrap');
   const methodPicker = root.querySelector('.method-picker');

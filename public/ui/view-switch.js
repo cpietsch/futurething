@@ -1,6 +1,7 @@
 // Segmented "Graph | Helix" toggle in the top map toolbar, plus URL/localStorage persistence
 // and the one-line navigation hint that shows until the map has been moved once.
 import { h, clear } from './dom.js';
+import { local } from './storage.js';
 
 export const VIEWS = [
   { id: 'graph', label: 'Graph', aria: 'Layered graph view, 2D' },
@@ -88,14 +89,14 @@ const norm = (v) => {
 export function initialView(search = location.search) {
   const fromUrl = norm(new URLSearchParams(search).get('view'));
   if (fromUrl) return fromUrl;
-  try { return norm(localStorage.getItem(KEY)) || 'helix'; } catch { return 'helix'; }
+  return norm(local.get(KEY)) || 'helix';
 }
 
 /** Remember view choice and keep ?view= in the URL in step (without creating a history entry). */
 export function rememberView(mode) {
   const m = norm(mode);
   if (!m) return;
-  try { localStorage.setItem(KEY, m); } catch { /* private mode */ }
+  local.set(KEY, m);
   const u = new URL(location.href);
   if (m === 'graph') u.searchParams.set('view', 'graph');
   else u.searchParams.delete('view');
@@ -121,7 +122,7 @@ export function hintItemsFor(mode, axisKind, touch = false) {
   ];
 }
 
-const hintDone = () => { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } };
+const hintDone = () => { return local.get(HINT_KEY) === '1'; };
 
 /** Render the navigation hint, or nothing for someone who has moved the map before. */
 export function renderHint(el, mode, axisKind, { touch = false } = {}) {
@@ -135,7 +136,7 @@ export function renderHint(el, mode, axisKind, { touch = false } = {}) {
 export function dismissHint(el) {
   if (!el || el.hidden) return;
   el.hidden = true;
-  try { localStorage.setItem(HINT_KEY, '1'); } catch { /* private mode */ }
+  local.set(HINT_KEY, '1');
 }
 
 /**

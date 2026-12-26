@@ -7,5 +7,16 @@
       "supportsCancellation": true,
       "includeFiles": "{server/**,shared/**}"
     }
-  }
+  },
+  "headers": [
+    {
+      "source": "/fonts/(.*)",
+      "headers": [
+        {
+          "key": "cache-control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    }
+  ]
 }

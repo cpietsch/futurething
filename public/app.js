@@ -16,6 +16,8 @@ import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
 import { attachMapKeys } from './ui/map-keys.js';
 import { createWizard } from './ui/wizard.js';
 import { createGate } from './ui/gate.js';
+import { createNotice } from './ui/notice.js';
+import { local as kept, session as tab } from './ui/storage.js';
 
 const $ = (sel) => document.querySelector(sel);
 const appEl = $('.app');
@@ -23,7 +25,6 @@ const mapEl = $('.map');
 const pauseBtn = $('.pause');
 const mapEmptyLabel = $('.map-empty span');
 const outlineBtn = $('.outline-toggle');
-const modeHint = $('.mode-hint');
 const hintEl = $('.hint');
 const pausedNote = $('.paused-note');
 const connEl = $('.conn');
@@ -46,11 +47,11 @@ let appliedUrlMethod = false;
 let askedCompare = false;         // this browser asked for a Compare: on a phone, show it when it opens
 
 // ---- socket ----------------------------------------------------------------------------------------
-const myName = params.get('name') || localStorage.getItem('fs-name') || (params.get('role') === 'participant' ? 'Participant' : 'Facilitator');
+const myName = params.get('name') || kept.get('fs-name') || (params.get('role') === 'participant' ? 'Participant' : 'Guest');
 const ws = connect({
   // personId is a server extension: the same person keeps their id (and stars) across reconnects.
   hello: () => ({ session: store.state.session || sessionFromUrl(), name: myName, role: params.get('role') || 'facilitator',
-    personId: store.state.you?.id || sessionStorage.getItem('fs-person') || undefined }),
+    personId: store.state.you?.id || tab.get('fs-person') || undefined }),
   snapshot: () => store.exportSnapshot(),
   onState: (st) => store.setConnection(st),
   onMessage: handle,
@@ -62,7 +63,7 @@ function handle(msg) {
     case S2C.welcome:
       store.applyWelcome(msg);
       writeSessionToUrl(msg.session);
-      if (msg.you?.id) sessionStorage.setItem('fs-person', msg.you.id);
+      if (msg.you?.id) tab.set('fs-person', msg.you.id);
       if (!appliedUrlMethod) {
         appliedUrlMethod = true;
         const urlMethod = params.get('method');
@@ -193,6 +194,7 @@ const chat = createChat($('.chat'), {
 });
 
 // ---- one pane at a time on a narrow screen ----------------------------------------------------------
+const notice = createNotice($('.mode-hint'), { announce: (text) => chat.announce(text) });
 const paneSwitch = $('.pane-switch');
 const paneCount = $('.pane-count');
 function showPane(pane) {
@@ -207,16 +209,23 @@ $('.guide-btn')?.addEventListener('click', () => wizard.open(0));
 // ---- map panels -------------------------------------------------------------------------------------
 const inspector = createInspector(mapEl, {
   store, action, op,
-  onClose: () => { inspectorDismissed = store.state.selection.join(); inspector.hide(); },
+  onClose: () => closeCard(),
   onSelect: (id) => select([id]),
   onConnect: (id) => startConnect(id),
   onShowInChat: (id) => inspectorShowInChat(id),
   onFrame: (id) => graph?.frame(id),
 });
 
+/** Close the card of the selected item. It stays picked for the next message, but nothing on the map steps back for it. */
+function closeCard() {
+  inspectorDismissed = store.state.selection.join();
+  inspector.hide();
+  graph?.select(highlightIds());
+}
+
 function inspectorShowInChat(id) {
   const m = store.messageFor(id);
-  if (!m) return flashHint('No chat message produced this item.');
+  if (!m) return notice.show('No chat message produced this item.');
   store.setFocusMessage(m.id);
   showPane('chat');
   chat.scrollToMessage(m.id);
@@ -255,27 +264,20 @@ function syncPanels() {
 function select(ids) {
   inspectorDismissed = null;
   // Picking the item already selected (after Escape closed its card) brings the card back.
-  if (ids.join() === store.state.selection.join()) { const last = ids[ids.length - 1]; if (last) inspector.show(last); return; }
+  if (ids.join() === store.state.selection.join()) { const last = ids[ids.length - 1]; if (last) { inspector.show(last); graph?.select(highlightIds()); } return; }
   store.setSelection(ids);
 }
 
 function startConnect(id) {
   connectFrom = id;
-  modeHint.hidden = false;
-  modeHint.textContent = 'Connect: pick a second item on the map or in the outline · Esc to cancel';
+  notice.show('Pick a second item, on the map or in the outline, to connect the two.', { hold: true, action: { label: 'Cancel', run: endConnect } });
 }
-function endConnect() { connectFrom = null; modeHint.hidden = true; }
-
-let hintTimer = null;
-function flashHint(text) {
-  modeHint.hidden = false; modeHint.textContent = text;
-  clearTimeout(hintTimer); hintTimer = setTimeout(() => { if (!connectFrom) modeHint.hidden = true; }, 2600);
-}
+function endConnect() { connectFrom = null; if (notice.held) notice.hide(); }
 
 function finishConnect(id) {
   action('connect', [connectFrom, id]);
   connectFrom = null;
-  flashHint('Asked for a relationship. It arrives as a proposal for you to review.');
+  notice.show('Asked how the two are connected. The answer arrives as a link you can question.');
 }
 
 function onGraphSelect(sel) {
@@ -459,7 +461,7 @@ window.addEventListener('keydown', (ev) => {
   if (connectFrom) return endConnect();
   if (compare.isOpen) { closedCompares.add(compare.branch); compare.close(); return syncPanels(); }
   if (outline.isOpen) { outline.close(); return syncPanels(); }
-  if (inspector.id) { inspectorDismissed = store.state.selection.join(); inspector.hide(); }
+  if (inspector.id) closeCard();
 });
 window.addEventListener('keyup', (ev) => { if (ev.key === 'Shift') shiftDown = false; });
 window.addEventListener('blur', () => { shiftDown = false; });
@@ -472,7 +474,8 @@ store.subscribe((changes) => {
   if (changes.has('settings')) renderSettings();
   if (changes.has('presence') || changes.has('session')) {
     const others = (s.presence || []).filter((p) => p.id !== s.you?.id);
-    $('.presence').textContent = others.length ? `with ${others.map((p) => p.name).join(', ')}` : '';
+    $('.presence').textContent = others.length ? `+${others.length}` : '';
+    $('.presence').title = others.length ? `${others.length === 1 ? 'One other person is' : `${others.length} others are`} here: ${others.map((p) => p.name).join(', ')}` : '';
   }
   appEl.dataset.started = String(s.messages.length > 0 || s.nodes.size > 0 || !!s.pendingIdea);
   if (graph && (changes.has('graph') || changes.has('settings') || changes.has('selection') || changes.has('focus') || changes.has('branches') || changes.has('rounds'))) pushToGraph(changes);
@@ -507,7 +510,7 @@ function renderSettings() {
 
 function highlightIds() {
   const s = store.state;
-  const ids = new Set(s.selection);
+  const ids = new Set(s.selection.join() === inspectorDismissed ? [] : s.selection);
   const fm = s.focusMessage && s.messages.find((m) => m.id === s.focusMessage);
   if (fm) for (const id of [...(fm.contributions || []), ...(fm.selection || [])]) ids.add(id);
   return [...ids];

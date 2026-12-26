@@ -4,13 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0F0D0B">
-<title>FutureThing</title>
+<title>FutureThing: one question, a map of possible answers</title>
+<meta name="description" content="Ask an open question. AI agents draft a map of consequences, assumptions and alternatives, and you question every link.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="FutureThing">
+<meta property="og:title" content="One question, a map of possible answers">
+<meta property="og:description" content="Ask an open question. AI agents draft a map of consequences, assumptions and alternatives, and you question every link.">
+<meta property="og:url" content="https://futurething.vercel.app/">
+<meta property="og:image" content="https://futurething.vercel.app/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A question at the top of a double helix; assumptions, consequences and four scenarios branch off along a time axis.">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="referrer" content="no-referrer"><!-- the address holds the session id -->
 <meta name="color-scheme" content="dark">
-<link rel="icon" href="data:,">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="preload" href="/fonts/newsreader-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/dm-mono-500-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/fonts/fonts.css">
 <link rel="stylesheet" href="/styles.css">
 <link rel="stylesheet" href="/ui/map-controls.css">
 <script type="importmap">
@@ -28,8 +40,8 @@
         <select class="method-select mono" aria-label="Method" data-testid="method-select"></select>
       </span>
       <span class="head-right">
-        <span class="presence mono dim" data-testid="presence"></span>
         <span class="conn mono" data-testid="connection" role="status"></span>
+        <span class="presence mono dim" data-testid="presence"></span>
         <button type="button" class="btn-ghost guide-btn" title="Tour the interface" aria-label="Tour the interface" data-testid="guide-btn">
           <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.7.6c0 1.2-1.9 1.5-1.9 2.7M8 11.7h.01"/></svg>
         </button>
@@ -66,8 +78,9 @@
         </label>
       </div>
     </div>
-    <div class="sr-only" aria-live="polite" data-testid="live"></div>
   </section>
+  <!-- outside both halves: on a phone the one that is not shown is hidden from screen readers too -->
+  <div class="sr-only" aria-live="polite" data-testid="live"></div>
 
   <section class="map" aria-label="Map" data-testid="map">
     <div class="map-empty" aria-hidden="true"><span class="mono dim">Now</span></div>

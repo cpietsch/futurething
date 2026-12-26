@@ -1,8 +1,8 @@
 // Client transport: uses WebSocket (/ws) when running the Node server, or streaming SSE
 // (/api/run) automatically when deployed on Vercel (detected via /api/health).
 import { C2S, S2C, shortId } from '/shared/protocol.js';
+import { loadMap, saveMap } from './saved.js';
 
-const SESSION_KEY_PREFIX = 'ft-session:';
 // Close codes from server/index.js: the page's address is not the server's, the passcode is missing
 // or old, this copy is not open, or it has no room right now (the reason says why).
 const CLOSE_ORIGIN = 4400;
@@ -84,29 +84,16 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
     sock.addEventListener('error', () => { /* close follows */ });
   }
 
-  function loadSaved(sessionId) {
-    try {
-      const raw = localStorage.getItem(SESSION_KEY_PREFIX + sessionId);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-
   function scheduleSave() {
     if (mode !== 'sse' || !sseSession || !snapshot) return;
     if (saveTimer) return;
     saveTimer = setTimeout(() => {
       saveTimer = null;
-      try {
-        const cur = snapshot();
-        localStorage.setItem(SESSION_KEY_PREFIX + sseSession, JSON.stringify({
-          snapshot: { seq: sseSeq, settings: cur.settings, nodes: cur.nodes, edges: cur.edges, branches: cur.branches },
-          messages: cur.messages || [],
-        }));
-      } catch { /* ignore storage quota or private mode errors */ }
+      const cur = snapshot();
+      saveMap(sseSession, {
+        snapshot: { seq: sseSeq, settings: cur.settings, nodes: cur.nodes, edges: cur.edges, branches: cur.branches },
+        messages: cur.messages || [],
+      });
     }, 150);
   }
 
@@ -118,7 +105,7 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
     const name = typeof h.name === 'string' && h.name.trim() ? h.name.trim().slice(0, 60) : 'Guest';
     sseYou = { kind: 'person', id: pid, name };
 
-    const saved = loadSaved(sseSession);
+    const saved = loadMap(sseSession);
     const savedSnap = saved?.snapshot || {};
     sseSeq = Number.isInteger(savedSnap.seq) && savedSnap.seq >= 0 ? savedSnap.seq : 0;
 
