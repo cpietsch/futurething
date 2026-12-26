@@ -1,0 +1,25 @@
+// Words that both halves derive from questions and claims: a changed premise put as a question, and the
+// method a typed question asks for.
+
+const words = (text) => String(text || '').match(/[\p{L}\p{N}]+/gu) || [];
+
+/**
+ * "Deposits make borrowing cost more." -> "What if deposits make borrowing cost more?"
+ * The first word loses its capital unless it is a name: "NHS", "Main Street", or a word that one of
+ * `texts` (the claims on the map) writes with a capital in the middle of a sentence.
+ */
+export function whatIf(premise, texts = []) {
+  const clause = String(premise || '').trim().replace(/^what if\s+/i, '').replace(/[.?!\s]+$/, '');
+  const [first = '', second = ''] = words(clause);
+  const name = first === 'I' || /.\p{Lu}/u.test(first) || /^\p{Lu}/u.test(second) || [...texts].some((t) => words(t).indexOf(first, 1) > 0);
+  return `What if ${name ? clause : clause.charAt(0).toLowerCase() + clause.slice(1)}?`;
+}
+
+/**
+ * The method a question asks for by its first word, or null. English only, and only words that leave no
+ * doubt: "or" stands in many questions about the future too.
+ */
+export function guessMethod(text) {
+  const first = String(text || '').match(/^\W*(should|which|why)\b/i)?.[1].toLowerCase();
+  return first ? (first === 'why' ? 'research' : 'decision') : null;
+}

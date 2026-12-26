@@ -48,7 +48,7 @@ async function visitor(address = url, { init, ...options } = {}) {
     }),
     finished: () => page.waitForFunction(() => { // the first draft was handed back
       const s = window.__fs.store.state;
-      return s.messages.some((m) => m.role === 'orchestrator' && !m.task && !m._synthetic) && ![...s.rounds.values()].some((r) => r.state === 'started' || r.state === 'closing');
+      return s.messages.some((m) => m.task === 'orchestrator:summary') && ![...s.rounds.values()].some((r) => r.state === 'started' || r.state === 'closing');
     }, null, { timeout: 40000 }),
     lines: () => page.evaluate(() => window.__fs.store.state.messages.filter((m) => m._synthetic).map((m) => m.text)),
     line: (text) => page.waitForFunction((t) => window.__fs?.store.state.messages.some((m) => m._synthetic && m.text.includes(t)), text, { timeout: 8000 }),

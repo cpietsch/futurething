@@ -75,7 +75,7 @@ test('a Compare that was cut off still offers the choice between the two', () =>
 test('a stopped question is offered again until something answers it', () => {
   const ask = { id: 'm1', role: 'person', text: 'Q', round: 1 };
   const frame = { id: 'm2', role: 'orchestrator', task: 'orchestrator:frame', text: 'Who?', round: 1 };
-  const back = { id: 'm3', role: 'orchestrator', text: 'Done', round: 1 };
+  const back = { id: 'm3', role: 'orchestrator', task: 'orchestrator:summary', text: 'Done', round: 1 };
   const rounds = (state) => new Map([[1, { round: 1, state, question: 'Q' }]]);
   assert.equal(unfinishedDraft([ask, frame])?.id, 'm1');
   assert.equal(unfinishedDraft([ask, frame, back]), null);

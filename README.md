@@ -23,14 +23,14 @@ npm install
 npm run mock              # offline: a deterministic mock LLM, no API key needed
 ```
 
-Open http://localhost:8787 and click one of the starter questions. A first draft appears in about 4 s. Then:
+Open http://localhost:8787 and click one of the example questions, or type your own. (A question that starts with *Should*, *Which* or *Why* is set to Decision or Research; one click takes that back.) A first draft appears in about 4 s; the line above the field says who is writing, and *Your turn* when they are done. Then:
 
 1. Click a gold diamond on the map: an assumption. (Or open **Outline** and click any assumption.) Its card opens on the right.
-2. Click **Compare**, write a different version of the assumption and submit. Compare sorts the claims that depend on it into *still holds*, *needs review* and *no longer follows*. The agents’ hand-back in the chat often offers a ready-made Compare button too.
+2. Click **Compare**, write a different version of the assumption and submit. Compare sorts the claims that depend on it into *still holds*, *needs review* and *no longer follows*. The summary in the chat offers one ready-made too, put as a question: *What if the tools travel instead?*
 3. Press **V** to switch between the 3D Helix and the flat Graph, and **1**–**4** to change how much detail the map shows.
 4. Remove an item you do not want (**More → Remove from map** on its card). **Undo** brings it back, and so does **Outline → Removed** later.
 
-The **?** button at the top of the chat runs a short tour of the interface.
+The **?** button at the top of the chat runs a short tour of the interface. The menu beside the name starts a new map of the same question with another method; a map keeps the method it was made with.
 
 ## Words you will see
 
@@ -185,12 +185,13 @@ Nothing on the server can tidy up after a stream that ends early (Pause, a newer
 - `server/persist.js` — append-only JSONL per session; restore on restart or after idle eviction.
 - `server/graph.js`, `server/graph-ops.js` — `GraphStore`: the only way the graph changes; validates every op (a causal link needs `because` plus assumptions or evidence), permissions (agents cannot overwrite human edits, act while paused, prefer or decide), idempotency, replay.
 - `server/compare.js` — dependency walk (still holds / needs review / no longer follows) and comparison branches.
-- `server/orchestrator.js`, `server/actions.js` — method-driven rounds (perspectives in parallel, Critic, hand-back), core and method branch actions, pause, first-minute metrics. A chat message about one link is treated as a challenge to it.
+- `server/orchestrator.js`, `server/actions.js` — method-driven rounds (perspectives in parallel, Critic, hand-back), core and method branch actions, pause, first-minute metrics. A chat message about one link is treated as a challenge to it, unless it is a question.
 - `server/agents.js`, `server/prompts.js`, `server/methods/*` — per-agent tasks, method prompt fragments and topic-aware mocks; turns each streamed NDJSON line into store ops.
 - `server/llm.js`, `server/mock-llm.js` — streaming Fireworks client (retry, stall fallback, abort) and the deterministic mock.
 - `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect, or one stream per request on Vercel, where `settle.js` ends what a stream leaves open. The page can be read and asked before any of it has loaded (`index.html`), and the drawing with Three.js comes last.
 - `public/share.js`, `public/ui/share-panel.js`, `public/saved.js` — the link that carries a map, the map as text, and the maps this browser keeps (`copyMap()` adds one from elsewhere).
-- `public/chat.js`, `threads.js` — conversation column, method picker and the thin threads from chat lines to the map.
+- `public/chat.js`, `threads.js` — start page (examples, kept maps), conversation column, method picker and the thin threads from chat lines to the map. `ui/offers.js` words the buttons under a message.
+- `shared/questions.js` — a changed assumption put as a question, and the method a question asks for.
 - `public/inspector.js`, `compare-view.js`, `outline.js`, `item.js` — the item card (why it is there, what speaks against it, what it leads to, comments, actions), the flat Compare view with its answer on top, the text outline, and what they work out from the graph. The card can lie beside the Outline from 1240 px. On a phone the card is a sheet, and Back closes Outline and Compare.
 - `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls. In the Helix, names stand in columns beside the strands (`graph/columns.js`). Below 860 px the chat and the map take turns, with a `Chat | Map` switch along the bottom.
 - `server/guard.js`, `server/validate.js`, `shared/clean.js` — who may use the server and how often; what a browser may send; the rules for a map from outside, used on both sides. `api/login.js` and `public/ui/gate.js` are the passcode’s two ends.
@@ -209,7 +210,7 @@ Measured from Send to what is on screen (Chromium at 1440×900, software WebGL).
 | Four scenarios at one horizon | — | 4.0 s | 7.4 s |
 | A challenge to an assumption | — | 1.9 s | 9.2 s |
 | Signal with a supporting passage | — | 0.35 s | not reached (Scout gives search leads) |
-| First draft (all of the above) | ~60 s | 4.0 s | incomplete at 60 s: shown in chat as missing |
+| First draft (all of the above) | ~60 s | 4.0 s | incomplete at 60 s: the chat says what is missing |
 | Compare: three groups | a few seconds | 0.1 s | 0.1 s |
 | Compare: first regenerated claim | a few seconds | 0.4 s | 1.0 s |
 

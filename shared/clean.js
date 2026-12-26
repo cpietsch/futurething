@@ -141,13 +141,16 @@ const ROLES = ['person', 'orchestrator', 'agent', 'system'];
 const MESSAGE_STATES = ['streaming', 'done', 'error', 'cancelled'];
 const TASK = /^[a-z]{1,20}:[a-z-]{1,30}$/;
 
-/** A button under a chat line: a known action, and what it carries (a ready-made change, the branch to keep). */
+const BUTTONS = [...ACTIONS, 'ask'];
+
+/** A button under a chat line: a known action, and what it carries (a ready-made change, the branch to keep, the question to ask again). */
 function button(a) {
-  if (!isObj(a) || !ACTIONS.includes(a.kind) || typeof a.label !== 'string' || !a.label.trim()) return null;
+  if (!isObj(a) || !BUTTONS.includes(a.kind) || typeof a.label !== 'string' || !a.label.trim()) return null;
   const p = isObj(a.params) ? a.params : {};
-  return { kind: a.kind, label: str(a.label, 80), params: pack({
+  return { kind: a.kind, label: str(a.label, 90), params: pack({
     target: id(p.target), branch: id(p.branch), assumption: id(p.assumption), replacement: str(p.replacement, LIMITS.text),
     text: str(p.text, LIMITS.text), keep: oneOf(p.keep, ['original', 'variant', 'both']), method: oneOf(p.method, ['matrix', 'arcs']),
+    selection: Array.isArray(p.selection) ? ids(p.selection) : undefined,
   }) };
 }
 

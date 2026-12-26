@@ -135,6 +135,11 @@ select option { background: var(--surface); color: var(--ink); }
 }
 
 /* ---- chat ------------------------------------------------------------------------------------ */
+.method-offer {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding: 12px 14px 14px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+}
+.method-offer p { flex: 1 0 100%; margin: 0 0 4px; font-size: 16px; line-height: 1.4; }
 .chat-head { position: relative; display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 36px; container-type: inline-size; }
 .head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand { color: var(--ink); font-weight: 500; letter-spacing: 0.01em; }
@@ -182,11 +187,12 @@ select option { background: var(--surface); color: var(--ink); }
   scrollbar-width: thin; scrollbar-color: var(--border) transparent;
 }
 .chat-scroll:focus { outline: none; }
+.chat-scroll, .composer, .chip { overflow-wrap: anywhere; } /* a pasted address must not widen the column */
 
 /* ---- empty-state welcome --------------------------------------------------------------------- */
 .welcome {
   display: flex; flex-direction: column; gap: 14px;
-  padding: 34px 2px 16px;
+  padding: 34px 2px 0;
   animation: arrive .35s var(--ease) both;
 }
 .app[data-started="true"] .welcome { display: none; }
@@ -213,10 +219,23 @@ select option { background: var(--surface); color: var(--ink); }
 .starter-btn:hover { background: var(--surface-2); border-color: var(--border-strong); color: var(--ink); }
 .starter-arrow { flex: none; color: var(--dim); font: 500 13px/1 var(--mono); transition: transform .15s var(--ease), color .15s var(--ease); }
 .starter-btn:hover .starter-arrow { color: var(--ink); transform: translateX(2px); }
-.welcome-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.welcome-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+
+/* maps kept in this browser */
+.kept { margin-top: 8px; }
+.kept h2 { margin: 0 0 4px; }
+.kept ul { list-style: none; margin: 0; padding: 0; }
+.kept-map { display: flex; align-items: center; gap: 10px; min-height: 38px; border-top: 1px solid var(--line); }
+.kept-map a, .kept-ask { flex: 1; min-width: 0; padding: 7px 0; font-size: 16px; line-height: 1.4; }
+.kept-map a { color: var(--soft); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kept-map a:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.kept-map .is-danger { color: var(--hot-text); }
+.kept-x { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--dim); }
+.kept-x:hover { color: var(--ink); background: var(--surface-3); }
 
 .idea { display: flex; align-items: center; gap: 14px; margin-top: 26px; }
-.idea-text { margin: 0; flex: 1; font-size: 26px; line-height: 1.2; letter-spacing: -0.015em; animation: arrive .35s var(--ease) both; }
+.idea-text { margin: 0; flex: 1; min-width: 0; font-weight: 400; font-size: 26px; line-height: 1.2; letter-spacing: -0.015em; animation: arrive .35s var(--ease) both; }
+.idea-text.is-long { font-size: 19px; line-height: 1.32; letter-spacing: 0; }
 
 .port { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dim); transition: transform .15s var(--ease); }
 .port.hot { width: 7px; height: 7px; background: var(--hot); }
@@ -235,6 +254,11 @@ select option { background: var(--surface); color: var(--ink); }
 .m-agent .what { grid-column: 1; min-width: 0; color: var(--ink); line-height: 1.36; }
 .m-agent .row .port { grid-column: 2; grid-row: 1 / span 2; }
 .lead-tag { color: #7EB6D4; padding: 0 6px; border: 1px dashed rgba(126, 182, 212, .5); border-radius: 4px; font-size: 11.5px; line-height: 1.45; }
+.on-claim {
+  display: block; max-width: calc(100% - 20px); margin-top: -8px; padding: 2px 0 12px; color: var(--dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .15s var(--ease);
+}
+.on-claim:hover { color: var(--ink); }
 .m-agent.is-error .what { color: var(--soft); font-style: italic; }
 .m-agent.is-error .who { color: var(--hot-text); }
 .m-agent .row:hover .who, .m-agent.is-focus .who { color: var(--ink); }
@@ -309,16 +333,21 @@ select option { background: var(--surface); color: var(--ink); }
 
 .m-person { display: flex; flex-direction: column; gap: 6px; margin-top: 28px; }
 .m-person .lbl { color: var(--dim); }
-.m-person.on-sel .lbl { color: var(--hot-text); }
+.m-person.is-objection .lbl { color: var(--hot-text); }
 .m-person .body { display: flex; align-items: center; gap: 14px; }
-.m-person p { margin: 0; flex: 1; font-size: 18.5px; line-height: 1.4; }
+.m-person p { margin: 0; flex: 1; min-width: 0; white-space: pre-line; font-size: 18.5px; line-height: 1.4; }
 .m-person.is-local p { opacity: .85; }
 
-.m-orch { display: flex; flex-direction: column; gap: 12px; margin-top: 22px; }
+.m-orch { display: flex; flex-direction: column; gap: 5px; margin-top: 22px; }
+.m-orch .lbl { color: var(--dim); }
 .m-orch .body { display: flex; align-items: center; gap: 14px; }
-.m-orch p { margin: 0; flex: 1; color: var(--ink); }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.m-agent > .actions { padding: 0 0 14px; }
+.m-orch .body p { margin: 0; flex: 1; min-width: 0; color: var(--ink); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 7px; }
+.actions button { text-align: left; }
+.actions [aria-disabled="true"] { opacity: .4; pointer-events: none; }
+.offer-note { margin: 3px 0 0; text-wrap: balance; }
+.m-agent > .actions:last-child, .m-agent > .offer-note { padding-bottom: 14px; }
+.m-agent > .actions + .offer-note { margin-top: 9px; }
 
 .m-round { margin-top: 24px; display: flex; flex-direction: column; gap: 4px; padding-left: 14px; border-left: 2px solid var(--border); }
 .m-round p { margin: 0; color: var(--soft); font-size: 16px; line-height: 1.4; }
@@ -335,10 +364,8 @@ select option { background: var(--surface); color: var(--ink); }
 
 /* ---- composer & setup ------------------------------------------------------------------------ */
 .composer-wrap { position: relative; padding-top: 10px; }
-.agents-line {
-  height: 18px; line-height: 18px; margin-bottom: 8px; color: var(--soft);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
+.status { display: flex; justify-content: space-between; gap: 12px; height: 18px; line-height: 18px; margin-bottom: 8px; white-space: nowrap; }
+.agents-line { min-width: 0; color: var(--soft); overflow: hidden; text-overflow: ellipsis; }
 .agents-line.is-busy::before {
   content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%;
   background: var(--ink); vertical-align: 1px; animation: blink 1.4s infinite both;
@@ -356,27 +383,68 @@ select option { background: var(--surface); color: var(--ink); }
 .chip button:hover { color: var(--ink); background: var(--surface-3); }
 
 .composer {
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: flex-end; gap: 8px;
   background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
   padding: 4px 6px 4px 14px;
   transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
 }
 .composer:focus-within { border-color: var(--dim); }
 .composer-field { flex: 1; display: flex; min-width: 0; }
-.composer input { flex: 1; min-width: 0; height: 42px; background: none; border: 0; font-size: 18px; font-family: var(--serif); }
-.composer input:focus-visible { outline: none; }
+.composer textarea {
+  flex: 1; min-width: 0; height: 42px; min-height: 42px; max-height: 138px; padding: 9px 0; resize: none;
+  background: none; border: 0; font: 400 18px/24px var(--serif); scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+}
+.composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer textarea:focus-visible { outline: none; }
 .send {
-  flex: none; display: grid; place-items: center; width: 36px; height: 36px;
+  flex: none; display: grid; place-items: center; width: 36px; height: 36px; margin: 3px 0;
   border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border);
   color: var(--ink); transition: background-color .15s var(--ease), border-color .15s var(--ease);
 }
-.send:hover { background: var(--ink); color: var(--ground); border-color: transparent; }
+.send:hover, .has-text .send { background: var(--ink); color: var(--ground); border-color: transparent; }
 
-.setup { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 12px; }
+.setup { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 12px; }
 .app[data-started="true"] .setup { display: none; }
 .setup label { display: flex; align-items: center; gap: 8px; }
-.setup:has(.method-picker:empty) { visibility: hidden; min-height: 72px; } /* the app fills it: two rows, one where the column is wide */
-@media (min-width: 1590px), (min-width: 461px) and (max-width: 860px) { .setup:has(.method-picker:empty) { min-height: 36px; } }
+/* as high as the finished rows, which the app fills in: the page must not jump */
+.setup:has(.method-picker:empty) { visibility: hidden; min-height: 72px; }
+/* as high as the Horizon menu, which only a time axis needs: the page must not move with the tabs */
+.setup-more { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 28px; }
+.setup-more select { height: 28px; padding: 0 26px 0 9px; }
+.method-note { min-width: 0; color: var(--soft); font-size: 15px; line-height: 1.35; }
+.method-note .link { color: var(--ink); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.method-note .link:hover { text-decoration-color: var(--ink); }
+.where-note { margin: 6px 0 0; font-size: 14px; line-height: 1.4; min-height: 2.8em; }
+
+/* the start page: the field stands right under the examples, not at the far end of an empty column */
+@media (min-width: 861px) and (min-height: 481px) {
+  .app[data-started="false"] .chat-scroll { flex: 0 1 auto; padding-bottom: 22px; margin-bottom: -14px; }
+}
+@media (max-height: 800px) {
+  .app[data-started="false"] .chat { padding-bottom: 12px; }
+  .app[data-started="false"] .chat-scroll { margin-top: 0; }
+  .welcome { padding-top: 2px; gap: 10px; }
+  .welcome-title { font-size: 28px; }
+  .welcome-starters { gap: 6px; }
+  .starter-btn { padding: 8px 12px; }
+}
+/* and on a small screen it is one page that scrolls, with only the field held in reach */
+@media (max-width: 860px), (max-height: 480px) {
+  .app[data-started="false"] .chat { display: block; overflow-y: auto; }
+  .app[data-started="false"] .chat-scroll { margin: 0; padding: 0; overflow: visible; mask-image: none; }
+  .app[data-started="false"] .composer-wrap { display: contents; }
+  .app[data-started="false"] .status { height: auto; min-height: 16px; margin-bottom: 4px; }
+  .app[data-started="false"] .setup { position: relative; z-index: 3; }
+  .app[data-started="false"] .composer { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 0 0 5px var(--ground), 0 14px 0 5px var(--ground), 0 -14px 14px 4px var(--ground); }
+  .welcome { padding-top: 14px; }
+}
+@media (max-height: 480px) and (min-width: 640px) and (max-width: 860px) {
+  .welcome { display: grid; grid-template-columns: 1fr 1.2fr; grid-template-rows: auto auto 1fr; gap: 8px 24px; padding-top: 0; }
+  .welcome-title { font-size: 24px; }
+  .welcome-sub { font-size: 16px; }
+  .welcome-starters { grid-area: 1 / 2 / span 3; margin-top: 0; }
+  .kept { grid-column: 1 / -1; }
+}
 
 /* segmented controls (method picker, view switch) */
 .method-picker, .view-switch {
@@ -409,16 +477,18 @@ select option { background: var(--surface); color: var(--ink); }
 .ctl-more-btn[aria-expanded="true"] svg { opacity: 1; }
 
 /* ---- map chrome ------------------------------------------------------------------------------ */
-/* one line on how to move the map, until it has been moved once */
+/* one line on what to do with the map, until it was done once. It borrows the place of the legend: names keep clear of it there */
 .hint {
-  position: absolute; left: 16px; right: 16px; bottom: 72px; z-index: 6; width: fit-content; margin: 0 auto;
+  position: absolute; left: 12px; right: 12px; bottom: 7px; z-index: 6; width: fit-content; margin: 0 auto;
   display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 18px; padding: 8px 14px;
   background: rgba(23, 20, 17, 0.94); border: 1px solid var(--border); border-radius: 18px;
   color: var(--soft); pointer-events: none;
 }
 .hint:empty { display: none; }
-.app[data-started="false"] .hint { bottom: 24px; }
-@media (min-width: 861px) { .app[data-started="true"] .hint { display: none; } } /* seen while the map was empty */
+.map:has(> .hint:not([hidden])) .gx-legend, .map:has(> .mode-hint:not([hidden])) .hint { visibility: hidden; }
+@media (max-width: 860px) { .hint { bottom: 14px; } }
+/* nothing to move, switch or question while there is no map; the tour shows them for a moment */
+.app[data-started="false"]:not([data-tour]) :is(.hint, .phase-nav, .zoom-ctl) { display: none; }
 .hint-item { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .hint-item svg { flex: none; opacity: .7; }
 .phase-nav { position: absolute; top: 16px; right: 20px; z-index: 30; display: flex; align-items: center; gap: 8px; }
@@ -479,6 +549,12 @@ select option { background: var(--surface); color: var(--ink); }
   .view-switch button svg { width: 15px; height: 15px; }
 }
 @media (max-width: 860px) { .phase-nav { top: 10px; right: 12px; } }
+
+/* a finger is not a pointer, and iOS zooms into any field with a smaller type */
+@media (pointer: coarse) {
+  .composer textarea, .chat select { font-size: 16px; }
+  .chat select { font-weight: 400; padding-left: 7px; padding-right: 23px; background-position: right 6px center; }
+}
 
 /* waiting axis before the graph has anything to draw */
 .map-empty { position: absolute; inset: 0; pointer-events: none; transition: opacity .6s; }

@@ -3,9 +3,15 @@
 // rebuilt when their content changes, so focus and scroll survive streaming updates.
 import { AGENTS, VERB_LABEL, familyOf } from '/shared/protocol.js';
 import { METHODS, methodOf, agentOf } from '/shared/methods/index.js';
+import { guessMethod } from '/shared/questions.js';
 import { h, clear, typeLabel, truncate } from './ui/dom.js';
+import { EFFECT, KEPT, claimInQuestion, offerLabel } from './ui/offers.js';
+import { listMaps, removeMap } from './saved.js';
 
 const NEAR_BOTTOM = 48;
+const MAX_TEXT = 600;     // as the composer's maxlength
+const COUNT_FROM = 500;   // from here on, say how much room is left
+const KEPT_MAPS_SHOWN = 5;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const METHOD_ICONS = {
   futures: 'M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM10.4 5.6l-1.4 3.4-3.4 1.4 1.4-3.4 3.4-1.4z',
@@ -16,7 +22,7 @@ const METHOD_ICONS = {
 const WELCOME_COPY = {
   futures: {
     headline: 'Turn one question into a map of possible futures.',
-    sub: 'Agents draft consequences, assumptions, and scenarios while you challenge links and compare alternatives.',
+    sub: 'Several AI agents sketch what could follow from it, and what each step takes for granted. Click whatever you doubt and change it.',
     examples: [
       'What if every neighbourhood had a library of things by 2040?',
       'What if remote work cut city office space in half by 2035?',
@@ -25,7 +31,7 @@ const WELCOME_COPY = {
   },
   decision: {
     headline: 'Compare options, surface risks, and decide clearly.',
-    sub: 'Explore trade-offs across stages, run pre-mortems on each option, and stress-test the assumptions behind your choice.',
+    sub: 'Several AI agents lay out options, what each would lead to and how it could fail. Click whatever you doubt and change it.',
     examples: [
       'Should we build our own billing system or adopt a managed platform?',
       'Keep a small co-located team or hire remotely across time zones?',
@@ -34,7 +40,7 @@ const WELCOME_COPY = {
   },
   research: {
     headline: 'Test competing hypotheses against evidence.',
-    sub: 'Lay out alternative explanations, attach sources, and design quick tests to separate what holds from what breaks.',
+    sub: 'Several AI agents propose explanations, what speaks for and against each, and quick ways to check. Click whatever you doubt and change it.',
     examples: [
       'Does a four-day workweek improve retention without lowering output?',
       'Why do urban bike-share programs stall after their first year?',
@@ -62,8 +68,10 @@ function svgIcon(d, size = 13) {
 
 /**
  * @param {HTMLElement} root  the .chat section
- * @param {object} o  { store, onSend(text), onAction(msg, action), onFocusMessage(id|null), onShowOnMap(id),
- *                      onSelectItem(id), onSettings(patch) }
+ * @param {object} o  { store, keepsMaps() -> does this browser keep the maps, narrow: MediaQueryList (one pane
+ *                      at a time), onSend(text), onAction(msg, action), onOpenCompare(branch),
+ *                      onFocusMessage(id|null), onShowOnMap(id), onShowMap(), onSelectItem(id), onSettings(patch),
+ *                      onNewMap(method): the same question on a new map, onStartTour() }
  */
 export function createChat(root, o) {
   const { store } = o;
@@ -75,13 +83,17 @@ export function createChat(root, o) {
   const newBelow = root.querySelector('.new-below');
   const chips = root.querySelector('.chips');
   const form = root.querySelector('.composer');
-  const input = form.querySelector('input');
+  const input = form.querySelector('textarea');
   const agentsLine = root.querySelector('.agents-line');
+  const countLeft = root.querySelector('.count-left');
   const live = document.querySelector('[data-testid=live]');
   const horizonSel = root.querySelector('select[name="horizon"]');
   const horizonWrap = root.querySelector('.horizon-wrap');
   const methodPicker = root.querySelector('.method-picker');
   const methodSelect = root.querySelector('.method-select');
+  const methodOffer = root.querySelector('.method-offer');
+  const methodNote = root.querySelector('.method-note');
+  const whereNote = root.querySelector('.where-note');
 
   const rows = new Map();        // message id -> { el, sig }
   const expanded = new Set();    // agent message ids opened by the reader
@@ -92,6 +104,7 @@ export function createChat(root, o) {
   let lastTop = 0;               // scroll position last seen: only moving up leaves the bottom
   let shortest = Infinity;       // furthest the list could scroll at its shortest since then
   let hoverMsg = null;           // message under the pointer or keyboard focus: its thread stands out
+  let hoverTarget = null;        // the item a button under the pointer works on: only its thread then
   let scrollRaf = 0;
 
   function cancelAutoScroll() {
@@ -109,15 +122,57 @@ export function createChat(root, o) {
   }
 
   // ---- composer & setup ------------------------------------------------------------------------
+  let guessed = null;            // method read from the first word, until the question is sent
+  let methodChosen = false;      // by hand, or with a question brought along: then nothing is guessed
+  let nudge = null;              // a word to someone who pressed Send too early, for a few seconds
+  let nudgeTimer = 0;
+
+  function setText(text) {
+    input.value = text;
+    onTyped();
+  }
+
+  function onTyped() {
+    // One line at rest, up to about five while writing (max-height), then it scrolls.
+    input.style.height = 'auto';
+    input.style.height = `${input.scrollHeight}px`;
+    if (stick && hasContent()) scheduleAutoScroll();
+    const n = input.value.length;
+    form.classList.toggle('has-text', !!input.value.trim());
+    countLeft.textContent = n >= COUNT_FROM ? `${MAX_TEXT - n} left` : '';
+    if (nudge && n) { nudge = null; renderAgents(); }
+    const guess = methodChosen || hasContent() || store.state.settings.method !== methodList[0].id ? null : guessMethod(input.value);
+    if (guess === guessed) return;
+    guessed = guess;
+    renderMethod();
+    if (guessed) announce(methodNote.firstChild.textContent);
+  }
+
+  input.addEventListener('input', onTyped);
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing) return;
+    ev.preventDefault();
+    form.requestSubmit();
+  });
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const text = input.value.trim();
-    if (!text) return;
-    input.value = '';
+    if (!text) {
+      nudge = hasContent() ? 'Type a question first.' : 'Type a question first, or pick an example.';
+      clearTimeout(nudgeTimer);
+      nudgeTimer = setTimeout(() => { nudge = null; renderAgents(); }, 5000);
+      renderAgents();
+      announce(nudge);
+      input.focus();
+      return;
+    }
+    if (guessed) o.onSettings({ method: guessed });
+    setText('');
     stick = true;
     o.onSend(text);
   });
 
+  const hasContent = () => store.state.nodes.size > 0 || store.state.messages.length > 0 || !!store.state.pendingIdea;
   const methodList = Object.values(METHODS);
   if (methodPicker) {
     for (const m of methodList) {
@@ -128,22 +183,45 @@ export function createChat(root, o) {
     }
     methodPicker.addEventListener('click', (ev) => {
       const b = ev.target.closest('[data-method]');
-      if (b && b.dataset.method !== store.state.settings.method) o.onSettings({ method: b.dataset.method });
+      if (b) chooseMethod(b.dataset.method);
     });
     methodPicker.addEventListener('keydown', (ev) => {
       if (!['ArrowLeft', 'ArrowRight'].includes(ev.key)) return;
       const ids = methodList.map((m) => m.id);
-      const i = Math.max(0, ids.indexOf(store.state.settings.method));
+      const i = Math.max(0, ids.indexOf(guessed || store.state.settings.method));
       const next = ids[(i + (ev.key === 'ArrowRight' ? 1 : ids.length - 1)) % ids.length];
-      o.onSettings({ method: next });
+      chooseMethod(next);
       queueMicrotask(() => methodPicker.querySelector(`[data-method="${next}"]`)?.focus());
     });
   }
   if (methodSelect) {
     for (const m of methodList) methodSelect.append(h('option', { value: m.id }, m.name));
     methodSelect.addEventListener('change', () => {
-      if (methodSelect.value !== store.state.settings.method) o.onSettings({ method: methodSelect.value });
+      const wanted = methodSelect.value;
+      if (!hasContent()) { chooseMethod(wanted); return; }
+      methodSelect.value = store.state.settings.method;
+      offerNewMap(wanted);
     });
+  }
+
+  function chooseMethod(id) {
+    methodChosen = true;
+    guessed = null;
+    if (id !== store.state.settings.method) o.onSettings({ method: id });
+    else renderMethod();
+  }
+
+  /** The items of a map belong to its method, so another method means another map. */
+  function offerNewMap(id) {
+    const close = () => { methodOffer.hidden = true; clear(methodOffer); methodSelect.focus(); };
+    const start = h('button', { type: 'button', class: 'btn-primary', 'data-testid': 'method-offer-start', onclick: () => o.onNewMap(id) }, 'Start a new map');
+    clear(methodOffer).append(
+      h('p', {}, `This map stays a ${methodOf(store.state.settings).name} map. Start a new ${METHODS[id].name} map of the same question?`),
+      start,
+      h('button', { type: 'button', class: 'btn-text', onclick: close }, 'Stay here'));
+    methodOffer.onkeydown = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+    methodOffer.hidden = false;
+    start.focus();
   }
 
   for (const y of [2030, 2035, 2040, 2045, 2050, 2060]) horizonSel.append(h('option', { value: y }, String(y)));
@@ -170,31 +248,56 @@ export function createChat(root, o) {
 
   // ---- pointing at a line shows its thread ------------------------------------------------------
   const lineOf = (ev) => ev.target.closest?.('[data-msg]')?.dataset.msg || null;
-  list.addEventListener('pointerover', (ev) => { if (ev.pointerType !== 'touch') hoverMsg = lineOf(ev); });
-  list.addEventListener('pointerleave', () => { hoverMsg = null; });
-  list.addEventListener('focusin', (ev) => { if (ev.target.matches?.(':focus-visible')) hoverMsg = lineOf(ev); });
-  list.addEventListener('focusout', () => { hoverMsg = null; });
+  const pointAt = (ev) => { hoverMsg = lineOf(ev); hoverTarget = ev.target.closest?.('[data-target]')?.dataset.target || null; };
+  const pointAway = () => { hoverMsg = null; hoverTarget = null; };
+  list.addEventListener('pointerover', (ev) => { if (ev.pointerType !== 'touch') pointAt(ev); });
+  list.addEventListener('pointerleave', pointAway);
+  list.addEventListener('focusin', (ev) => { if (ev.target.matches?.(':focus-visible')) pointAt(ev); });
+  list.addEventListener('focusout', pointAway);
 
-  // ---- live region: at most one announcement every few seconds --------------------------------
-  let liveQueued = null;
-  let liveTimer = null;
-  function announce(text) {
-    liveQueued = text;
-    if (liveTimer) return;
-    live.textContent = liveQueued; liveQueued = null;
-    liveTimer = setTimeout(function tick() {
-      liveTimer = null;
-      if (liveQueued) announce(liveQueued);
-    }, 4000);
+  // ---- live region: one announcement every few seconds, with all that came in meanwhile --------
+  let liveQueue = [];
+  let liveTimer = 0;
+  function announce(text, { now = false } = {}) {
+    liveQueue.push(text);
+    if (now) { clearTimeout(liveTimer); liveTimer = 0; }
+    if (!liveTimer) speakQueue();
+  }
+  function speakQueue() {
+    const texts = liveQueue;
+    liveQueue = [];
+    if (!texts.length) return;
+    live.textContent = texts.join(' ');
+    liveTimer = setTimeout(() => { liveTimer = 0; speakQueue(); }, 4000);
+  }
+
+  /** Read each line out once, when it is complete. Lines that were there when the map opened are no news. */
+  const spoken = new Set();
+  function speakNew(opened) {
+    for (const m of store.state.messages) {
+      if (spoken.has(m.id) || m.state === 'streaming' || m._local) continue;
+      spoken.add(m.id);
+      const text = opened ? null : spokenText(m);
+      if (text) announce(text, { now: m.state === 'error' });
+    }
+  }
+  function spokenText(m) {
+    const n = itemCount(m);
+    if (m.role === 'round' || m.state === 'cancelled' || (m.role === 'person' && isMine(m))) return null;
+    if (m.role === 'orchestrator') return `${orchestratorLabel(m)}: ${m.text}`;
+    if (m.role === 'agent') return `${agentName(m)}: ${n ? `${n} ${n === 1 ? 'item' : 'items'} added.` : m.text}`;
+    return m.role === 'person' ? `${m.author?.name || 'Participant'}: ${m.text}` : m.text;
   }
 
   // ---- rendering --------------------------------------------------------------------------------
   function render(changes, opts = {}) {
     const s = store.state;
-    if (!changes || changes.has('settings')) renderSettings(s.settings);
-    if (!changes || changes.has('selection') || changes.has('graph') || changes.has('settings')) renderChips();
-    if (!changes || changes.has('agents') || changes.has('settings')) renderAgents();
-    if (!changes || changes.has('messages') || changes.has('graph') || changes.has('focus') || changes.has('settings')) renderMessages(opts);
+    const any = (...kinds) => !changes || kinds.some((k) => changes.has(k));
+    if (any('settings', 'session')) renderSettings(s.settings);
+    if (any('selection', 'graph', 'settings')) { renderChips(); renderPlaceholder(); }
+    if (any('agents', 'rounds', 'messages', 'graph', 'branches', 'settings')) renderAgents();
+    if (any('messages', 'graph', 'focus', 'settings', 'rounds', 'branches')) renderMessages(opts);
+    if (any('messages')) speakNew(!changes || changes.has('session'));
   }
 
   function renderWelcome(st) {
@@ -205,44 +308,105 @@ export function createChat(root, o) {
     welcomeBox.append(
       h('h1', { class: 'welcome-title' }, copy.headline),
       h('p', { class: 'welcome-sub' }, copy.sub),
-      h('div', { class: 'welcome-starters', role: 'group', 'aria-label': 'Example prompts' },
-        copy.examples.map((ex) => h('button', {
-          type: 'button',
-          class: 'starter-btn',
-          'data-testid': 'starter-prompt',
-          onclick: () => { stick = true; o.onSend(ex); },
-        }, h('span', { class: 'starter-text' }, ex), h('span', { class: 'starter-arrow', 'aria-hidden': 'true' }, '→')))),
       h('div', { class: 'welcome-meta' },
         o.onStartTour ? h('button', {
           type: 'button',
           class: 'btn-small welcome-tour',
           'data-testid': 'welcome-tour',
           onclick: () => o.onStartTour(),
-        }, 'Take a quick tour') : null));
+        }, 'Take a quick tour') : null),
+      keptMaps() || '',
+      h('div', { class: 'welcome-starters', role: 'group', 'aria-label': 'Example prompts' },
+        copy.examples.map((ex) => h('button', {
+          type: 'button',
+          class: 'starter-btn',
+          'data-testid': 'starter-prompt',
+          onclick: () => { stick = true; o.onSend(ex); },
+        }, h('span', { class: 'starter-text' }, ex), h('span', { class: 'starter-arrow', 'aria-hidden': 'true' }, '→')))));
+  }
+
+  /** The maps this browser keeps: without this list "New" would be a way out with no way back. */
+  let deleting = null; // id of the map whose Delete waits for a second press
+  function keptMaps() {
+    const maps = o.keepsMaps() ? listMaps().slice(0, KEPT_MAPS_SHOWN) : [];
+    if (!maps.length) return null;
+    const again = (id, focus) => { deleting = id; const old = welcomeBox.querySelector('.kept'); old.replaceWith(keptMaps() || ''); welcomeBox.querySelector(focus)?.focus(); };
+    const when = (at) => (at ? new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '');
+    return h('section', { class: 'kept', 'data-testid': 'kept-maps', 'aria-label': 'Your maps in this browser' },
+      h('h2', { class: 'mono dim' }, 'Your maps in this browser'),
+      h('ul', {}, maps.map((m) => (m.id === deleting
+        ? h('li', { class: 'kept-map' }, h('span', { class: 'kept-ask' }, 'Delete this map for good?'),
+          h('button', { type: 'button', class: 'btn-small is-danger', 'data-testid': 'kept-delete-yes', onclick: () => { removeMap(m.id); again(null, '.kept a, .starter-btn'); } }, 'Delete'),
+          h('button', { type: 'button', class: 'btn-small', onclick: () => again(null, `.kept [data-id="${m.id}"]`) }, 'Keep'))
+        : h('li', { class: 'kept-map' },
+          h('a', { href: `/?s=${encodeURIComponent(m.id)}`, title: m.question, dir: 'auto', 'data-testid': 'kept-map' }, m.question),
+          h('span', { class: 'mono dim' }, when(m.at)),
+          h('button', { type: 'button', class: 'kept-x', 'data-id': m.id, title: 'Delete', 'aria-label': `Delete the map “${truncate(m.question, 60)}”`, onclick: () => again(m.id, '[data-testid=kept-delete-yes]') }, '×'))))));
   }
 
   function renderSettings(st) {
-    const m = methodOf(st);
     horizonSel.value = String(st.horizon);
-    if (horizonWrap) horizonWrap.hidden = m.axis.kind !== 'time';
-    input.placeholder = m.seedPrompt || 'What if…';
-    if (methodSelect) methodSelect.value = m.id;
-    if (methodPicker) {
-      for (const b of methodPicker.querySelectorAll('[data-method]')) {
-        const on = b.dataset.method === m.id;
-        b.setAttribute('aria-checked', String(on));
-        b.tabIndex = on ? 0 : -1;
-      }
-    }
+    if (methodSelect) methodSelect.value = methodOf(st).id;
+    if (store.state.session) whereNote.textContent = `Your question goes to an AI service. The map stays ${o.keepsMaps() ? 'in this browser' : 'on this server'}. AI drafts can be wrong: question them.`;
+    renderMethod();
     renderWelcome(st);
   }
 
+  /** The tabs, and under them what the picked method is for. A guess shows here first: nothing is sent yet. */
+  function renderMethod() {
+    const m = guessed ? METHODS[guessed] : methodOf(store.state.settings);
+    horizonWrap.hidden = m.axis.kind !== 'time';
+    for (const b of methodPicker.querySelectorAll('[data-method]')) {
+      const on = b.dataset.method === m.id;
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+    }
+    if (!guessed) { methodNote.textContent = m.tagline; return; }
+    const back = methodOf(store.state.settings);
+    const word = input.value.match(/\p{L}+/u)[0];
+    clear(methodNote).append(`Set to ${m.name} because of “${word}”. `, h('button', { type: 'button', class: 'link', 'data-testid': 'method-undo', onclick: () => { chooseMethod(back.id); input.focus(); } }, `Use ${back.name}`));
+  }
+
+  function renderPlaceholder() {
+    const { selection } = store.state;
+    const one = selection.length === 1 ? store.kindOf(selection[0]) : null;
+    input.placeholder = one === 'edge' ? 'Say what you doubt about this link'
+      : one ? 'Say something about the selected item'
+        : selection.length ? 'Say something about the selected items'
+          : hasContent() ? 'Ask a follow-up question' : methodOf(store.state.settings).seedPrompt;
+  }
+
+  /** One line on what is going on; while nothing is, whose turn it is. */
   function renderAgents() {
+    const { text, busy } = nudge ? { text: nudge } : status();
+    agentsLine.classList.toggle('is-busy', !!busy);
+    agentsLine.textContent = text;
+  }
+
+  function status() {
     const s = store.state;
-    if (s.settings.paused) { agentsLine.classList.remove('is-busy'); agentsLine.textContent = 'Paused'; return; }
+    if (s.settings.paused) return { text: 'Paused' };
     const busy = Object.values(s.agents).filter((a) => a.state === 'thinking' || a.state === 'writing');
-    agentsLine.classList.toggle('is-busy', busy.length > 0);
-    agentsLine.textContent = busy.map((a) => `${agentOf(a.agent, s.settings)?.name || AGENTS[a.agent]?.name || a.agent} ${a.state}`).join(' · ');
+    if (busy.length) return { busy, text: busy.map((a) => `${agentOf(a.agent, s.settings)?.name || AGENTS[a.agent]?.name || a.agent} ${a.state}`).join(' · ') };
+    const round = openRound();
+    if (round) return { busy: true, text: round.state === 'closing' ? 'Summing up' : 'Working on it' };
+    if (s.messages.some((m) => m._local)) return { busy: true, text: 'Sending your message' };
+    if (!hasContent()) return { text: '' };
+    const last = s.messages.findLast((m) => offers(m).length);
+    if (!last) return { text: 'Your turn. Ask the next question.' };
+    const { kind } = last.actions[0];
+    if (kind === 'keep' && !keptOf(last)) return { text: 'Your turn. Choose which version to keep.' };
+    return { text: kind === 'ask' ? 'No answer came. You can ask again.' : 'Your turn. Pick a question or ask one.' };
+  }
+
+  /** The newest round while the agents are still at it, else null. */
+  function openRound() {
+    const s = store.state;
+    if (s.settings.paused) return null;
+    let r = null;
+    for (const x of s.rounds.values()) if (!r || x.round > r.round) r = x;
+    if (!r || (r.state !== 'started' && r.state !== 'closing')) return null;
+    return s.messages.some((m) => m.round === r.round && m.task === 'orchestrator:summary') ? null : r;
   }
 
   function renderChips() {
@@ -258,11 +422,14 @@ export function createChat(root, o) {
         h('button', { type: 'button', 'aria-label': `Remove ${truncate(store.label(id), 40)} from the next message`,
           onclick: () => store.setSelection(store.state.selection.filter((x) => x !== id)) }, '×')));
     }
+    if (stick && hasContent()) scheduleAutoScroll();
   }
 
   function renderMessages({ preserveScroll = false } = {}) {
     const s = store.state;
     const heightBefore = scroller.scrollHeight;
+    // The composer grew or shrank since the last scroll: that moves the list too, not only a reader.
+    shortest = Math.min(shortest, heightBefore - scroller.clientHeight);
     const scrollerRect = scroller.getBoundingClientRect();
     const anchorTop = scrollerRect.top;
     const bottom = scrollerRect.bottom;
@@ -274,7 +441,7 @@ export function createChat(root, o) {
     ideaMsgId = ideaMsg?.id || null;
     const idea = ideaMsg?.text || s.nodes.get('idea')?.text || s.pendingIdea?.text;
     ideaBox.hidden = !idea;
-    if (idea && ideaText.textContent !== idea) ideaText.textContent = idea;
+    if (idea && ideaText.textContent !== idea) { ideaText.textContent = idea; ideaText.classList.toggle('is-long', idea.length > 160); }
     ideaBox.dataset.msg = ideaMsgId || '';
 
     const seen = new Set();
@@ -293,7 +460,6 @@ export function createChat(root, o) {
         row = { el: null, sig: null, fresh: true };
         rows.set(m.id, row);
         added++;
-        if (m.role === 'agent' && m.text) announce(`${m.author?.name || 'Agent'}: ${m.text}`);
       }
       if (row.sig !== sig) {
         const el = build(m);
@@ -307,7 +473,10 @@ export function createChat(root, o) {
             if (rr.top > bottom) changedBelow = true;
             if (anchorAdjust && rr.bottom <= anchorTop + 1) { beforeH = rr.height; wasAbove = true; }
           }
+          const held = row.el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
           row.el.replaceWith(el);
+          // Someone who works with the keyboard stays on the same button of the new row.
+          if (held) (el.querySelector(`[data-key="${CSS.escape(held)}"]`) || el.querySelector('button'))?.focus({ preventScroll: true });
           if (wasAbove) scrollDelta += el.getBoundingClientRect().height - beforeH;
         }
         row.el = el; row.sig = sig;
@@ -335,20 +504,47 @@ export function createChat(root, o) {
 
   function signature(m) {
     const contribs = (m.contributions || []).map((id) => { const it = store.item(id); return it ? `${id}:${it.status}:${it.version}` : id; });
-    const sel = (m.selection || []).map((id) => store.item(id)?.status || '').join();
-    const latest = (m.actions || []).length ? m.id === latestOffer() : false;
-    const branches = (m.actions || []).map((a) => store.state.branches.get(a.params?.branch)?.resolved || '');
-    return JSON.stringify([m.text, m.state, m.role, contribs, sel, m.actions, branches, latest, m._local,
-      store.state.settings.method, expanded.has(m.id), openLinks.has(m.id), store.state.focusMessage === m.id,
+    const sel = (m.selection || []).map((id) => { const it = store.item(id); return it ? `${it.status}:${it.objections?.length}` : ''; });
+    const acts = offers(m);
+    return JSON.stringify([m.text, m.state, m.role, contribs, sel, acts, acts.length ? [m.id === latestOffer(), keptOf(m)] : null, m._local,
+      store.state.you?.id, store.state.settings.method, expanded.has(m.id), openLinks.has(m.id), store.state.focusMessage === m.id,
+      m.id === firstSummary() ? [o.narrow.matches, store.liveGraph().nodes.length] : null,
       [...usedActions].filter((k) => k.startsWith(m.id + ':'))]);
   }
 
   /** The newest message with buttons: only its first button is the loud one, older offers step back. */
-  function latestOffer() {
+  const latestOffer = () => store.state.messages.findLast((m) => offers(m).length)?.id;
+  const firstSummary = () => store.state.messages.find(isSummary)?.id;
+
+  /** How an open comparison was settled, from here or by someone else: 'original', 'variant', 'both' or undefined. */
+  const keptOf = (m) => store.state.branches.get(m.actions?.[0]?.params?.branch)?.resolved || undefined;
+
+  /**
+   * The buttons a message offers now, as [action, its key]. None while a later round is still running: the
+   * agents would be asking and answering themselves. And not the same side offer twice in a row: a
+   * summary does not know that the one before it said the same (on Vercel the server cannot know).
+   */
+  function offers(m) {
+    const acts = (m.actions || []).map((a, i) => [a, `${m.id}:${i}`]);
+    if (!acts.length || acts[0][0].kind === 'keep') return acts;
+    if (openRound()?.round > (m.round || 0)) return [];
     const ms = store.state.messages;
-    for (let i = ms.length - 1; i >= 0; i--) if ((ms[i].actions || []).length) return ms[i].id;
-    return null;
+    const before = ms.slice(0, ms.indexOf(m)).findLast((x) => isSummary(x) && x.actions?.length);
+    const unused = (a) => before?.actions.some((b, i) => b.kind === a.kind && b.params?.target === a.params?.target && !usedActions.has(`${before.id}:${i}`));
+    return acts.filter(([a], i) => i === 0 || !unused(a));
   }
+
+  // ---- who speaks -------------------------------------------------------------------------------
+  const isMine = (m) => !!m._local || m.author?.id === store.state.you?.id;
+  const agentName = (m) => m.author?.name || agentOf(m.author?.id, store.state.settings)?.name || AGENTS[m.author?.id]?.name || 'Agent';
+  const isComparison = (m) => m.actions?.[0]?.kind === 'keep';
+  /** The hand-back of a round. Maps kept from before it was marked: the unmarked line that lists the round's items. */
+  const isSummary = (m) => m.task === 'orchestrator:summary' || (m.role === 'orchestrator' && !m.task && !!m.contributions?.length && !isComparison(m));
+  const orchestratorLabel = (m) => (m.task === 'orchestrator:frame' && m.state !== 'error' ? 'The question behind it' : isSummary(m) ? 'Summary' : isComparison(m) ? 'Comparison' : 'FutureThing');
+  /** What a line put on the map, without the links between: the map counts the same way. */
+  const itemCount = (m) => (m.contributions || []).filter((id) => store.kindOf(id) === 'node').length;
+  /** Did this message object to what it is about? Only then it is red. */
+  const objects = (m) => (m.selection || []).some((id) => store.item(id)?.objections?.some((x) => x.text === m.text && x.by?.id === m.author?.id));
 
   function build(m) {
     switch (m.role) {
@@ -357,7 +553,7 @@ export function createChat(root, o) {
       case 'orchestrator': return buildOrchestrator(m);
       case 'round': return h('li', { class: 'm-round', 'data-msg': m.id, 'data-testid': 'round-summary' },
         h('span', { class: 'mono dim' }, `Round ${m.round}${m.question ? ' · ' + truncate(m.question, 60) : ''}`),
-        h('p', {}, m.text));
+        h('p', { dir: 'auto' }, m.text));
       default: return h('li', { class: `m-system mono${m.state === 'error' ? ' is-error' : ''}`, 'data-msg': m.id, 'data-testid': 'system-line' }, m.text);
     }
   }
@@ -382,8 +578,9 @@ export function createChat(root, o) {
 
   function buildAgent(m) {
     const st = store.state.settings;
-    const name = m.author?.name || agentOf(m.author?.id, st)?.name || AGENTS[m.author?.id]?.name || 'Agent';
+    const name = agentName(m);
     const contribs = (m.contributions || []).filter((id) => store.item(id));
+    const items = itemCount(m);
     const isOpen = expanded.has(m.id);
     const isFocus = store.state.focusMessage === m.id;
     const firstText = contribs.length ? store.item(contribs[0]).text : '';
@@ -393,7 +590,7 @@ export function createChat(root, o) {
     // A lead the model remembers is not evidence yet: say so where it is read, not only in its card.
     const first = contribs.length ? store.item(contribs[0]) : null;
     const isLead = !streaming && isUnverified(first);
-    const row = h('button', { type: 'button', class: 'row', 'aria-expanded': String(isOpen),
+    const row = h('button', { type: 'button', class: 'row', 'data-key': 'row', 'aria-expanded': String(isOpen),
       onclick: () => {
         if (expanded.has(m.id)) { expanded.delete(m.id); o.onFocusMessage(null); }
         else { expanded.add(m.id); o.onFocusMessage(m.id); }
@@ -402,14 +599,19 @@ export function createChat(root, o) {
       h('span', { class: 'row-head mono' },
         h('span', { class: 'who' }, name),
         isLead ? h('span', { class: 'lead-tag', title: 'Nobody has attached or checked a source for this yet' }, 'unverified') : null,
-        contribs.length > 1 && !streaming ? h('span', { class: 'count', title: `${contribs.length} items on the map came from this line` }, `${contribs.length} items`) : null),
-      h('span', { class: 'what' }, text || (streaming ? '' : '—'),
+        items > 1 && !streaming ? h('span', { class: 'count', title: `${items} items on the map came from this line` }, `${items} items`) : null),
+      h('span', { class: 'what', dir: 'auto' }, text || (streaming ? '' : '—'),
         streaming ? h('span', { class: 'ellipsis', 'aria-label': 'writing' }, h('i'), h('i'), h('i')) : null),
       h('span', { class: `port${showSummaryPort ? '' : ' none'}`, 'data-port': m.id }));
     const li = h('li', { class: `m-agent${isFocus ? ' is-focus' : ''}${m.state === 'error' ? ' is-error' : ''}`,
       'data-msg': m.id, 'data-testid': 'agent-line', 'data-agent': m.author?.id || '', 'data-state': m.state || 'done', 'data-contribs': contribs.length }, row);
+    const claim = m.author?.id === 'critic' && !streaming ? claimInQuestion(m, store.item) : null;
+    if (claim && store.item(claim)) {
+      li.append(h('button', { type: 'button', class: 'on-claim mono', 'data-key': 'claim', 'data-target': claim, 'data-testid': 'on-claim', title: store.item(claim).text, onclick: () => o.onSelectItem(claim) },
+        `on: ${claim === 'idea' ? 'your question' : truncate(store.item(claim).text, 64)}`));
+    }
     const acts = actionButtons(m);
-    if (acts) li.append(acts);
+    if (acts) li.append(...acts);
     if (isOpen) {
       const nodeIds = contribs.filter((id) => !store.item(id).from);
       const edgeIds = contribs.filter((id) => !!store.item(id).from);
@@ -418,10 +620,10 @@ export function createChat(root, o) {
         const it = store.item(id);
         const tone = badgeTone(it);
         const meta = [typeLabel(it.type, st), it.inferred ? 'inferred' : null, isUnverified(it) ? 'unverified' : null, it.status === 'contested' ? 'contested' : null].filter(Boolean).join(' · ');
-        return h('button', { type: 'button', class: `contrib tone-${tone}`, onclick: () => o.onSelectItem(id) },
+        return h('button', { type: 'button', class: `contrib tone-${tone}`, 'data-key': id, onclick: () => o.onSelectItem(id) },
           h('span', { class: 'c-body' },
             h('span', { class: `c-meta mono tone-${tone}` }, glyphFor(it, tone), h('span', {}, meta)),
-            h('span', { class: 'c-text' }, it.text)),
+            h('span', { class: 'c-text', dir: 'auto' }, it.text)),
           h('span', { class: `port c-port tone-${tone}${it.status === 'contested' ? ' hot' : ''}`, 'data-item-port': id }));
       };
       const renderEdgeCard = (id) => {
@@ -430,7 +632,7 @@ export function createChat(root, o) {
         const toText = store.item(it.to)?.text || it.to;
         const verb = VERB_LABEL[it.verb] || it.verb;
         const tone = it.status === 'contested' ? 'contested' : it.verb === 'rests_on' ? 'premise' : it.verb === 'evidence_for' ? 'context' : 'claim';
-        return h('button', { type: 'button', class: `contrib-link tone-${tone}`, onclick: () => o.onSelectItem(id) },
+        return h('button', { type: 'button', class: `contrib-link tone-${tone}`, 'data-key': id, onclick: () => o.onSelectItem(id) },
           h('span', { class: 'c-body' },
             h('span', { class: 'cl-end' }, truncate(fromText, 64)),
             h('span', { class: `cl-verb tone-${tone}` }, `↓ ${verb}`),
@@ -441,8 +643,8 @@ export function createChat(root, o) {
         nodeIds.length ? h('div', { class: 'contrib-list' }, nodeIds.map(renderNodeCard)) : null,
         edgeIds.length && linksShown ? h('div', { class: 'contrib-links' }, edgeIds.map(renderEdgeCard)) : null,
         h('div', { class: 'tools' },
-          contribs.length ? h('button', { type: 'button', class: 'btn-small', onclick: () => o.onShowOnMap(m.anchor || contribs[0]) }, 'Show on map') : null,
-          edgeIds.length ? h('button', { type: 'button', class: 'btn-small', 'aria-expanded': String(linksShown),
+          contribs.length ? h('button', { type: 'button', class: 'btn-small', 'data-key': 'map', onclick: () => o.onShowOnMap(m.anchor || contribs[0]) }, 'Show on map') : null,
+          edgeIds.length ? h('button', { type: 'button', class: 'btn-small', 'data-key': 'links', 'aria-expanded': String(linksShown),
             onclick: () => { if (openLinks.has(m.id)) openLinks.delete(m.id); else openLinks.add(m.id); render(new Set(['messages']), { preserveScroll: true }); } },
             linksShown ? `Hide links (${edgeIds.length})` : `Show links (${edgeIds.length})`) : null)));
     }
@@ -451,40 +653,61 @@ export function createChat(root, o) {
 
   function buildPerson(m) {
     const sel = (m.selection || []).filter((id) => store.item(id));
-    const onEdge = sel.some((id) => store.kindOf(id) === 'edge');
-    const who = m.author?.name || 'Participant';
-    const label = sel.length ? `${who} · on ${onEdge ? 'a link' : sel.length > 1 ? `${sel.length} items` : 'a node'}` : who;
-    return h('li', { class: `m-person${sel.length ? ' on-sel' : ''}${m._local ? ' is-local' : ''}`, 'data-msg': m.id, 'data-testid': 'person-message' },
-      h('span', { class: 'lbl mono' }, label),
-      h('div', { class: 'body' }, h('p', {}, m.text),
-        h('span', { class: `port${sel.length ? ' hot' : ' none'}`, 'data-port': m.id })));
+    const who = isMine(m) ? 'You' : m.author?.name || 'Participant';
+    const about = sel.length > 1 ? `${sel.length} items` : store.kindOf(sel[0]) === 'edge' ? 'a link' : 'an item';
+    const hot = objects(m);
+    return h('li', { class: `m-person${sel.length ? ' on-sel' : ''}${hot ? ' is-objection' : ''}${m._local ? ' is-local' : ''}`, 'data-msg': m.id, 'data-testid': 'person-message' },
+      h('span', { class: 'lbl mono' }, sel.length ? `${who} · on ${about}` : who),
+      h('div', { class: 'body' }, h('p', { dir: 'auto' }, m.text),
+        h('span', { class: `port${hot ? ' hot' : sel.length ? '' : ' none'}`, 'data-port': m.id })));
   }
 
   function buildOrchestrator(m) {
     const contribs = (m.contributions || []).filter((id) => store.item(id));
     const hasPort = contribs.length || (m.anchor && store.item(m.anchor)) || (m.selection || []).length;
     return h('li', { class: 'm-orch', 'data-msg': m.id, 'data-testid': 'orchestrator-message' },
-      h('div', { class: 'body' }, h('p', {}, m.text, m.state === 'streaming' ? h('span', { class: 'ellipsis' }, h('i'), h('i'), h('i')) : null),
+      h('span', { class: 'lbl mono' }, orchestratorLabel(m)),
+      h('div', { class: 'body' }, h('p', { dir: 'auto' }, m.text, m.state === 'streaming' ? h('span', { class: 'ellipsis' }, h('i'), h('i'), h('i')) : null),
         hasPort ? h('span', { class: 'port', 'data-port': m.id }) : null),
       actionButtons(m));
   }
 
-  /** Buttons a message offers (Compare, Keep…). Orchestrator and agent lines both carry them. */
+  /** What a message offers: suggestions, or the choice after a comparison. Orchestrator and agent lines both carry them. */
   function actionButtons(m) {
-    const acts = m.actions || [];
-    if (!acts.length) return null;
-    const loud = m.id === latestOffer();
-    return h('div', { class: 'actions' }, acts.map((a, i) => {
-      const key = `${m.id}:${i}`;
-      // A keep offer is spent once the branch is resolved, from anywhere.
-      const used = usedActions.has(key) || (a.kind === 'keep' && !!store.state.branches.get(a.params?.branch)?.resolved);
-      // An offer without a ready-made change names the assumption it would open.
-      const premise = a.kind === 'compare' && !a.params?.replacement && store.item(a.params?.target)?.text;
-      return h('button', { type: 'button', class: i === 0 && loud ? 'btn-primary' : 'btn-text', disabled: used,
-        'data-testid': `action-${a.kind}`, title: a.params?.target ? store.item(a.params.target)?.text : null,
-        onclick: () => { for (let j = 0; j < acts.length; j++) usedActions.add(`${m.id}:${j}`); o.onAction(m, a); render(new Set(['messages']), { preserveScroll: true }); } },
-      premise && a.label === 'Compare' ? `Change “${truncate(premise, 36)}”` : a.label);
-    }));
+    const acts = offers(m);
+    // On a phone the map is out of sight: the way to it comes first, once.
+    const toMap = o.narrow.matches && m.id === firstSummary()
+      ? h('button', { type: 'button', class: 'btn-primary', 'data-key': 'to-map', 'data-testid': 'to-map', onclick: () => o.onShowMap() }, `See the map · ${store.liveGraph().nodes.length} items`) : null;
+    if (!acts.length && !toMap) return null;
+    const kept = keptOf(m);
+    if (kept) return [h('p', { class: 'offer-note mono dim' }, KEPT[kept])];
+    const loud = m.id === latestOffer() && !toMap;
+    const first = acts[0]?.[0];
+    const choice = first?.kind === 'keep'; // look first, then choose
+    return [
+      h('div', { class: 'actions' },
+        toMap,
+        choice ? h('button', { type: 'button', class: loud ? 'btn-primary' : 'btn-text', 'data-key': 'open', 'data-testid': 'action-open-compare', onclick: () => o.onOpenCompare(first.params.branch) }, 'Open the comparison') : null,
+        acts.map(([a, key], i) => offerButton(m, a, key, i === 0 && loud && !choice))),
+      loud && EFFECT[first.kind] ? h('p', { class: 'offer-note mono dim' }, EFFECT[first.kind]) : null].filter(Boolean);
+  }
+
+  function offerButton(m, a, key, loud) {
+    const used = usedActions.has(key);
+    const target = a.params?.target;
+    const now = store.item(target)?.text;
+    const opensForm = a.kind === 'compare' && !a.params?.replacement;
+    const label = offerLabel(a, truncate(now, 40), [...store.state.nodes.values()].map((n) => n.text));
+    return h('button', { type: 'button', class: loud ? 'btn-primary' : 'btn-text', 'aria-disabled': used ? 'true' : null,
+      'data-key': key, 'data-target': target, 'data-testid': `action-${a.kind}`,
+      title: now ? (a.kind === 'compare' ? `Now assumed: ${now}` : EFFECT[a.kind]) : null,
+      onclick: () => {
+        if (used) return;
+        // A form that only opens asks for nothing yet. One choice between versions settles all three.
+        if (!opensForm) for (const [, k] of a.kind === 'keep' ? offers(m) : [[a, key]]) usedActions.add(k);
+        o.onAction(m, a);
+        render(new Set(['messages']), { preserveScroll: true });
+      } }, label);
   }
 
   // ---- for threads ------------------------------------------------------------------------------
@@ -525,8 +748,9 @@ export function createChat(root, o) {
         targets = focus ? [...new Set([anchor, ...contribs])] : anchor ? [anchor] : [];
         if (!targets.length && m.selection?.length) targets = m.selection.filter((id) => store.item(id));
       }
+      if (hoverMsg === m.id && hoverTarget && store.item(hoverTarget)) targets = [hoverTarget];
       if (!targets.length) continue;
-      const hot = m.role === 'person' || targets.some((id) => store.item(id)?.status === 'contested');
+      const hot = objects(m) || targets.some((id) => store.item(id)?.status === 'contested');
       out.push({ key: m.id, el, targets: targets.filter(Boolean), focus, hot });
     }
     return out;
@@ -545,12 +769,18 @@ export function createChat(root, o) {
   }
 
   function focusComposer() { input.focus(); }
+  /** A question brought along from another map, with its method: ready to send, or to put another way. */
+  function prefill(text) {
+    methodChosen = true;
+    setText(text);
+    input.focus();
+  }
   /** Put back a message the server refused: after others that came back, in front of anything typed since. */
   let returned = '';
   function restore(text) {
     const rest = returned && input.value.startsWith(returned) ? input.value.slice(returned.length) : input.value;
     returned = [returned && input.value.startsWith(returned) ? returned : '', text].filter(Boolean).join(' ');
-    input.value = [returned, rest.trim()].filter(Boolean).join(' ');
+    setText([returned, rest.trim()].filter(Boolean).join(' '));
   }
   /** The server refused what a message's button asked for: the buttons work again. */
   function reoffer(msgId) {
@@ -558,5 +788,7 @@ export function createChat(root, o) {
     render(new Set(['messages']), { preserveScroll: true });
   }
 
-  return { render, ports, scrollToMessage, focusComposer, restore, reoffer, announce, get ideaMsgId() { return ideaMsgId; } };
+  o.narrow.addEventListener('change', () => render(new Set(['messages'])));
+
+  return { render, ports, scrollToMessage, focusComposer, prefill, restore, reoffer, announce, get ideaMsgId() { return ideaMsgId; } };
 }

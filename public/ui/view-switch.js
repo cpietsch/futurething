@@ -1,5 +1,5 @@
 // Segmented "Graph | Helix" toggle in the top map toolbar, plus URL/localStorage persistence
-// and the one-line navigation hint that shows until the map has been moved once.
+// and the one-line hint: that items can be clicked, until one was; then how to move the map, until it was.
 import { h, clear } from './dom.js';
 import { local } from './storage.js';
 
@@ -9,7 +9,7 @@ export const VIEWS = [
 ];
 
 const KEY = 'ft-view';
-const HINT_KEY = 'ft-hint-done';
+const HINT_KEYS = { ask: 'ft-hint-ask-done', move: 'ft-hint-done' };
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const VIEW_ICONS = {
@@ -44,6 +44,9 @@ function makeViewSvg(name) {
 }
 
 const HINT_ICONS = {
+  ask: [
+    ['path', { d: 'M3.5 2.5l9.5 5-4 1.4-1.6 4z' }],
+  ],
   rotate: [
     ['path', { d: 'M13 6.3A5.2 5.2 0 0 0 3.6 5M3 9.7a5.2 5.2 0 0 0 9.4 1.3' }],
     ['path', { d: 'M3.2 2.5V5.2h2.7M12.8 13.5v-2.7h-2.7' }],
@@ -103,13 +106,14 @@ export function rememberView(mode) {
   if (u.href !== location.href) history.replaceState(history.state, '', u);
 }
 
-/** What moves the map in the current view, for a mouse or for fingers. */
-export function hintItemsFor(mode, axisKind, touch = false) {
+/** What there is to say first: that every item can be questioned; later what moves the map, for a mouse or for fingers. */
+export function hintItemsFor(mode, axisKind, touch = false, asked = true) {
+  if (!asked) return [{ icon: 'ask', label: touch ? 'Tap anything to question it' : 'Click anything to question it' }];
   const stages = axisKind === 'stages';
   if (touch) {
     return mode === 'graph'
       ? [{ icon: 'pan', label: 'Drag to pan' }, { icon: 'zoom', label: 'Pinch to zoom' }]
-      : [{ icon: 'rotate', label: 'Drag sideways to rotate' }, { icon: 'scroll', label: stages ? 'Up or down for the stages' : 'Up or down for time' }, { icon: 'zoom', label: 'Pinch to zoom' }];
+      : [{ icon: 'rotate', label: 'Drag to turn or move' }, { icon: 'zoom', label: 'Pinch to zoom' }];
   }
   return [
     mode === 'graph'
@@ -122,21 +126,24 @@ export function hintItemsFor(mode, axisKind, touch = false) {
   ];
 }
 
-const hintDone = () => { return local.get(HINT_KEY) === '1'; };
+const done = new Set(Object.keys(HINT_KEYS).filter((k) => local.get(HINT_KEYS[k]) === '1'));
 
-/** Render the navigation hint, or nothing for someone who has moved the map before. */
+/** Render the hint that is still of use, or nothing for someone who has done both before. */
 export function renderHint(el, mode, axisKind, { touch = false } = {}) {
-  if (!el) return;
-  el.hidden = hintDone();
+  el.hidden = done.has('ask') && done.has('move');
   clear(el);
-  for (const it of hintItemsFor(mode, axisKind, touch)) el.append(h('span', { class: 'hint-item' }, makeHintSvg(it.icon), it.label));
+  for (const it of hintItemsFor(mode, axisKind, touch, done.has('ask'))) el.append(h('span', { class: 'hint-item' }, makeHintSvg(it.icon), it.label));
 }
 
-/** The map has been moved: the hint has done its work, now and on later visits. */
-export function dismissHint(el) {
-  if (!el || el.hidden) return;
-  el.hidden = true;
-  local.set(HINT_KEY, '1');
+/**
+ * An item was opened ('ask') or the map moved ('move'): that hint has done its work, now and on later
+ * visits. True the first time.
+ */
+export function hintDone(what) {
+  if (done.has(what)) return false;
+  done.add(what);
+  local.set(HINT_KEYS[what], '1');
+  return true;
 }
 
 /**

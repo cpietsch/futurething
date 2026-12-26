@@ -15,7 +15,7 @@ import { methodOf, draftStatus } from '../shared/methods/index.js';
 import { AgentRun, agentAuthor, countLabel } from './agents.js';
 import { systemPrompt, userPrompt } from './prompts.js';
 import { serverMethod, DEFAULT_EXTRA } from './methods/index.js';
-import { FULL, runAction } from './actions.js';
+import { FULL, runAction, compareLabel } from './actions.js';
 
 const ORCH = agentAuthor('orchestrator');
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
@@ -59,8 +59,9 @@ export class Orchestrator {
     return message;
   }
 
-  say(text, { role = 'orchestrator', actions, round, contributions = [], anchor, selection } = {}) {
+  say(text, { role = 'orchestrator', task, actions, round, contributions = [], anchor, selection } = {}) {
     const m = { id: shortId('m'), role, author: role === 'system' ? { kind: 'agent', id: 'system', name: 'FutureThing' } : ORCH, text, contributions, at: nowIso(), state: 'done' };
+    if (task) m.task = task;
     if (actions?.length) m.actions = actions;
     if (round !== undefined) m.round = round;
     if (anchor) m.anchor = anchor;
@@ -85,12 +86,16 @@ export class Orchestrator {
     // A message about one link is a challenge to that link (concept: "Our local branch has a
     // sewing machine…"): mark it contested, let the Critic name the premise and offer Compare.
     // It does not set the whole map in motion, so the round in progress keeps going.
+    // A question about a link is not an objection to it: it gets an answer, and the link stays as it is.
     if (this.store.node('idea') && selection.length === 1 && this.store.edge(selection[0])) {
+      if (/[?？]\s*$/.test(text)) return runAction(this, { kind: 'comment', target: selection[0], params: { text, ask: true }, actor, clientId });
       return runAction(this, { kind: 'object', target: selection[0], params: { text, fromChat: true }, actor, clientId });
     }
     const round = this.nextRound();
     const msg = this.personMessage({ text, selection, actor, round, clientId });
     const isFirst = !this.store.node('idea');
+    // The first round of this map gave nothing, and the question is asked again: draft it from the start.
+    const isRetry = !isFirst && this.store.nodes.size === 1;
     if (isFirst) {
       this.metrics = { sentAt: Date.now(), firstContributionMs: null, firstDraftMs: null };
       this.emitMetrics();
@@ -98,7 +103,7 @@ export class Orchestrator {
       const axis = this.method.axis.kind === 'stages' ? { stage: 0 } : { year: this.store.settings.now };
       const r = this.store.apply({
         opId: `idea:${msg.id}`, actor, prompt: msg.id, round,
-        op: { type: 'add_node', node: { id: 'idea', type: 'idea', text: clip(text, 300), ...axis, author: actor } },
+        op: { type: 'add_node', node: { id: 'idea', type: 'idea', text: clip(text, 600), ...axis, author: actor } },
       });
       if (r.ok) { msg.contributions = ['idea']; msg.anchor = 'idea'; this.upsert(msg); }
       else this.emit(S2C.error, { message: r.error, clientId });
@@ -106,12 +111,12 @@ export class Orchestrator {
       this.armDraftDeadline();
     }
     if (this.store.settings.paused) {
-      this.say('Paused. Your message is saved; resume to let the agents respond.', { role: 'system', round });
+      this.say('Paused, so nobody answers this. Resume, then ask again.', { role: 'system', round });
       return msg;
     }
     // A new message is a change of focus: what the previous round was still doing is obsolete.
     this.cancelRound('superseded by a new message');
-    this.track(this.runRound({ round, question: text, focus: selection, prompt: msg.id, kind: isFirst ? 'first' : 'followup' }));
+    this.track(this.runRound({ round, question: text, focus: selection, prompt: msg.id, kind: isFirst || isRetry ? 'first' : 'followup' }));
     return msg;
   }
 
@@ -221,7 +226,7 @@ export class Orchestrator {
 
   async runRound({ round, question, focus = [], prompt, kind, extraIndex = 0 }) {
     const ctl = new AbortController();
-    const R = { round, ctl, question, focus, prompt, kind, extraIndex, created: [], causal: [], consequences: 0, counts: {}, done: new Set(), planned: new Set(), suggestions: [], frame: null };
+    const R = { round, ctl, question, focus, prompt, kind, extraIndex, created: [], causal: [], consequences: 0, counts: {}, done: new Set(), planned: new Set(), runs: [], suggestions: [], frame: null };
     this.current = R;
     const signal = ctl.signal;
     this.emit(S2C.round, { round, state: 'started', question, focus });
@@ -249,8 +254,10 @@ export class Orchestrator {
     for (const st of steps) R.planned.add(st.task);
     const tasks = steps.map((st) => this.runStep(st, R, common));
 
-    // The Critic: as soon as the first causal links exist; again on the last batch.
-    const critic = this.waitFor(R, () => R.causal.length > 0, 20000).then(async () => {
+    // The Critic: as soon as the first causal links exist; again on the last batch. Once every step is
+    // done no link can come any more: a round without one closes at once.
+    const settled = () => [...R.planned].every((t) => R.done.has(t));
+    const critic = this.waitFor(R, () => R.causal.length > 0 || settled(), 20000).then(async () => {
       if (signal.aborted || !R.causal.length) return;
       await this.sleep(this.options.criticDelayMs, signal);
       await this.critique(R, common);
@@ -305,6 +312,7 @@ export class Orchestrator {
     const extra = st.showFocus && shown.length ? [`FOCUS: ${shown.join(', ')}`] : [];
     const question = st.useFrame ? (R.frame || R.question) : R.question;
     const run = await this.runAgent({ ...common, focusIds, task: st.task, limit: st.limit, user: this.userFor({ question, focus: focusIds, limit: st.limit, task: ask, extra }) });
+    if (run) R.runs.push(run);
     if (st.task === 'orchestrator:frame' && run?.said) R.frame = run.said;
     R.done.add(st.task);
     R.wake?.();
@@ -372,6 +380,7 @@ export class Orchestrator {
   async closeRound(R) {
     this.emit(S2C.round, { round: R.round, state: 'closing', question: R.question });
     const ids = R.created.filter((id) => this.store.node(id));
+    if (!R.created.length && R.runs.length && R.runs.every((run) => run.message.state === 'error')) return this.closeUnanswered(R);
     const parts = { say: '', tension: '', next: '' };
     const suggestions = [];
     if (ids.length && !this.store.settings.paused) {
@@ -395,7 +404,7 @@ export class Orchestrator {
     const text = [parts.say, parts.tension && `Unresolved: ${parts.tension}`, parts.next].filter(Boolean).join(' ');
     const hbType = this.serverMethod.handback?.type;
     const highlight = hbType && ids.find((id) => this.store.node(id)?.type === hbType);
-    this.say(text, { round: R.round, actions, contributions: ids, anchor: highlight || ids[0] });
+    this.say(text, { round: R.round, task: 'orchestrator:summary', actions, contributions: ids, anchor: highlight || ids[0] });
     this.emit(S2C.round, { round: R.round, state: 'done', question: R.question, summary: text });
     if (this.current === R) this.current = null;
 
@@ -409,29 +418,39 @@ export class Orchestrator {
     }
   }
 
+  /** Every agent of the round failed: one sentence instead of a summary, and a way to ask once more. */
+  closeUnanswered(R) {
+    const text = R.kind === 'extra' ? 'The AI did not answer this time. The map stays as it was.' : 'The AI did not answer. Your question is kept.';
+    // "ask" is no server action: the browser sends the question once more.
+    const actions = R.kind === 'extra' ? [] : [{ kind: 'ask', label: 'Ask again', params: { text: R.question, selection: R.focus } }];
+    this.say(text, { round: R.round, actions });
+    this.emit(S2C.round, { round: R.round, state: 'done', question: R.question, summary: text });
+    if (this.current === R) this.current = null;
+  }
+
   /** Action buttons for the hand-back message, from the summary's suggestions with fallbacks. */
   buttons(suggestions, R) {
     const actions = [];
     const node = (id) => this.store.node(id);
     const cmp = suggestions.find((s) => s.kind === 'compare' && node(s.target)?.type === 'assumption' && live(node(s.target)) && node(s.target).branch === 'main');
-    if (cmp) actions.push({ kind: 'compare', label: clip(cmp.label || 'Compare', 48), params: { target: cmp.target, replacement: cmp.replacement || '' } });
+    if (cmp) actions.push({ kind: 'compare', label: compareLabel(this.store, cmp), params: { target: cmp.target, replacement: cmp.replacement || '' } });
     else {
-      const a = this.mostLeanedOn();
-      if (a) actions.push({ kind: 'compare', label: 'Compare', params: { target: a.id, replacement: '' } });
+      const a = this.mostLeanedOn(R.changed);
+      if (a) actions.push({ kind: 'compare', label: compareLabel(this.store, { target: a.id }), params: { target: a.id, replacement: '' } });
     }
-    // The method's next step on one of its own items (futures: Make tangible on a scenario;
+    // The method's next step on one of its own items (futures: a day in a scenario;
     // decision: a pre-mortem on an option; research: a test for a hypothesis).
     const hb = this.serverMethod.handback;
     if (hb) {
       const pick = suggestions.find((s) => s.kind === hb.kind && node(s.target)?.type === hb.type && live(node(s.target)));
       const id = pick?.target || R.created.find((x) => node(x)?.type === hb.type && live(node(x)));
-      if (id) actions.push({ kind: hb.kind, label: clip(pick?.label || hb.label(node(id)), 48), params: { target: id } });
+      if (id) actions.push({ kind: hb.kind, label: clip(pick?.label || hb.label(clip(node(id).text, 60)), 90), params: { target: id } });
     }
     return actions;
   }
 
-  /** The live main assumption the most links rest on (contested and inferred ones first). */
-  mostLeanedOn() {
+  /** The live main assumption the most links rest on (contested and inferred ones first), but not `except`. */
+  mostLeanedOn(except) {
     let best = null, bestScore = 0;
     const leaning = new Map(); // assumption -> links that name it
     for (const e of this.store.edges.values()) {
@@ -439,7 +458,7 @@ export class Orchestrator {
       for (const id of new Set([...(e.assumptions || []), ...(e.verb === 'rests_on' ? [e.to] : [])])) leaning.set(id, (leaning.get(id) || 0) + 1);
     }
     for (const n of this.store.nodes.values()) {
-      if (n.type !== 'assumption' || !live(n) || n.branch !== 'main') continue;
+      if (n.type !== 'assumption' || !live(n) || n.branch !== 'main' || n.id === except) continue;
       let score = leaning.get(n.id) || 0;
       if (n.status === 'contested') score += 3;
       if (n.inferred) score += 1;

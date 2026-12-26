@@ -53,7 +53,7 @@ export function settledMessages({ snapshot, messages }) {
 }
 
 /** The orchestrator hands a round back with a line of its own; the one with a task only frames the question. */
-const handsBack = (m) => m.role === 'orchestrator' && !m.task && !m._synthetic;
+const handsBack = (m) => m.role === 'orchestrator' && (!m.task || m.task === 'orchestrator:summary') && !m._synthetic;
 
 /** The first question of a kept map whose draft was never handed back, or null. */
 export function unfinishedDraft(messages) {

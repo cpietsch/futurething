@@ -4,17 +4,17 @@ import assert from 'node:assert/strict';
 import { isCausal, S2C } from '../shared/protocol.js';
 import { GraphStore } from '../server/graph.js';
 import { Orchestrator } from '../server/orchestrator.js';
+import { compareLabel } from '../server/actions.js';
 import { createMockLLM } from '../server/mock-llm.js';
 
 const IDEA = 'What if every neighbourhood had a library of things by 2040?';
 const ANA = { kind: 'person', id: 'p_ana', name: 'Ana' };
 
-function setup({ mode = 'workshop', speed = 0.25, scripts, options } = {}) {
+function setup({ mode = 'workshop', speed = 0.25, scripts, options, llm = createMockLLM({ speed, scripts }) } = {}) {
   const store = new GraphStore({ session: 's_test', settings: { mode } });
   const events = [];
   const t0 = Date.now();
   const emit = (t, p) => events.push({ t, p: structuredClone(p), at: Date.now() - t0 });
-  const llm = createMockLLM({ speed, scripts });
   const o = new Orchestrator({ store, llm, emit, log: { warn() {}, error: console.error, info() {} }, options: { scenariosAfterMs: 1500, criticDelayMs: 100, ...options } });
   return { store, o, events, of: (t) => events.filter((e) => e.t === t).map((e) => e.p) };
 }
@@ -77,6 +77,8 @@ test('a full first round produces a valid graph where every causal edge names it
   const close = o.messages.filter((m) => m.role === 'orchestrator').at(-1);
   assert.ok(close.actions.some((a) => a.kind === 'compare' && a.params.target && a.params.replacement));
   assert.ok(close.actions.some((a) => a.kind === 'tangible' && store.node(a.params.target).type === 'scenario'));
+  assert.ok(close.actions.every((a) => /^(What if .+\?|Show a day in “.+”)$/.test(a.label)), `each button says what it does: ${close.actions.map((a) => a.label).join(' | ')}`);
+  assert.equal(close.task, 'orchestrator:summary');
   assert.ok(of(S2C.round).some((r) => r.state === 'done'));
   assert.ok(of(S2C.agent).some((a) => a.agent === 'scout' && a.state === 'writing'));
   // Messages are streamed as upserts of the same id.
@@ -167,6 +169,11 @@ test('compare walks the graph, regenerates only review + fails on a branch, and 
   assert.equal(store.node(a.id).status, 'superseded');
   assert.ok(regen.every((n) => store.node(n.id).branch === 'main'));
   assert.ok(store.node(a.id), 'nothing is deleted');
+  // The decision is not a dead end: the next assumption is offered, not the one just settled.
+  const next = o.messages.at(-1).actions;
+  assert.equal(next.length, 1);
+  assert.equal(next[0].kind, 'compare');
+  assert.notEqual(next[0].params.target, a.id);
 });
 
 test('pausing mid-compare ends the rewriting but leaves the comparison ready to decide', async () => {
@@ -367,4 +374,63 @@ test('a chat message about one link challenges that link: contested, the Critic 
   await o.idle();
   const b = [...store.branches.values()].at(-1);
   assert.equal(b.changed, premise);
+});
+
+test('a question about one link is answered, not taken as an objection', async () => {
+  const { store, o } = setup({ speed: 0.1 });
+  await o.send({ text: IDEA, actor: ANA });
+  await o.idle();
+  const link = [...store.edges.values()].find((e) => liveMain(e) && e.from === 'idea' && isCausal(e.verb));
+  await o.send({ text: 'Who would pay for that?', selection: [link.id], actor: ANA });
+  await o.idle();
+  assert.notEqual(store.edge(link.id).status, 'contested');
+  assert.ok(!store.edge(link.id).objections?.length);
+  const at = o.messages.findIndex((m) => m.text === 'Who would pay for that?');
+  assert.deepEqual(o.messages[at].selection, [link.id]);
+  assert.ok(o.messages.slice(at + 1).some((m) => m.role === 'agent' && m.text), 'an agent answers');
+});
+
+test('when every agent fails, one sentence says so, and asking again drafts the map from the start', async () => {
+  const mock = createMockLLM({ speed: 0.1 });
+  let down = true;
+  const llm = { streamLines: (args) => (down ? Promise.resolve({ error: 'down', text: '' }) : mock.streamLines(args)) };
+  const { store, o, of } = setup({ llm });
+  const sent = Date.now();
+  await o.send({ text: IDEA, actor: ANA });
+  await o.idle();
+  assert.ok(Date.now() - sent < 5000, 'said as soon as it is known, without waiting for links to check');
+  const last = o.messages.at(-1);
+  assert.match(last.text, /^The AI did not answer\. Your question is kept\.$/);
+  assert.deepEqual(last.actions.map((a) => [a.kind, a.label, a.params.text]), [['ask', 'Ask again', IDEA]]);
+  assert.equal(of(S2C.round).at(-1).state, 'done');
+
+  down = false;
+  await o.send({ text: IDEA, actor: ANA });
+  await o.idle();
+  const scenario = [...store.nodes.values()].find((n) => n.type === 'scenario');
+  assert.ok(scenario, 'the first draft, not a short follow-up round');
+
+  down = true;
+  await o.send({ text: 'Who runs this one?', selection: [scenario.id], actor: ANA });
+  await o.idle();
+  assert.deepEqual(o.messages.at(-1).actions[0].params, { text: 'Who runs this one?', selection: [scenario.id] }, 'asked again about the same item');
+});
+
+test('a long question is stored whole', async () => {
+  const { store, o } = setup({ speed: 0.1 });
+  const long = `${'What if every street shared one van, one ladder and one freezer '.repeat(9).trim()}?`;
+  assert.ok(long.length > 550 && long.length <= 600);
+  await o.send({ text: long, actor: ANA });
+  assert.equal(store.node('idea').text, long);
+  o.pause(ANA);
+  await o.idle();
+});
+
+test('a Compare button asks the model’s question, else the change itself, else names the assumption', () => {
+  const { store } = setup();
+  store.apply({ opId: 'a1', actor: ANA, op: { type: 'add_node', node: { id: 'n_a', type: 'assumption', text: 'Someone is at home on weekdays', author: ANA } } });
+  const label = (s) => compareLabel(store, { target: 'n_a', ...s });
+  assert.equal(label({ label: 'What if borrowing costs more?', replacement: 'x' }), 'What if borrowing costs more?');
+  assert.equal(label({ label: 'Compare: empty homes', replacement: 'The homes are empty on weekdays' }), 'What if the homes are empty on weekdays?');
+  assert.equal(label({}), 'Change “Someone is at home on weekdays”');
 });

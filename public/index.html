@@ -80,6 +80,7 @@
         <a class="btn-ghost mono new-session" href="/" title="Start a new empty session" data-testid="new-session">New</a>
       </span>
     </header>
+    <div class="method-offer" role="group" aria-label="New map with another method" data-testid="method-offer" hidden></div>
 
     <div class="chat-scroll" data-testid="chat-scroll" tabindex="-1">
       <p class="opening-note mono dim">Opening the map…</p>
@@ -87,7 +88,8 @@
       <!-- the texts of WELCOME_COPY.futures in chat.js, which takes over from here -->
       <div class="welcome" data-testid="welcome">
         <h1 class="welcome-title">Turn one question into a map of possible futures.</h1>
-        <p class="welcome-sub">Agents draft consequences, assumptions, and scenarios while you challenge links and compare alternatives.</p>
+        <p class="welcome-sub">Several AI agents sketch what could follow from it, and what each step takes for granted. Click whatever you doubt and change it.</p>
+        <div class="welcome-meta"><button type="button" class="btn-small welcome-tour" data-testid="welcome-tour">Take a quick tour</button></div>
         <div class="welcome-starters" role="group" aria-label="Example prompts">
           <button type="button" class="starter-btn" data-testid="starter-prompt"><span class="starter-text">What if every neighbourhood had a library of things by 2040?</span><span class="starter-arrow" aria-hidden="true">→</span></button>
           <button type="button" class="starter-btn" data-testid="starter-prompt"><span class="starter-text">What if remote work cut city office space in half by 2035?</span><span class="starter-arrow" aria-hidden="true">→</span></button>
@@ -95,7 +97,7 @@
         </div>
       </div>
       <div class="idea" data-testid="idea" hidden>
-        <p class="idea-text"></p>
+        <h1 class="idea-text" dir="auto"></h1>
         <span class="port" data-port="idea"></span>
       </div>
       <ol class="messages" data-testid="messages" aria-label="Messages"></ol>
@@ -103,12 +105,15 @@
 
     <div class="composer-wrap">
       <button type="button" class="new-below mono" data-testid="new-below" hidden>New below ↓</button>
-      <div class="agents-line mono dim" data-testid="agents-line" aria-hidden="true"></div>
+      <div class="status mono" aria-hidden="true">
+        <span class="agents-line" data-testid="agents-line"></span>
+        <span class="count-left dim" data-testid="count-left"></span>
+      </div>
       <ul class="chips" data-testid="chips" aria-label="Selected items for the next message"></ul>
       <form class="composer" data-testid="composer" autocomplete="off">
         <label class="composer-field">
           <span class="sr-only">Message</span>
-          <input type="text" placeholder="What if…?" data-testid="composer-input" maxlength="600">
+          <textarea rows="1" placeholder="What if…?" dir="auto" enterkeyhint="send" data-testid="composer-input" maxlength="600"></textarea>
         </label>
         <button type="submit" class="send" aria-label="Send" data-testid="send">
           <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h12M10 4l5 5-5 5"/></svg>
@@ -116,9 +121,13 @@
       </form>
       <div class="setup" data-testid="setup">
         <div class="method-picker" role="radiogroup" aria-label="Method" data-testid="method-picker"></div>
-        <label class="mono dim horizon-wrap">Horizon
-          <select name="horizon" data-testid="horizon"></select>
-        </label>
+        <div class="setup-more">
+          <span class="method-note" data-testid="method-note"></span>
+          <label class="mono dim horizon-wrap">Horizon
+            <select name="horizon" data-testid="horizon"></select>
+          </label>
+        </div>
+        <p class="where-note dim" data-testid="where-note"></p>
       </div>
     </div>
   </section>

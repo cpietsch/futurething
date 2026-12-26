@@ -6,7 +6,7 @@
 export default {
   id: 'futures',
   name: 'Futures',
-  tagline: 'Explore possible futures of an idea',
+  tagline: 'Explore possible futures',
   description: 'Start from a "What if…?" and map signals of change, chains of consequences and contrasting scenarios on a time axis from today to a horizon, then work back to something you could try next week. The map makes no forecast: every claim names the conditions it rests on.',
   seedPrompt: 'What if…?',
   axis: { kind: 'time', label: 'Time' },
