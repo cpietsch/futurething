@@ -8,19 +8,20 @@ import {
   NODE_TYPES, VERBS, isCausal, STATUSES, BANDS, SOURCE_STATES, INTENTS, MODES, DEFAULT_SETTINGS, shortId,
 } from '../shared/protocol.js';
 import { METHODS, methodOf, phaseIds, preferable, typeInfo } from '../shared/methods/index.js';
+import { STUDIO, STUDIO_LIMITS, cleanStudio } from '../shared/methods/studio.js';
 import { walk } from './compare.js';
 import { LIMITS, isAgentId, isHttpUrl, isId, isMethod, isYearSetting } from './validate.js';
 
 // NODE_TYPES is the union of every method pack's types: a node made under one method stays valid
 // (and editable) after the session switches to another.
 const NODE_PATCH = ['text', 'detail', 'year', 'stage', 'band', 'bandReason', 'status', 'inferred', 'source'];
-const MAX_STAGE = Math.max(...Object.values(METHODS).map((m) => (m.axis.stops || []).length)) - 1;
+const MAX_STAGE = Math.max(STUDIO_LIMITS.stages, ...Object.values(METHODS).map((m) => (m.axis.stops || []).length)) - 1;
 const EDGE_PATCH = ['because', 'verb', 'assumptions', 'evidence', 'status'];
 // What a new record may carry; anything else a client adds is dropped, not stored.
 const NODE_KEYS = ['id', 'type', ...NODE_PATCH, 'author', 'branch', 'prompt'];
 const EDGE_KEYS = ['id', 'from', 'to', ...EDGE_PATCH, 'author', 'branch', 'prompt'];
 const SOURCE_KEYS = ['publisher', 'url', 'location', 'passage', 'observed', 'retrieved', 'state'];
-const SETTINGS_KEYS = Object.keys(DEFAULT_SETTINGS);
+const SETTINGS_KEYS = [...Object.keys(DEFAULT_SETTINGS), 'studio'];
 // The same for the op around it.
 const OP_KEYS = {
   add_node: ['node'], add_edge: ['edge'], update_node: ['id', 'patch', 'baseVersion'], update_edge: ['id', 'patch', 'baseVersion'],
@@ -497,7 +498,12 @@ export const HANDLERS = {
       if ('method' in p && !isMethod(p.method)) return fail('invalid', `method must be one of ${Object.keys(METHODS).join(', ')}`);
       // The phase belongs to the method. Switching method without naming a phase moves to the new
       // method's first phase when the current one does not exist there (normalised into the op).
-      const method = methodOf(p.method ?? store.settings.method);
+      if ('studio' in p || p.method === STUDIO) {
+        if ((p.method ?? store.settings.method) !== STUDIO) return fail('invalid', 'only the method "studio" brings its own description');
+        p.studio = cleanStudio(p.studio ?? store.settings.studio);
+        if (!p.studio) return fail('invalid', 'This method is not complete. Finish it in the Studio.');
+      }
+      const method = methodOf({ ...store.settings, ...p });
       const phases = phaseIds(method);
       if ('phase' in p && !phases.includes(p.phase)) return fail('invalid', `phase must be one of ${phases.join(', ')}`);
       if ('method' in p && !('phase' in p) && !phases.includes(store.settings.phase)) p.phase = phases[0];
@@ -515,6 +521,7 @@ export const HANDLERS = {
     },
     run(store, env) {
       Object.assign(store.settings, clone(env.op.patch));
+      if (store.settings.method !== STUDIO) delete store.settings.studio;
       return fx(store, { settings: true });
     },
   },

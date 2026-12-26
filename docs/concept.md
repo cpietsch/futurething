@@ -318,6 +318,8 @@ Compare parallel agents with a single agent using the same model, tasks, sources
 
 A method is a small, declarative pack. It declares an id, a name and a one-line purpose; the axis; names for the two strands; its types, each with a family and display names; phases with a short hint each; perspectives, each with a model tier and a limit on new items; actions; the first-draft requirements; and six example questions from different fields. It changes nothing in how the graph is stored, how operations are checked, how Compare walks the graph or how the map is drawn.
 
+People can make a smaller kind of method themselves, in the **Studio**: they name the stages and describe each perspective in a sentence. It uses the item types that exist already, under names of its own. A method that proves itself there is a good candidate for a pack.
+
 A new method has to pass the same tests as the existing ones. Do agents name the right conditions? Can a person find the premise to dispute? Does Compare still sort the claims correctly? No prompt, example or default may assume one topic. A retrospective or a policy appraisal could be the next methods to try.
 
 ## Design precedents

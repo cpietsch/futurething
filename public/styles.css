@@ -464,6 +464,10 @@ select option { background: var(--surface); color: var(--ink); }
   transition: background-color .15s var(--ease), color .15s var(--ease), box-shadow .15s var(--ease);
 }
 .method-picker button, .view-switch button { gap: 6px; }
+.method-picker:has([data-method="studio"]:not([hidden])) button { padding: 0 8px; } /* four fit beside the map without their signs */
+.method-picker:has([data-method="studio"]:not([hidden])) svg { display: none; }
+.make-own { color: var(--soft); font: 500 12px/1.4 var(--mono); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; padding: 4px 0; }
+.make-own:hover { color: var(--ink); text-decoration-color: var(--ink); }
 .method-picker button:hover, .view-switch button:hover { color: var(--soft); }
 .method-picker button[aria-checked="true"],
 .view-switch button[aria-checked="true"] {

@@ -19,6 +19,7 @@
 //   defaults  { horizon? }
 
 import { PACKS } from './packs.js';
+import { STUDIO, studioPack } from './studio.js';
 import { isCausal, familyOf } from '../protocol.js';
 
 export const METHODS = Object.fromEntries(PACKS.map((m) => [m.id, m]));
@@ -28,12 +29,14 @@ export const CORE_PERSPECTIVES = ['scout', 'systems', 'critic'];
 export const CORE_ACTIONS = ['expand', 'critique', 'object', 'compare', 'keep', 'connect', 'comment', 'prefer'];
 
 /**
- * The method pack for a settings object, a method id or a pack. Unknown or missing -> futures.
+ * The method pack for a settings object, a method id or a pack. Unknown or missing -> futures. A method
+ * made in the Studio is in the settings themselves: its id alone only names a plain one.
  * @param {string | { method?: string } | object} [settingsOrId]
  */
 export function methodOf(settingsOrId) {
   if (settingsOrId && typeof settingsOrId === 'object' && settingsOrId.types && settingsOrId.axis) return settingsOrId;
   const id = typeof settingsOrId === 'string' ? settingsOrId : settingsOrId?.method;
+  if (id === STUDIO) return studioPack(settingsOrId.studio);
   return Object.hasOwn(METHODS, id ?? '') ? METHODS[id] : METHODS[DEFAULT_METHOD];
 }
 

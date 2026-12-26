@@ -36,33 +36,41 @@ const through = (bytes, stream) => new Blob([bytes]).stream().pipeThrough(stream
 
 export const canPack = () => typeof CompressionStream === 'function';
 
-/** @param {{ snapshot: object, messages: object[] }} map  @returns {Promise<string | null>} what stands behind the #; null when the map is too large for a link */
-export async function packMap(map) {
-  const json = new TextEncoder().encode(shorten(cleanMap(map)));
-  const packed = new Uint8Array(await new Response(through(json, new CompressionStream('deflate'))).arrayBuffer());
+/** Text as `<version>=<base64url of deflated text>`, or null when it is over `most` bytes or too long for a link. */
+export async function packText(version, text, most = LIMITS.body) {
+  const bytes = new TextEncoder().encode(text);
+  const packed = new Uint8Array(await new Response(through(bytes, new CompressionStream('deflate'))).arrayBuffer());
   let raw = '';
   for (let i = 0; i < packed.length; i += 8192) raw += String.fromCharCode(...packed.subarray(i, i + 8192));
-  const link = `${VERSION}=${btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
-  return json.length > LIMITS.body || link.length > MAX_LINK ? null : link;
+  const link = `${version}=${btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+  return bytes.length > most || link.length > MAX_LINK ? null : link;
 }
 
-/** The map in a link, or null when the link is cut off, damaged, too large or of another kind. */
-export async function unpackMap(link) {
-  const code = link.length <= MAX_LINK && link.match(new RegExp(`^${VERSION}=([\\w-]+)`))?.[1]; // a chat app may have added a full stop
+/** The text in such a link, or null when it is cut off, damaged, over `most` bytes or of another version. */
+export async function unpackText(version, link, most = LIMITS.body) {
+  const code = link.length <= MAX_LINK && link.match(new RegExp(`^${version}=([\\w-]+)`))?.[1]; // a chat app may have added a full stop
   if (!code) return null;
   try {
     const packed = Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
     const reader = through(packed, new DecompressionStream('deflate')).getReader();
     const decoder = new TextDecoder();
-    let json = '';
+    let text = '';
     for (let size = 0; ;) {
       const { done, value } = await reader.read();
-      if (done) return cleanMap(JSON.parse(json + decoder.decode()));
+      if (done) return text + decoder.decode();
       size += value.length;
-      if (size > LIMITS.body) { reader.cancel(); return null; } // no map is that large: a small link must not fill the memory
-      json += decoder.decode(value, { stream: true });
+      if (size > most) { reader.cancel(); return null; } // a small link must not fill the memory
+      text += decoder.decode(value, { stream: true });
     }
   } catch { return null; }
+}
+
+/** @param {{ snapshot: object, messages: object[] }} map  @returns {Promise<string | null>} what stands behind the #; null when the map is too large for a link */
+export const packMap = (map) => packText(VERSION, shorten(cleanMap(map)));
+
+/** The map in a link, or null when the link is cut off, damaged, too large or of another kind. */
+export async function unpackMap(link) {
+  try { return cleanMap(JSON.parse(await unpackText(VERSION, link))); } catch { return null; }
 }
 
 const isLink = (hash) => /^#m\d+=/.test(hash);

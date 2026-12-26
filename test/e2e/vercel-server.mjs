@@ -29,7 +29,7 @@ export async function serveVercel(env = {}) {
     const { pathname } = new URL(req.url, 'http://x');
     if (api[pathname]) { req.headers['x-vercel-forwarded-for'] = '203.0.113.5'; api[pathname](req, res); return; }
     if (pathname === '/_vercel/insights/script.js') { res.writeHead(200, { 'content-type': TYPES['.js'] }); res.end(INSIGHTS); return; }
-    const file = path.join(ROOT, 'dist', pathname === '/' ? 'index.html' : pathname);
+    const file = path.join(ROOT, 'dist', pathname === '/' ? 'index.html' : /^\/studio\/?$/.test(pathname) ? 'studio/index.html' : pathname);
     fs.readFile(file, (err, data) => { res.writeHead(err ? 404 : 200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' }); res.end(data); });
   });
   await new Promise((r) => server.listen(0, r));

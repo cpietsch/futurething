@@ -2,11 +2,13 @@
 // the layered graph view (through its public API only).
 import { C2S, S2C, PHASES, AGENTS } from '/shared/protocol.js';
 import { METHODS, methodOf, axisTicks, phaseIds } from '/shared/methods/index.js';
+import { STUDIO, cleanStudio } from '/shared/methods/studio.js';
 import { createStore } from './store.js';
 import { connect, sessionFromUrl } from './ws.js';
 import { stoppedQuestion } from './settle.js';
 import { takeLink } from './share.js';
 import { copyMap, loadMap } from './saved.js';
+import { readyMethods } from './own-methods.js';
 import { createChat } from './chat.js';
 import { createThreads } from './threads.js';
 import { createInspector } from './inspector.js';
@@ -35,7 +37,8 @@ const connEl = $('.conn');
 const params = new URLSearchParams(location.search);
 const pageTitle = document.title;
 const PANE = 'ft-pane';        // the pane the next page opens on, on a phone
-const ASK = 'ft-ask';             // a question on its way to a new map: { method, text }
+const ASK = 'ft-ask';             // a question on its way to a new map: { method, studio?, text, send? }
+const STUDIO_OPEN = 'ft-studio-open'; // a method on its way to the Studio: { spec }
 const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const narrowQuery = matchMedia('(max-width: 860px)');   // one pane at a time: Chat | Map
 const touchQuery = matchMedia('(pointer: coarse)');
@@ -178,8 +181,11 @@ function beginEmpty() {
   try { ask = JSON.parse(tab.get(ASK)); } catch { /* not ours */ }
   tab.remove(ASK);
   const method = ask?.method || params.get('method');
-  if (Object.hasOwn(METHODS, method) && store.state.settings.method !== method) settings({ method });
-  if (ask?.text) chat.prefill(ask.text);
+  const studio = method === STUDIO ? cleanStudio(ask?.studio) : null;
+  if (studio) settings({ method, studio });
+  else if (Object.hasOwn(METHODS, method) && store.state.settings.method !== method) settings({ method });
+  if (ask?.text && ask.send) sendText(ask.text); // Try it, in the Studio
+  else if (ask?.text) chat.prefill(ask.text);
   else if (!touchQuery.matches) chat.focusComposer();
 }
 
@@ -267,7 +273,7 @@ function op(o, done) {
 function settings(patch) {
   const local = { ...patch };
   if (local.method && !local.phase) {
-    const phases = phaseIds(local.method);
+    const phases = phaseIds(local);
     if (!phases.includes(store.state.settings.phase)) local.phase = phases[0];
   }
   store.setSettingsLocal(local); // optimistic; the server's set_settings op confirms
@@ -276,7 +282,7 @@ function settings(patch) {
 
 // ---- chat -------------------------------------------------------------------------------------------
 const chat = createChat($('.chat'), {
-  store, keepsMaps, narrow: narrowQuery,
+  store, keepsMaps, narrow: narrowQuery, ownMethods: readyMethods,
   onSend: sendText,
   onAction: (m, a) => {
     if (a.kind === 'share') { chat.reoffer(m.id); shareBtn.click(); return; }
@@ -293,7 +299,8 @@ const chat = createChat($('.chat'), {
     }
     action(a.kind, target ?? (m.selection?.length ? (m.selection.length === 1 ? m.selection[0] : m.selection) : undefined), { ...p, message: m.id });
   },
-  onNewMap: (method) => { tab.set(ASK, JSON.stringify({ method, text: question() })); location.href = '/'; },
+  onNewMap: (pick) => { tab.set(ASK, JSON.stringify({ ...pick, text: question() })); location.href = '/'; },
+  onStudio: (spec) => { if (spec) tab.set(STUDIO_OPEN, JSON.stringify({ spec })); location.href = '/studio/'; },
   onFocusMessage: (id) => store.setFocusMessage(id),
   onShowMap: () => { showPane('map'); if (byKeyboard) graph?.focusItem('idea'); },
   onShowOnMap: (id) => { showPane('map'); if (graph) graph.frame(id); else select([id]); },
@@ -785,8 +792,8 @@ store.subscribe((changes) => {
 function renderSettings() {
   const st = store.state.settings;
   const m = methodOf(st);
-  if (renderedMethod !== m.id) {
-    renderedMethod = m.id;
+  if (renderedMethod !== m) {
+    renderedMethod = m;
     if (mapEmptyLabel) mapEmptyLabel.textContent = axisTicks(st, m)[0]?.label || 'Now';
     updateHint();
   }

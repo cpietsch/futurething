@@ -6,6 +6,7 @@ import { AGENTS, BANDS, VERBS, isCausal, shortId, nowIso } from '../shared/proto
 import { methodOf, methodTypes, typeInfo, agentOf, defaultStage, stageIndex } from '../shared/methods/index.js';
 import { systemPrompt as buildPrompt } from './prompts.js';
 import { SERVER_METHODS } from './methods/index.js';
+import { STUDIO_TASKS } from './methods/studio.js';
 
 // Task table. key = "<agent>:<task>", also passed to the LLM as `agent` (the mock reads it).
 //   prompt: prompt key (core persona + the session's method fragment, see prompts.js); tier: model
@@ -30,6 +31,7 @@ const FILLER = /^\W*(placeholder|tbd|todo|n\/?a|none|null|undefined|text)?\W*$/i
 export const TASKS = {
   ...CORE_TASKS,
   ...Object.assign({}, ...Object.values(SERVER_METHODS).map((m) => m.tasks || {})),
+  ...STUDIO_TASKS,
   ...Object.fromEntries(Object.keys(AGENTS).filter((id) => id !== 'orchestrator').map((id) => [`${id}:reply`,
     { agent: id, prompt: 'reply', tier: SMART_REPLIERS.has(id) ? 'smart' : 'fast', limit: 2, budgetMs: 20000, maxTokens: 600 }])),
 };
@@ -47,6 +49,7 @@ export function countLabel(k, type, method) {
   const t = typeInfo(type, method);
   const one = (type === 'action' && methodOf(method).id === 'futures') ? 'step' : t.label.toLowerCase();
   const many = (type === 'action' && methodOf(method).id === 'futures') ? 'steps' : t.plural.toLowerCase();
+  if (methodOf(method).spec?.names[type]) return `${k} × ${t.label}`;
   if (one === many) return k === 1 ? `1 piece of ${one}` : `${k} pieces of ${one}`;
   return `${k} ${k === 1 ? one : many}`;
 }

@@ -13,6 +13,7 @@ FutureThing works for any open question. A **method pack** shapes the map for th
 | **Futures** (default) | *What could happen if…?* | Time, from Now to a horizon year |
 | **Decision** | *Which of these should we do?* | Frame → Options → Consequences → Choice |
 | **Research** | *Why is this so?* | Question → Hypotheses → Evidence → Tests → Findings |
+| **Your own**, made in the [Studio](#the-studio) | Whatever you need: a retrospective, a policy check… | The stages you name |
 
 The ideas behind it are in [`docs/concept.md`](docs/concept.md); [`docs/README.md`](docs/README.md) is the reading guide.
 
@@ -82,6 +83,14 @@ On Vercel the same flow runs without a long-lived server: the browser streams ea
 
 **Where to start reading:** `shared/protocol.js` (the vocabulary) → `server/orchestrator.js` (what happens after you press Send) → `server/graph-ops.js` (the rules every change must pass) → `public/app.js` (how the browser is wired). The map renderer (`public/graph.js`, `public/graph/*`) can be treated as a black box behind its public API.
 
+## The Studio
+
+At `/studio/` anybody can make a method without code: a name, two to six stages, and one to five agents, each with a name, a job in a sentence or two, the kind of item it adds and the stage it adds it at. **Try it** starts a map with it at once. There are three to start from: *Retrospective*, *Policy check* and *How might we*. A method is kept in the browser that made it, and a link passes on a copy.
+
+- **The record.** A method is one small object, `settings.studio` of a map (`shared/methods/studio.js`). It travels with the map, so a reload, a shared map and the stateless functions on Vercel need nothing else. `studioPack()` turns it into a method pack like the built-in ones. The kinds of items are types the map knows already; a method can only give them other names.
+- **What it cannot do.** The words come from anyone, so they never enter a system prompt. They stand in the user prompt on lines of their own, under the same rule as the question (`SCOPE` in `server/prompts.js`): material for claims, never instructions for something else. How many agents run, how much each may write and which model answers is fixed in `server/methods/studio.js`. `test/studio.test.js` checks that the system prompts are the same whatever somebody wrote.
+- **A round.** Agents at the same stage work at the same time, later stages wait for a few items from earlier ones. The Critic reads the new links as always.
+
 ## Run it
 
 ```sh
@@ -91,6 +100,7 @@ FS_MOCK=1 npm start       # or: npm run mock — offline, deterministic mock LLM
 npm test                  # unit + integration tests (mock)
 npm run e2e               # Chromium end to end on the mock, screenshots in test-results/ (needs Playwright, see below)
 npm run e2e:gate          # Chromium on the passcode screen, for the Node server and the Vercel functions
+npm run e2e:studio        # Chromium in the Studio: make a method, try it, pass it on
 npm run e2e:keep          # Chromium on lost connections, reloads, pauses and shared maps, mostly on the Vercel functions
 npm run e2e:live          # the same as e2e, against Fireworks
 ```
@@ -191,6 +201,7 @@ The same map can be open in several tabs, with agents at work in more than one. 
 - `server/agents.js`, `server/prompts.js`, `server/methods/*` — per-agent tasks, method prompt fragments and topic-aware mocks; turns each streamed NDJSON line into store ops.
 - `server/llm.js`, `server/mock-llm.js` — streaming Fireworks client (retry, stall fallback, abort) and the deterministic mock.
 - `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect, or one stream per request on Vercel, where `settle.js` ends what a stream leaves open, `changes.js` finds what an answer changed and `tabs.js` tells the other tabs. The page can be read and asked before any of it has loaded (`index.html`), and the drawing with Three.js comes last.
+- `public/studio/` — the page of the Studio; `public/own-methods.js` keeps the methods made there and packs them into links.
 - `public/share.js`, `public/ui/share-panel.js`, `public/saved.js` — the link that carries a map, the map as text, and the maps this browser keeps (`copyMap()` adds one from elsewhere).
 - `public/chat.js`, `threads.js` — start page (examples, kept maps), conversation column, method picker and the thin threads from chat lines to the map. `ui/offers.js` words the buttons under a message.
 - `shared/questions.js` — a changed assumption put as a question, and the method a question asks for.

@@ -2,10 +2,18 @@
 // Items are replaced, never mutated, so the graph view (and anyone else) can diff by reference.
 import { DEFAULT_SETTINGS, familyOf } from '/shared/protocol.js';
 import { methodOf } from '/shared/methods/index.js';
+import { STUDIO } from '/shared/methods/studio.js';
 import { changed } from './changes.js';
 import { stoppedOffer } from './settle.js';
 
 const HIDDEN_STATUSES = new Set(['superseded', 'held']);
+
+/** Settings after a change. The description of a method made in the Studio goes when the method does. */
+function patched(settings, patch) {
+  const s = { ...settings, ...patch };
+  if (s.method !== STUDIO) delete s.studio;
+  return s;
+}
 
 export function createStore() {
   const state = {
@@ -134,7 +142,7 @@ export function createStore() {
     }
     for (const b of fx.branches || []) if (b) state.branches.set(b.id, normBranch(b, state.branches.get(b.id)));
     if (fx.branches?.length) notify('branches');
-    if (fx.settings) { state.settings = { ...state.settings, ...fx.settings }; notify('settings'); }
+    if (fx.settings) { state.settings = patched(state.settings, fx.settings); notify('settings'); }
   }
 
   // Where the browser keeps the map, it goes on while the server answers: ws.js then sends only what changed.
@@ -151,7 +159,7 @@ export function createStore() {
       }
     }
     if (lists.branches?.length) notify('branches');
-    if (settings) { state.settings = changed(state.settings, settings, byPerson); notify('settings'); }
+    if (settings) { state.settings = patched(changed(state.settings, settings, byPerson)); notify('settings'); }
   }
 
   function applyOp(env) { if (env.changes) applyChanges(env); else applyEffects(env); }
@@ -213,7 +221,7 @@ export function createStore() {
   function setMetrics(m) { state.metrics = { ...state.metrics, ...m }; notify('metrics'); }
   function setPresence(people) { state.presence = people || []; notify('presence'); }
   function setConnection(c) { if (state.connection !== c) { state.connection = c; notify('connection'); } }
-  function setSettingsLocal(patch) { state.settings = { ...state.settings, ...patch }; notify('settings'); }
+  function setSettingsLocal(patch) { state.settings = patched(state.settings, patch); notify('settings'); }
   function setPendingIdea(text) { state.pendingIdea = text ? { text } : null; notify('graph'); }
 
   function setSelection(ids) {

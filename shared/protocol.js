@@ -13,6 +13,7 @@
 // types, agents and actions, so existing imports keep working for any method.
 
 import { PACKS } from './methods/packs.js';
+import { STUDIO_AGENTS } from './methods/studio.js';
 
 // ---------------------------------------------------------------------------------------------
 // Node types and families
@@ -107,6 +108,7 @@ export const AGENTS = {
 for (const pack of PACKS) {
   for (const a of pack.agents || []) if (!AGENTS[a.id]) AGENTS[a.id] = { id: a.id, name: a.name, role: a.role };
 }
+for (const a of STUDIO_AGENTS) AGENTS[a.id] = a; // methods made in the Studio: their settings name them
 export const CORE_AGENTS = ['scout', 'systems', 'scenarios', 'narrator', 'critic'];
 
 /** @typedef {{ kind: 'agent'|'person', id: string, name: string }} Author */
@@ -124,7 +126,8 @@ export const MODES = ['draft', 'workshop']; // draft: runs rounds within a limit
  * @typedef {Object} Settings
  * @property {number} now        current year, e.g. 2026
  * @property {number} horizon    e.g. 2040
- * @property {string} method     a method pack id (METHOD_IDS), default 'futures'
+ * @property {string} method     a method pack id (METHOD_IDS), default 'futures', or 'studio'
+ * @property {object} [studio]    with 'studio': the method itself (methods/studio.js)
  * @property {string} phase      one of the method's phase ids (futures: PHASES)
  * @property {string} intent     one of INTENTS
  * @property {string} mode       one of MODES

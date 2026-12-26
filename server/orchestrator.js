@@ -309,7 +309,7 @@ export class Orchestrator {
     const ctx = { settings: this.store.settings, method: this.method, focus: focusIds, round: R };
     const ask = typeof st.ask === 'function' ? st.ask(ctx) : st.ask;
     const shown = focusIds.filter((id) => this.store.node(id) || this.store.edge(id)).slice(0, 20);
-    const extra = st.showFocus && shown.length ? [`FOCUS: ${shown.join(', ')}`] : [];
+    const extra = [...(st.extra || []), ...(st.showFocus && shown.length ? [`FOCUS: ${shown.join(', ')}`] : [])];
     const question = st.useFrame ? (R.frame || R.question) : R.question;
     const run = await this.runAgent({ ...common, focusIds, task: st.task, limit: st.limit, user: this.userFor({ question, focus: focusIds, limit: st.limit, task: ask, extra }) });
     if (run) R.runs.push(run);

@@ -3,6 +3,7 @@
 // rebuilt when their content changes, so focus and scroll survive streaming updates.
 import { AGENTS, VERB_LABEL, familyOf } from '/shared/protocol.js';
 import { METHODS, methodOf, agentOf } from '/shared/methods/index.js';
+import { STUDIO } from '/shared/methods/studio.js';
 import { guessMethod } from '/shared/questions.js';
 import { h, clear, typeLabel, truncate } from './ui/dom.js';
 import { EFFECT, KEPT, claimInQuestion, offerLabel } from './ui/offers.js';
@@ -17,7 +18,16 @@ const METHOD_ICONS = {
   futures: 'M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM10.4 5.6l-1.4 3.4-3.4 1.4 1.4-3.4 3.4-1.4z',
   decision: 'M8 2.5v11M4.5 13.5h7M3 5.5h10M3 5.5l-1.5 3.5h3L3 5.5zM13 5.5l-1.5 3.5h3L13 5.5z',
   research: 'M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM10.5 10.5L14 14',
+  studio: 'M8 3v10M3 8h10',
 };
+
+const TO_STUDIO = 'to-studio'; // the last entry of the method menu
+/** The welcome of a method made in the Studio. */
+const ownCopy = ({ name, about, stages, team, examples }) => ({
+  headline: name,
+  sub: `${about ? `${about.replace(/[.!?…]?$/, (end) => end || '.')} ` : ''}${team.map((a) => a.name).join(', ').replace(/, ([^,]+)$/, ' and $1')} ${team.length > 1 ? 'work' : 'works'} from “${stages[0]}” to “${stages.at(-1)}”.`,
+  examples,
+});
 
 const WELCOME_COPY = {
   futures: {
@@ -177,6 +187,7 @@ export function createChat(root, o) {
 
   const hasContent = () => store.state.nodes.size > 0 || store.state.messages.length > 0 || !!store.state.pendingIdea;
   const methodList = Object.values(METHODS);
+  const tabIds = () => [...methodPicker.querySelectorAll('[data-method]:not([hidden])')].map((b) => b.dataset.method);
   if (methodPicker) {
     for (const m of methodList) {
       methodPicker.append(h('button', {
@@ -184,13 +195,16 @@ export function createChat(root, o) {
         title: m.tagline, 'aria-checked': 'false', tabindex: '-1',
       }, METHOD_ICONS[m.id] ? svgIcon(METHOD_ICONS[m.id], 13) : null, h('span', {}, m.name)));
     }
+    // Methods made in the Studio share one tab. Before there is any, it leads to the Studio.
+    methodPicker.append(h('button', { type: 'button', role: 'radio', 'data-method': STUDIO, 'data-testid': 'method-studio', title: 'A method you made yourself', 'aria-checked': 'false', tabindex: '-1', hidden: !o.ownMethods().length }, svgIcon(METHOD_ICONS.studio, 13), h('span', {}, 'Your own')));
+    if (!o.ownMethods().length) methodPicker.after(h('a', { class: 'link make-own', href: '/studio/', 'data-testid': 'make-own' }, 'Make your own method'));
     methodPicker.addEventListener('click', (ev) => {
       const b = ev.target.closest('[data-method]');
       if (b) chooseMethod(b.dataset.method);
     });
     methodPicker.addEventListener('keydown', (ev) => {
       if (!['ArrowLeft', 'ArrowRight'].includes(ev.key)) return;
-      const ids = methodList.map((m) => m.id);
+      const ids = tabIds();
       const i = Math.max(0, ids.indexOf(guessed || store.state.settings.method));
       const next = ids[(i + (ev.key === 'ArrowRight' ? 1 : ids.length - 1)) % ids.length];
       chooseMethod(next);
@@ -198,28 +212,45 @@ export function createChat(root, o) {
     });
   }
   if (methodSelect) {
-    for (const m of methodList) methodSelect.append(h('option', { value: m.id }, m.name));
     methodSelect.addEventListener('change', () => {
-      const wanted = methodSelect.value;
-      if (!hasContent()) { chooseMethod(wanted); return; }
-      methodSelect.value = store.state.settings.method;
-      offerNewMap(wanted);
+      const wanted = methodSelect.value, spec = methodOf(store.state.settings).spec;
+      if (wanted === TO_STUDIO) { fillMethodSelect(); o.onStudio(spec); return; }
+      const own = o.ownMethods().find((x) => x.id === wanted);
+      if (!hasContent()) { chooseMethod(own ? STUDIO : wanted, own?.spec); return; }
+      fillMethodSelect();
+      offerNewMap(own ? { method: STUDIO, studio: own.spec } : { method: wanted });
     });
   }
 
-  function chooseMethod(id) {
+  /** The method of this map, the others, the visitor's own, and the way to the Studio. */
+  function fillMethodSelect() {
+    if (!methodSelect) return;
+    const { spec } = methodOf(store.state.settings), same = JSON.stringify(spec);
+    const own = o.ownMethods().filter((x) => JSON.stringify(x.spec) !== same);
+    clear(methodSelect).append(
+      ...(spec ? [h('option', { value: STUDIO }, spec.name)] : []),
+      ...methodList.map((m) => h('option', { value: m.id }, m.name)),
+      ...own.map((x) => h('option', { value: x.id }, x.spec.name)),
+      h('option', { value: TO_STUDIO }, spec ? 'Change this method…' : 'Make your own…'));
+    methodSelect.value = methodOf(store.state.settings).id;
+  }
+
+  /** @param {object} [spec]  with 'studio': which of the visitor's own methods, else the last one worked on */
+  function chooseMethod(id, spec) {
     methodChosen = true;
     guessed = null;
-    if (id !== store.state.settings.method) o.onSettings({ method: id });
+    if (id === STUDIO) spec ??= methodOf(store.state.settings).spec ? null : o.ownMethods()[0]?.spec;
+    if (spec) o.onSettings({ method: id, studio: spec });
+    else if (id !== store.state.settings.method) o.onSettings({ method: id });
     else renderMethod();
   }
 
   /** The items of a map belong to its method, so another method means another map. */
-  function offerNewMap(id) {
+  function offerNewMap(pick) {
     const close = () => { methodOffer.hidden = true; clear(methodOffer); methodSelect.focus(); };
-    const start = h('button', { type: 'button', class: 'btn-primary', 'data-testid': 'method-offer-start', onclick: () => o.onNewMap(id) }, 'Start a new map');
+    const start = h('button', { type: 'button', class: 'btn-primary', 'data-testid': 'method-offer-start', onclick: () => o.onNewMap(pick) }, 'Start a new map');
     clear(methodOffer).append(
-      h('p', {}, `This map stays a ${methodOf(store.state.settings).name} map. Start a new ${METHODS[id].name} map of the same question?`),
+      h('p', {}, `This map stays a ${methodOf(store.state.settings).name} map. Start a new ${methodOf({ method: pick.method, studio: pick.studio }).name} map of the same question?`),
       start,
       h('button', { type: 'button', class: 'btn-text', onclick: close }, 'Stay here'));
     methodOffer.onkeydown = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
@@ -309,22 +340,23 @@ export function createChat(root, o) {
   function renderWelcome(st) {
     if (!welcomeBox) return;
     const m = methodOf(st);
-    const copy = WELCOME_COPY[m.id] || WELCOME_COPY.futures;
+    const copy = m.spec ? ownCopy(m.spec) : WELCOME_COPY[m.id];
     clear(welcomeBox);
     welcomeBox.append(
       h('h1', { class: 'welcome-title' }, copy.headline),
       h('p', { class: 'welcome-sub' }, copy.sub),
       h('div', { class: 'welcome-meta' },
-        o.hasExamples() ? h('button', { type: 'button', class: 'btn-small', 'data-testid': 'welcome-example', onclick: () => o.onExample(m.id) }, 'See an example map') : null,
+        m.spec ? h('button', { type: 'button', class: 'btn-small', 'data-testid': 'welcome-studio', onclick: () => o.onStudio(m.spec) }, 'Change this method')
+          : o.hasExamples() ? h('button', { type: 'button', class: 'btn-small', 'data-testid': 'welcome-example', onclick: () => o.onExample(m.id) }, 'See an example map') : null,
         h('button', { type: 'button', class: 'btn-small', 'data-testid': 'welcome-tour', onclick: () => o.onStartTour() }, 'Take a quick tour')),
       keptMaps() || '',
-      h('div', { class: 'welcome-starters', role: 'group', 'aria-label': 'Example prompts' },
+      copy.examples.length ? h('div', { class: 'welcome-starters', role: 'group', 'aria-label': 'Example prompts' },
         copy.examples.map((ex) => h('button', {
           type: 'button',
           class: 'starter-btn',
           'data-testid': 'starter-prompt',
           onclick: () => { stick = true; o.onSend(ex); scroller.focus({ preventScroll: true }); },
-        }, h('span', { class: 'starter-text' }, ex), h('span', { class: 'starter-arrow', 'aria-hidden': 'true' }, '→')))));
+        }, h('span', { class: 'starter-text' }, ex), h('span', { class: 'starter-arrow', 'aria-hidden': 'true' }, '→')))) : '');
   }
 
   /** The maps this browser keeps: without this list "New" would be a way out with no way back. */
@@ -350,7 +382,7 @@ export function createChat(root, o) {
 
   function renderSettings(st) {
     horizonSel.value = String(st.horizon);
-    if (methodSelect) methodSelect.value = methodOf(st).id;
+    fillMethodSelect();
     if (store.state.session) whereNote.textContent = `Your question goes to an AI service. The map stays ${o.keepsMaps() ? 'in this browser' : 'on this server'}. AI drafts can be wrong: question them.`;
     renderMethod();
     renderWelcome(st);
@@ -360,10 +392,18 @@ export function createChat(root, o) {
   function renderMethod() {
     const m = guessed ? METHODS[guessed] : methodOf(store.state.settings);
     horizonWrap.hidden = m.axis.kind !== 'time';
+    methodPicker.querySelector(`[data-method=${STUDIO}]`).hidden = !m.spec && !o.ownMethods().length;
     for (const b of methodPicker.querySelectorAll('[data-method]')) {
       const on = b.dataset.method === m.id;
       b.setAttribute('aria-checked', String(on));
       b.tabIndex = on ? 0 : -1;
+    }
+    if (m.spec) {
+      const all = o.ownMethods(), same = JSON.stringify(m.spec), at = all.findIndex((x) => JSON.stringify(x.spec) === same);
+      const which = h('select', { 'aria-label': 'Which of your methods', 'data-testid': 'own-select', onchange: (ev) => chooseMethod(STUDIO, all[Number(ev.target.value)].spec) }, all.map((x, i) => h('option', { value: i }, x.spec.name)));
+      which.value = String(at);
+      clear(methodNote).append(all.length > 1 && at >= 0 ? which : `${m.name}. `, ' ', h('a', { class: 'link', href: '/studio/', 'data-testid': 'to-studio' }, 'Open the Studio'));
+      return;
     }
     if (!guessed) { methodNote.textContent = m.tagline; return; }
     const back = methodOf(store.state.settings);

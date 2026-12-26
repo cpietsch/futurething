@@ -9,6 +9,7 @@ import {
   NODE_TYPES, VERBS, STATUSES, BANDS, SOURCE_STATES, INTENTS, MODES, ACTIONS, AGENTS, DEFAULT_SETTINGS,
 } from './protocol.js';
 import { METHODS, phaseIds } from './methods/index.js';
+import { STUDIO, cleanStudio } from './methods/studio.js';
 
 export const LIMITS = {
   body: 2 * 1024 * 1024, // bytes of one /api/run request
@@ -34,7 +35,7 @@ const ID = /^[A-Za-z0-9][\w:.-]*$/;
 export const isId = (v) => typeof v === 'string' && v.length <= LIMITS.id && ID.test(v);
 export const isHttpUrl = (v) => typeof v === 'string' && v.length <= LIMITS.url && /^https?:\/\/\S+$/i.test(v);
 /** Unlike `METHODS[id]`, not fooled by "constructor". */
-export const isMethod = (v) => typeof v === 'string' && Object.hasOwn(METHODS, v);
+export const isMethod = (v) => typeof v === 'string' && (Object.hasOwn(METHODS, v) || v === STUDIO);
 export const isAgentId = (v) => typeof v === 'string' && Object.hasOwn(AGENTS, v);
 export const isYearSetting = (v) => Number.isInteger(v) && v > 1900 && v < 3000;
 
@@ -112,18 +113,22 @@ function branch(b) {
   });
 }
 
-/** Settings are printed into the SYSTEM prompt: every value is a known word or a year. */
+/**
+ * Settings are printed into the SYSTEM prompt: every value is a known word or a year. The one exception,
+ * a method made in the Studio, is kept out of it (server/methods/studio.js).
+ */
 export function cleanSettings(raw) {
   const s = isObj(raw) ? raw : {};
   const d = DEFAULT_SETTINGS;
-  const method = isMethod(s.method) ? s.method : d.method;
-  const phases = phaseIds(method);
+  const studio = s.method === STUDIO ? cleanStudio(s.studio) : null;
+  const method = studio || (isMethod(s.method) && s.method !== STUDIO) ? s.method : d.method;
+  const phases = phaseIds({ method, studio });
   const now = isYearSetting(s.now) ? s.now : d.now;
   const wanted = isYearSetting(s.horizon) ? s.horizon : d.horizon;
   return {
     now, horizon: wanted > now ? wanted : now + 14, phase: phases.includes(s.phase) ? s.phase : phases[0],
     intent: oneOf(s.intent, INTENTS) || d.intent, mode: oneOf(s.mode, MODES) || d.mode, paused: s.paused === true,
-    muted: Array.isArray(s.muted) ? [...new Set(s.muted.filter(isAgentId))] : [], method,
+    muted: Array.isArray(s.muted) ? [...new Set(s.muted.filter(isAgentId))] : [], method, ...(studio && { studio }),
   };
 }
 

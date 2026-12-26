@@ -3,7 +3,7 @@
 // (types, axis, phases, draft) lives in shared/methods/*. A server method file:
 //   id, context(settings) -> one sentence for every prompt,
 //   tasks    { "<agent>:<task>": { agent, prompt, tier, limit, budgetMs, maxTokens } }
-//   plan     [{ task, ask, limit?, focus?, showFocus?, wait?, once?, followup?, useFrame? }]
+//   plan     [{ task, ask, limit?, focus?, showFocus?, extra?, wait?, once?, followup?, useFrame? }]
 //   extra    optional step for draft mode's automatic extra round (default: systems on the frontier)
 //   handback { kind, type, pick, name, label(name) }
 //   replier  { [nodeType]: agentId }
@@ -14,12 +14,15 @@ import futures from './futures.js';
 import decision from './decision.js';
 import research from './research.js';
 import { methodOf } from '../../shared/methods/index.js';
+import { STUDIO } from '../../shared/methods/studio.js';
+import { studioServer } from './studio.js';
 
 export const SERVER_METHODS = { futures, decision, research };
 
 /** The server method for a settings object, a method id or a shared pack. */
 export function serverMethod(settingsOrId) {
-  return SERVER_METHODS[methodOf(settingsOrId).id] || futures;
+  const pack = methodOf(settingsOrId);
+  return pack.id === STUDIO ? studioServer(pack) : SERVER_METHODS[pack.id] || futures;
 }
 
 export const DEFAULT_EXTRA = {

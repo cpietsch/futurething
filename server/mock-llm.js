@@ -16,6 +16,7 @@ import { CORE, replyScript } from './methods/mock-core.js';
 import { FUTURES, LIBRARY, isLibrary } from './methods/futures-mock.js';
 import { DECISION } from './methods/decision-mock.js';
 import { RESEARCH } from './methods/research-mock.js';
+import { STUDIO_SCRIPTS } from './methods/studio-mock.js';
 
 function hash(s) { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
 function rng(seed) { let s = seed || 1; return () => ((s = Math.imul(s ^ (s >>> 15), 2246822507) ^ Math.imul(s ^ (s >>> 13), 3266489909)) >>> 0) / 4294967296; }
@@ -47,12 +48,12 @@ export function parsePrompt(user = '') {
     target: firstId(get('TARGET')), targetText: get('TARGET').replace(/^\S+\s+(\[\w+\]\s+)?/, ''),
     other: firstId(get('OTHER')), claim: firstId(get('CLAIM')), objection: get('OBJECTION'),
     replacementId: firstId(get('REPLACEMENT')), replacement: get('REPLACEMENT').replace(/^\S+\s+/, ''),
-    original: get('ORIGINAL').replace(/^\S+\s+/, ''), focus: get('FOCUS').split(/[\s,]+/).filter(Boolean),
+    original: get('ORIGINAL').replace(/^\S+\s+/, ''), focus: get('FOCUS').split(/[\s,]+/).filter(Boolean), task: get('TASK'), kind: get('KIND'),
     map, links, regenerate,
   };
 }
 
-const BY_METHOD = { futures: FUTURES, decision: DECISION, research: RESEARCH };
+const BY_METHOD = { futures: FUTURES, decision: DECISION, research: RESEARCH, studio: STUDIO_SCRIPTS };
 
 /**
  * The script for a task: test overrides, then the library fixture (futures, that seed only), the
