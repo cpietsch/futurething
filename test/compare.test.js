@@ -153,6 +153,18 @@ test('resolve_branch keep variant: what no longer follows is superseded, the bra
   assert.deepEqual(walk(s, va).fails, ['transfer', 'late']);
 });
 
+test('resolve_branch keep variant: a premise that only carried what is gone goes with it', () => {
+  const { s, ap, branch, va } = compared();
+  const add = (id, text) => ap(systems, { type: 'add_node', node: { id, type: 'assumption', text } });
+  add('only', 'Fares stay under two pounds');
+  add('alone', 'Someone wrote this down for later');
+  ap(systems, { type: 'update_edge', id: 'e_fares', patch: { assumptions: [...s.edge('e_fares').assumptions, 'only'] } });
+  ap(ana, { type: 'resolve_branch', branch: branch.id, keep: 'variant' });
+  assert.equal(s.node('only').status, 'superseded');
+  assert.notEqual(s.node('alone').status, 'superseded', 'it never carried anything, so nothing changed for it');
+  assert.notEqual(s.node(va).status, 'superseded');
+});
+
 test('resolve_branch keep both: branch items join main, nothing superseded', () => {
   const { s, ap, branch, va } = compared();
   const before = [...s.nodes.values()].filter((n) => n.status === 'superseded').length;

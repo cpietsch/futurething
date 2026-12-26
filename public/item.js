@@ -57,11 +57,12 @@ const plain = (s) => String(s || '').toLowerCase().trim();
 export function commentsOn(it, messages, branches = []) {
   const objections = new Set((it.objections || []).map((ob) => ob.text));
   const own = it.from ? 'this link' : plain(it.text).slice(0, 40);
-  const changes = [...branches].map((b) => plain(b.replacement).replace(/^what if\s+/, '')).filter(Boolean);
+  const changes = [...branches].map((b) => plain(b.replacement).replace(/^what if\s+/, '').replace(/[.?!\s]+$/, '')).filter(Boolean);
   return messages.filter((m) => {
     if (m.role !== 'person' || !(m.selection || []).includes(it.id) || objections.has(m.text)) return false;
     const text = plain(m.text);
-    return !(/^[^:]{3,20}: /.test(text) && (text.includes(own) || changes.some((c) => text.includes(c))));
+    const button = /^([^:]{3,20}: |show a day in “|how could (we check )?“)/.test(text);
+    return !((button && text.includes(own)) || ((button || text.startsWith('what if ')) && changes.some((c) => text.includes(c))));
   });
 }
 

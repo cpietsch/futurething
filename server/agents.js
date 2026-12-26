@@ -363,7 +363,9 @@ export class AgentRun {
   // premise is visibly attached in the map (Compare reads both forms).
   drawPremises(claimId, assumptions, because) {
     for (const a of assumptions) {
-      if (!this.newAssumptions.has(a)) continue;
+      // The changed assumption of a comparison was put there before the agent began: draw its links too.
+      const changed = a === this.store.branches.get(this.branch)?.variantAssumption && !this.store.edgesOf(claimId).out.some((e) => e.verb === 'rests_on' && e.to === a);
+      if (!changed && !this.newAssumptions.has(a)) continue;
       this.newAssumptions.delete(a);
       const edge = { id: shortId('e'), from: claimId, to: a, verb: 'rests_on', assumptions: [], evidence: [], author: this.author, branch: this.branch };
       if (because) edge.because = because;

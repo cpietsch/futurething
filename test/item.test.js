@@ -48,10 +48,15 @@ test('comments: what people wrote, without objections and without the requests t
     says('Not in our street'),
     says('Expand: Borrowing stays cheaper than buying after deposits'),
     says('Compare: what if borrowing cost more'),
+    says('What if borrowing cost more?'),
+    says('Show a day in “Borrowing stays cheaper than buying after deposits”'),
+    says('How could “Borrowing stays cheaper than buying after deposits” fail?'),
+    says('How could we check “Borrowing stays cheaper than buying after deposits”?'),
+    says('I doubt that “borrowing stays cheaper than buying after deposits” here'),
     says('About something else', ['n2']),
     says('An agent answers', ['n1'], 'agent'),
-  ], [{ replacement: 'Borrowing cost more' }]);
-  assert.deepEqual(list.map((m) => m.text), ['Is that still true with a van?', 'Note: ask the Leeds branch']);
+  ], [{ replacement: 'Borrowing cost more.' }]);
+  assert.deepEqual(list.map((m) => m.text), ['Is that still true with a van?', 'Note: ask the Leeds branch', 'I doubt that “borrowing stays cheaper than buying after deposits” here']);
 });
 
 test('comments on a link leave out the requests about "this link"', () => {

@@ -164,6 +164,9 @@ select option { background: var(--surface); color: var(--ink); }
   .share-btn span { display: none; }
 }
 
+@container (max-width: 320px) { .head-left, .head-right { gap: 4px; } }
+@container (max-width: 300px) { .guide-btn { display: none; } }
+
 /* what Share opens, under the header */
 .share-panel {
   position: absolute; top: calc(100% + 4px); left: -8px; right: -8px; z-index: 20; padding: 16px 18px;
@@ -184,12 +187,12 @@ select option { background: var(--surface); color: var(--ink); }
 
 .chat-scroll {
   flex: 1; min-height: 0; overflow-y: auto; margin: 10px -10px 0 0; padding: 10px 10px 16px 0;
-  overflow-anchor: none; scroll-padding-bottom: 16px;
+  overflow-anchor: none; scroll-padding-block: 20px 16px;
   mask-image: linear-gradient(transparent, #000 18px, #000 calc(100% - 22px), transparent);
   scrollbar-width: thin; scrollbar-color: var(--border) transparent;
 }
 .chat-scroll:focus { outline: none; }
-.chat-scroll, .composer, .chip { overflow-wrap: anywhere; } /* a pasted address must not widen the column */
+.chat-scroll, .composer, .chip, .inspector, .panel, .share-panel, .method-offer { overflow-wrap: anywhere; } /* a pasted address must not widen the column */
 
 /* ---- empty-state welcome --------------------------------------------------------------------- */
 .welcome {
@@ -489,8 +492,8 @@ select option { background: var(--surface); color: var(--ink); }
 }
 .hint:empty { display: none; }
 .map:has(> .hint:not([hidden])) .gx-legend, .map:has(> .mode-hint:not([hidden])) .hint { visibility: hidden; }
+.map:has(> .inspector:not([hidden])) .hint { visibility: hidden; }
 @media (max-width: 860px) { .hint { bottom: 14px; } }
-@media (min-width: 861px) { .map:has(> .inspector:not([hidden])) .hint { right: calc(clamp(320px, 26vw, 352px) + 32px); } } /* beside the card */
 /* nothing to move, switch or question while there is no map; the tour shows them for a moment */
 .app[data-started="false"]:not([data-tour]) :is(.hint, .phase-nav, .zoom-ctl) { display: none; }
 .hint-item { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
@@ -514,14 +517,15 @@ select option { background: var(--surface); color: var(--ink); }
 }
 .pause:hover { background: var(--surface-2); border-color: var(--border-strong); color: var(--ink); }
 .pause .i-play { display: none; }
-.pause[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--ground); }
-.pause[aria-pressed="true"] .i-pause { display: none; }
-.pause[aria-pressed="true"] .i-play { display: block; }
+.pause.is-paused { border-color: var(--ink); background: var(--ink); color: var(--ground); }
+.pause.is-paused .i-pause { display: none; }
+.pause.is-paused .i-play { display: block; }
 .paused-note {
   position: absolute; top: 64px; right: 20px; z-index: 6; color: var(--soft);
   padding: 5px 10px; border-radius: var(--radius-sm);
   background: rgba(23, 20, 17, 0.92); border: 1px solid var(--border);
 }
+/* on a narrow map the question reaches under it there: it takes the place of the hint */
 @media (max-width: 860px) {
   .paused-note { top: auto; bottom: 14px; left: 12px; right: 12px; width: fit-content; margin-inline: auto; }
   .map:has(> .paused-note:not([hidden])) :is(.hint, .gx-legend) { visibility: hidden; }
@@ -913,7 +917,6 @@ select option { background: var(--surface); color: var(--ink); }
   .hint { bottom: 12px; }
 
   /* the card takes the whole height beside the map */
-  .map:has(> .inspector:not([hidden])) .hint { display: none; }
   .inspector { top: 8px; right: 8px; bottom: 8px; width: min(352px, 100% - 16px, max(50%, 290px)); max-height: none; z-index: 31; }
   .ins-body { flex-grow: 1; }
   .inspector textarea { height: 42px; }
@@ -970,3 +973,15 @@ select option { background: var(--surface); color: var(--ink); }
 }
 .gate-row .btn-primary { min-height: 40px; }
 .gate .gate-error { min-height: 1.45em; margin-top: 8px; font-size: 15px; color: var(--hot-text); }
+
+/* text from the map, in the direction of its own language */
+.on-claim, .chip .t { display: flex; white-space: pre; }
+:is(.on-claim, .chip) bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.inspector :is(.text, .sub, .rel-text, .said p, blockquote, .ends button > span:last-child), .ol-text, .ol-source, .ol-rels button, .cmp-diff-row > span:last-child, .card p, .actions button, .cl-end { unicode-bidi: plaintext; }
+
+@media (max-height: 300px) {
+  .app[data-started="true"] .chat { display: block; overflow-y: auto; scroll-padding: 8px 0 70px; }
+  .app[data-started="true"] .chat-scroll { margin: 0; padding: 0; overflow: visible; mask-image: none; }
+  .app[data-started="true"] .composer-wrap { display: contents; }
+  .app[data-started="true"] .composer { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 0 0 5px var(--ground), 0 14px 0 5px var(--ground), 0 -14px 14px 4px var(--ground); }
+}

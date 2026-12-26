@@ -166,11 +166,13 @@ export function annotate(ctx) {
     const cardW = inCard ? p.w * s - 18 * s - r - 14 : 0;
     const small = !!inCard && cardW < 124;
     if (inCard && tag.length * 7 > cardW && n.band) tag = BAND_LABEL[n.band] || n.band;
+    const low = !!inCard && p.h * s < 52; // such a box has room for the name only
+    if (low) tag = '';
     const room = inCard ? 0 : cell ? cell - 52 : column ? Math.abs(column.end - column.x) - 8 : 0;
     while (room && tag.length * 7.3 + (more.has(id) ? 34 : 0) > room && tag.includes(' · ')) tag = tag.slice(0, tag.lastIndexOf(' · '));
 
     cands.push({
-      key: id, kind: 'label', id, text, tag: id === 'idea' ? '' : tag, tone, accent, more: more.get(id),
+      key: id, kind: 'label', id, text, tag: id === 'idea' ? '' : tag, tone, accent, more: low ? null : more.get(id),
       strong, line, sel: selection.has(id), dimmed: isDimmed, back,
       size: small ? 12.5 : nameSize(n, slim),
       maxW: inCard ? Math.max(84, small ? cardW + 1 : cardW) : id === 'idea' ? clamp(free.x1 - ctx.rulerPad() - q.x - 52, 116, slim ? 250 : 280) : column ? colRoom : cell ? cell - 52 : helixForm ? Math.max(colW, 170) : colW,

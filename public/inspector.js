@@ -232,9 +232,9 @@ export function createInspector(mapEl, o) {
     const text = endText(r.id);
     return h('div', { class: 'rel' },
       h('button', { type: 'button', 'data-key': `item:${r.id}`, title: it.text, onclick: () => o.onSelect(r.id) },
-        itemGlyph(it), h('span', { class: 'rel-text' }, r.words ? h('span', { class: 'mono dim' }, r.words, ' ') : null, text)),
+        itemGlyph(it), h('span', { class: 'rel-text' }, r.words ? h('span', { class: 'mono dim' }, r.words, ' ') : null, h('bdi', {}, text))),
       r.because ? h('button', { type: 'button', class: 'rel-why', 'data-key': `link:${r.edge}`, title: 'Open this link', onclick: () => o.onSelect(r.edge) },
-        h('span', { class: 'mono' }, 'because '), r.because) : null);
+        h('span', { class: 'mono' }, 'because '), h('bdi', {}, r.because)) : null);
   }
   const rows = (list, why = true) => list.map((r) => row(why ? r : { ...r, because: '' })).filter(Boolean);
 
@@ -258,7 +258,7 @@ export function createInspector(mapEl, o) {
     const end = (refId) => { const it = store.item(refId); return it ? h('button', { type: 'button', 'data-key': `end:${refId}`, onclick: () => o.onSelect(refId) }, itemGlyph(it), h('span', {}, it.text)) : h('span', {}, refId); };
     const there = (ids) => (ids || []).filter((x) => { const it = store.item(x); return it && it.status !== 'superseded'; }).map((x) => ({ id: x }));
     add(h('div', { class: 'ends', 'data-testid': 'inspector-text' }, end(e.from), h('span', { class: 'mono dim' }, `↓ ${VERB_LABEL[e.verb] || e.verb}`), end(e.to)),
-      e.because ? h('p', { class: 'sub' }, h('span', { class: 'mono dim' }, 'because '), e.because) : null,
+      e.because ? h('p', { class: 'sub' }, h('span', { class: 'mono dim' }, 'because '), h('bdi', {}, e.because)) : null,
       byline(e),
       section('rests', 'Rests on', rows(there(e.assumptions))),
       section('for', 'Speaks for it', rows(there(e.evidence))),
@@ -344,7 +344,7 @@ export function createInspector(mapEl, o) {
 
   const said = (by, text, extra = null) => h('div', { class: 'said', tabindex: '-1' }, h('span', { class: 'mono who' }, nameOf(by)), h('p', {}, text), extra);
   const objections = (it) => (it.objections || []).map((ob) => said(ob.by, ob.text,
-    ob.premise ? h('p', { class: 'dim' }, h('span', { class: 'mono' }, 'needs '), ob.premise) : null));
+    ob.premise ? h('p', { class: 'dim' }, h('span', { class: 'mono' }, 'needs '), h('bdi', {}, ob.premise)) : null));
   /** The newest first: what was just written is what the reader looks for. */
   const renderComments = (list) => section('comments', 'Comments', list.map((m) => said(m.author, m.text)).reverse());
 

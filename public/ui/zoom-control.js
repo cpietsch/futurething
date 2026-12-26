@@ -18,7 +18,7 @@ export function createZoomControl(parent, o) {
 
   const minus = h('button', { type: 'button', class: 'zc-btn', 'aria-label': 'Zoom out', title: 'Zoom out (−)', 'data-testid': 'zoom-out', onclick: () => o.onZoomBy(1 / ZOOM_STEP) }, '−');
   const plus = h('button', { type: 'button', class: 'zc-btn', 'aria-label': 'Zoom in', title: 'Zoom in (+)', 'data-testid': 'zoom-in', onclick: () => o.onZoomBy(ZOOM_STEP) }, '+');
-  const fit = h('button', { type: 'button', class: 'zc-btn zc-fit', 'aria-label': 'Fit the map', title: 'Back to the whole map (0)', 'data-testid': 'zoom-fit', onclick: () => o.onFit() }, 'Fit');
+  const fit = h('button', { type: 'button', class: 'zc-btn zc-fit', 'aria-label': 'Fit the map', title: 'Back to the opening view (0)', 'data-testid': 'zoom-fit', onclick: () => o.onFit() }, 'Fit');
   const levelLabel = h('span', { class: 'zc-level-label', 'aria-hidden': 'true' });
   const track = h('div', {
     class: 'zc-track', role: 'slider', tabindex: '0', 'aria-label': 'How much the map shows', 'aria-orientation': 'horizontal',

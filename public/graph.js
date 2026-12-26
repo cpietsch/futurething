@@ -230,8 +230,8 @@ export function createGraph(container, {
     }
     // On a wide map the items without a date stand beside the question: leave them their place above it.
     const tb = !isSlim() && layoutRes?.trayBox, above = tb ? (tb.y + tb.h / 2) * 0.6 + 21 : 44;
-    const right = f.x1 - rulerPad(), y0 = top + above, room = { w: right - f.x0 - 24, h: f.y1 - 50 - y0 };
-    let z = clamp(Math.min(room.w / (b.maxX - b.minX), room.h / -b.minY), 0.6, 1);
+    const right = f.x1 - rulerPad(), y0 = top + above, room = { w: right - f.x0 - 24, h: f.y1 - 62 - y0 };
+    let z = clamp(Math.min(room.w / (b.maxX - b.minX), room.h / -b.minY), 0.42, 1);
     if (z < HOME_Z) z = z > 0.7 ? HOME_Z : Math.min(z, 0.66); // never on the border between two levels
     const half = room.w / 2 / z, cx = clamp((b.minX + b.maxX) / 2, 150 / z - half, half - 60 / z);
     return { z, x: cx - ((f.x0 + right) / 2 - view.w / 2) / z, y: (y0 - view.h / 2) / z };
@@ -440,6 +440,7 @@ export function createGraph(container, {
   let canvasCount = 0;
   function nameMap() {
     canvasCount = nodes.size;
+    canvas.tabIndex = canvasCount ? 0 : -1;
     canvas.setAttribute('aria-label', `Map of ${canvasCount} ${canvasCount === 1 ? 'item' : 'items'}. Arrow keys move between items, Enter opens one, Tab leaves the map. The Outline button shows the same map as text.`);
   }
   function hasEdge(id) {

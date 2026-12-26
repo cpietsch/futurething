@@ -458,7 +458,7 @@ export class Orchestrator {
       for (const id of new Set([...(e.assumptions || []), ...(e.verb === 'rests_on' ? [e.to] : [])])) leaning.set(id, (leaning.get(id) || 0) + 1);
     }
     for (const n of this.store.nodes.values()) {
-      if (n.type !== 'assumption' || !live(n) || n.branch !== 'main' || n.id === except) continue;
+      if (n.type !== 'assumption' || !live(n) || n.branch !== 'main' || [except].flat().includes(n.id)) continue;
       let score = leaning.get(n.id) || 0;
       if (n.status === 'contested') score += 3;
       if (n.inferred) score += 1;

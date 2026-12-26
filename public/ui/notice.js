@@ -21,7 +21,8 @@ export function createNotice(el, { announce = () => {} } = {}) {
       onclick: () => { hide(); action.run(); } }, action.label) : '');
     el.hidden = false;
     announce(text);
-    if (!hold) timer = setTimeout(hide, ms);
+    const expire = () => { if (el.contains(document.activeElement)) timer = setTimeout(expire, 2000); else hide(); }; // not from under someone's finger
+    if (!hold) timer = setTimeout(expire, ms);
   }
 
   return { show, hide, get held() { return held; } };

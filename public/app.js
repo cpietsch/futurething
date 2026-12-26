@@ -295,7 +295,7 @@ const chat = createChat($('.chat'), {
   },
   onNewMap: (method) => { tab.set(ASK, JSON.stringify({ method, text: question() })); location.href = '/'; },
   onFocusMessage: (id) => store.setFocusMessage(id),
-  onShowMap: () => showPane('map'),
+  onShowMap: () => { showPane('map'); if (byKeyboard) graph?.focusItem('idea'); },
   onShowOnMap: (id) => { showPane('map'); if (graph) graph.frame(id); else select([id]); },
   onSelectItem: (id) => { showPane('map'); select([id]); followSelection(id, 0); },
   onSettings: settings,
@@ -333,7 +333,7 @@ const wizard = createWizard({
   onStep: (step) => { appEl.dataset.tour = ''; if (step.pane) showPane(step.pane); }, // shows the controls of a map that is still empty
   onClose: () => { delete appEl.dataset.tour; if (!store.state.messages.length) showPane('chat'); },
 });
-$('.guide-btn')?.addEventListener('click', () => wizard.open());
+$('.guide-btn')?.addEventListener('click', (ev) => { closePanel(); ev.currentTarget.focus(); wizard.open(); }); // it points at the map, not at what lies over it
 
 /** The gold diamond nearest to the middle of the map, for the tour to point at. */
 function premiseSpot() {
@@ -433,7 +433,12 @@ function reopenCompare(branch) {
   openCompare(branch);
   showPane('map');
 }
-function closeCompare() { closedCompares.add(compare.branch); compare.close(); leavePanel(); }
+function closeCompare() {
+  const b = store.state.branches.get(compare.branch);
+  closedCompares.add(compare.branch); compare.close(); leavePanel();
+  // The card behind it showed what has just been set aside: go on with what took its place.
+  if (b?.resolved === 'variant' && store.state.selection.some((id) => store.item(id)?.status === 'superseded')) select([b.variantAssumption]);
+}
 
 const outline = createOutline(mapEl, {
   store, canRestore,
@@ -462,6 +467,7 @@ function leavePanel() {
 function syncPanels() {
   if (noGraph && !compare.isOpen) outline.open({ focus: false }); // there is nothing behind it to go back to
   appEl.classList.toggle('panel-open', compare.isOpen || outline.isOpen);
+  mapEl.querySelector('.gx-root')?.toggleAttribute('inert', compare.isOpen || outline.isOpen); // covered: not in the way of Tab
   appEl.dataset.panel = compare.isOpen ? 'compare' : outline.isOpen ? 'outline' : '';
   outlineBtn.setAttribute('aria-pressed', String(outline.isOpen));
   syncInsets();
@@ -539,6 +545,7 @@ outlineBtn.addEventListener('click', () => {
 pauseBtn.addEventListener('click', () => setPaused(!store.state.settings.paused));
 function setPaused(paused) {
   store.setSettingsLocal({ paused });
+  chat.announce(paused ? 'Paused. The agents wait.' : 'The agents go on.');
   ws.send({ t: paused ? C2S.pause : C2S.resume });
   if (!paused && waiting === 'paused') sendWaiting();
 }
@@ -782,7 +789,7 @@ function renderSettings() {
     updateHint();
   }
   appEl.dataset.method = m.id;
-  pauseBtn.setAttribute('aria-pressed', String(!!st.paused));
+  pauseBtn.classList.toggle('is-paused', !!st.paused);
   pauseBtn.setAttribute('aria-label', st.paused ? 'Resume agents' : 'Pause agents');
   pauseBtn.title = st.paused ? 'Let the agents go on' : 'Agents stop adding to the map until you resume';
   pauseBtn.querySelector('.pause-label').textContent = st.paused ? 'Resume' : 'Pause';

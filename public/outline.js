@@ -205,7 +205,7 @@ export function createOutline(mapEl, o) {
         return h('li', { 'data-testid': 'outline-edge', 'data-id': e.id, class: store.state.selection.includes(e.id) ? 'is-sel' : '' },
           h('p', {}, pick(e.id, verb, e.id, { class: `verb mono${e.status === 'contested' ? ' hot' : ''}`, 'aria-label': `Open link: ${verb} ${text(e.to)}`, title: 'Open this link', 'aria-current': store.state.selection.includes(e.id) ? 'true' : null }),
             ' ', pick(e.to, text(e.to), `${e.id}:to`), e.status === 'contested' ? h('span', { class: 'mono hot' }, ' contested') : null),
-          e.because ? h('p', { class: 'ol-why' }, h('span', { class: 'mono' }, 'because '), e.because) : null,
+          e.because ? h('p', { class: 'ol-why' }, h('span', { class: 'mono' }, 'because '), h('bdi', {}, e.because)) : null,
           (e.assumptions || []).map((a) => h('p', { class: 'ol-why' }, h('span', { class: 'mono' }, 'assumes '), pick(a, text(a), `${e.id}:${a}`))));
       })));
     // Only what the reader opens is remembered, not what a search opened: "toggle" fires for both.

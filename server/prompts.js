@@ -9,6 +9,7 @@
 
 import { CAUSAL_VERBS, OTHER_VERBS } from '../shared/protocol.js';
 import { methodOf, typeInfo, agentOf, defaultStage } from '../shared/methods/index.js';
+import { isEnglish } from '../shared/questions.js';
 import { serverMethod } from './methods/index.js';
 
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -177,13 +178,11 @@ export function systemPrompt(key, settings) {
 /** Back-compatible table: SYSTEM.scout(settings), SYSTEM.orchestrator_summary(settings), … */
 export const SYSTEM = new Proxy({}, { get: (_, key) => (typeof key === 'string' ? (settings) => systemPrompt(key, settings) : undefined) });
 
-// Words that stand in nearly every English question and in no German, French, Spanish, Italian or Dutch one.
-const ENGLISH = /\b(the|what|if|should|how|why|which|who|would|could|does|our|every|their|with|without)\b/i;
 /**
  * The language to write in, said outright. Told only to translate its English patterns where needed, the
  * model now and then answered an English question in German.
  */
-const languageOf = (idea) => (ENGLISH.test(idea) ? 'English' : 'the language the IDEA is written in, labels included. Wordings these instructions give in English are patterns to translate as a whole: no text or label may start with "That link assumes", "What if", "Show a day in" or "How could"');
+const languageOf = (idea) => (isEnglish(idea) ? 'English' : 'the language the IDEA is written in, labels included. Wordings these instructions give in English are patterns to translate as a whole: no text or label may start with "That link assumes", "What if", "Show a day in" or "How could"');
 
 /** Build the labelled user prompt every agent receives. Each entry is one line, so a text with line
  *  breaks cannot pose as a TASK or a MAP of its own. */

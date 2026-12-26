@@ -172,6 +172,7 @@ export function createChat(root, o) {
     setText('');
     stick = true;
     o.onSend(text);
+    requestAnimationFrame(() => list.lastElementChild?.scrollIntoView({ block: 'nearest' })); // where the page scrolls and not the list
   });
 
   const hasContent = () => store.state.nodes.size > 0 || store.state.messages.length > 0 || !!store.state.pendingIdea;
@@ -243,9 +244,10 @@ export function createChat(root, o) {
   }, { passive: true });
   new ResizeObserver(() => { if (stick && hasContent()) scheduleAutoScroll(); }).observe(scroller); // turned, or the keyboard came
   new ResizeObserver(() => root.style.setProperty('--field', `${form.offsetHeight}px`)).observe(form);
-  newBelow.addEventListener('click', () => {
+  newBelow.addEventListener('click', (ev) => {
     stick = true;
     newBelow.hidden = true;
+    if (!ev.detail) input.focus(); // pressed with a key: the button is gone, the field comes next
     cancelAutoScroll();
     scroller.scrollTo({ top: scroller.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   });
@@ -321,7 +323,7 @@ export function createChat(root, o) {
           type: 'button',
           class: 'starter-btn',
           'data-testid': 'starter-prompt',
-          onclick: () => { stick = true; o.onSend(ex); },
+          onclick: () => { stick = true; o.onSend(ex); scroller.focus({ preventScroll: true }); },
         }, h('span', { class: 'starter-text' }, ex), h('span', { class: 'starter-arrow', 'aria-hidden': 'true' }, '→')))));
   }
 
@@ -372,9 +374,9 @@ export function createChat(root, o) {
   function renderPlaceholder() {
     const { selection } = store.state;
     const one = selection.length === 1 ? store.kindOf(selection[0]) : null;
-    input.placeholder = one === 'edge' ? 'Say what you doubt about this link'
-      : one ? 'Say something about the selected item'
-        : selection.length ? 'Say something about the selected items'
+    input.placeholder = one === 'edge' ? 'Say what you doubt about it'
+      : one ? 'Say something about it'
+        : selection.length ? 'Say something about them'
           : hasContent() ? 'Ask a follow-up question' : methodOf(store.state.settings).seedPrompt;
   }
 
@@ -420,7 +422,7 @@ export function createChat(root, o) {
       const hot = it.status === 'contested';
       const name = it.from ? `link: ${VERB_LABEL[it.verb] || it.verb}` : typeLabel(it.type, st);
       chips.append(h('li', { class: `chip${hot ? ' hot' : ''}`, 'data-testid': 'chip', title: store.label(id) },
-        h('span', { class: 't' }, `${name} · ${truncate(it.from ? store.label(id) : it.text, 48)}`),
+        h('span', { class: 't' }, `${name} · `, h('bdi', {}, truncate(it.from ? store.label(id) : it.text, 48))),
         h('button', { type: 'button', 'aria-label': `Remove ${truncate(store.label(id), 40)} from the next message`,
           onclick: () => store.setSelection(store.state.selection.filter((x) => x !== id)) }, '×')));
     }
@@ -533,7 +535,8 @@ export function createChat(root, o) {
     const ms = store.state.messages;
     const before = ms.slice(0, ms.indexOf(m)).findLast((x) => isSummary(x) && x.actions?.length);
     const unused = (a) => before?.actions.some((b, i) => b.kind === a.kind && b.params?.target === a.params?.target && !usedActions.has(`${before.id}:${i}`));
-    return acts.filter(([a], i) => i === 0 || !unused(a));
+    const there = (a) => !a.params?.target || (store.item(a.params.target) && store.item(a.params.target).status !== 'superseded');
+    return acts.filter(([a], i) => there(a) && (i === 0 || !unused(a)));
   }
 
   // ---- who speaks -------------------------------------------------------------------------------
@@ -610,7 +613,7 @@ export function createChat(root, o) {
     const claim = m.author?.id === 'critic' && !streaming ? claimInQuestion(m, store.item) : null;
     if (claim && store.item(claim)) {
       li.append(h('button', { type: 'button', class: 'on-claim mono', 'data-key': 'claim', 'data-target': claim, 'data-testid': 'on-claim', title: store.item(claim).text, onclick: () => o.onSelectItem(claim) },
-        `on: ${claim === 'idea' ? 'your question' : truncate(store.item(claim).text, 64)}`));
+        'on: ', claim === 'idea' ? 'your question' : h('bdi', {}, truncate(store.item(claim).text, 64))));
     }
     const acts = actionButtons(m);
     if (acts) li.append(...acts);
@@ -762,13 +765,16 @@ export function createChat(root, o) {
 
   /** Bring a message into view on request ("Show in chat"); the only time chat scrolls for the reader. */
   function scrollToMessage(id) {
-    const el = id === ideaMsgId ? ideaBox : rows.get(id)?.el;
-    if (!el) return false;
     if (rows.get(id) && store.state.messages.find((m) => m.id === id)?.role === 'agent') expanded.add(id);
+    stick = false; // or the next line pulls the list back to its end
+    cancelAutoScroll();
     render(new Set(['messages']), { preserveScroll: true });
-    el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    const el = id === ideaMsgId ? ideaBox : rows.get(id)?.el; // only now: opening the line built it anew
+    if (!el) return false;
+    el.scrollIntoView({ block: el.offsetHeight > Math.min(scroller.clientHeight, innerHeight / 2) ? 'start' : 'center' }); // at once: a slow scroll passes the end, and following would start again
     const focusable = el.querySelector('button') || el;
-    focusable.focus?.({ preventScroll: true });
+    if (focusable === el) el.tabIndex = -1;
+    focusable.focus({ preventScroll: true });
     return true;
   }
 

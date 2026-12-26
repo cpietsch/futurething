@@ -14,6 +14,11 @@ test('a changed premise reads as a question; names keep their capital', () => {
   assert.equal(whatIf('I pay for it'), 'What if I pay for it?');
 });
 
+test('in another language a changed premise stands as it was written', () => {
+  const map = ['Geteilte Flotten fahren nachts', 'Bewohner teilen sich Räder', 'Taxis kosten weniger'];
+  assert.equal(whatIf('Geteilte Flotten bleiben nachts lückenhaft', map), 'Geteilte Flotten bleiben nachts lückenhaft');
+});
+
 test('the first word alone suggests a method, and only when it leaves no doubt', () => {
   assert.equal(guessMethod('Should we move to Lisbon?'), 'decision');
   assert.equal(guessMethod('  which laptop is right for school'), 'decision');

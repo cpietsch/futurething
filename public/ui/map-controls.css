@@ -87,7 +87,7 @@
 }
 /* Windows contrast themes paint over background colours: say the current choice with the system's own. */
 @media (forced-colors: active) {
-  .zc-stop.is-current, .view-switch button[aria-checked="true"], .outline-toggle[aria-pressed="true"], .pause[aria-pressed="true"] {
+  .zc-stop.is-current, .view-switch button[aria-checked="true"], .outline-toggle[aria-pressed="true"], .pause.is-paused {
     forced-color-adjust: none; background: Highlight; color: HighlightText;
   }
   .zc-stop::before, .zc-track::before { background: CanvasText; }

@@ -22,7 +22,7 @@ const claims = (store) => [...store.nodes.values()].map((n) => n.text);
 
 /** What a Compare button asks: the model's short question, else the change itself, else which assumption it opens. */
 export function compareLabel(store, { target, replacement, label }) {
-  if (/\?$/.test(label || '')) return clip(label, 90);
+  if (/[?？؟]\s*$/.test(label || '')) return clip(label, 90);
   return replacement ? whatIf(clip(replacement, 90), claims(store)) : `Change “${clip(store.node(target)?.text, 48)}”`;
 }
 
@@ -79,7 +79,8 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
       const r = store.apply({ opId: shortId('op'), actor, op: { type: 'resolve_branch', branch, keep: params.keep } });
       if (!r.ok) return err(r.error);
       const words = { original: 'The map keeps the original. The change is set aside, not deleted.', variant: 'The map now follows the change. What no longer follows from it is set aside, not deleted.', both: 'Both versions stay on the map.' };
-      o.say(words[params.keep], { round, actions: o.buttons([], { created: [], changed: store.branches.get(branch)?.changed }) });
+      const b = store.branches.get(branch);
+      o.say(words[params.keep], { round, actions: o.buttons([], { created: [], changed: [b?.changed, b?.variantAssumption] }) });
       return r;
     }
     case 'connect': {

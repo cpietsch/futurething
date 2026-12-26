@@ -674,7 +674,7 @@ async function main() {
     // ---- people steer: Pause -----------------------------------------------------------------------
     step('pause and resume');
     await page.click('[data-testid=pause]');
-    report.pause.paused = await page.waitForFunction(() => window.__fs.store.state.settings.paused === true && document.querySelector('[data-testid=pause]').getAttribute('aria-pressed') === 'true', null, { timeout: 4000 })
+    report.pause.paused = await page.waitForFunction(() => window.__fs.store.state.settings.paused === true && document.querySelector('[data-testid=pause]').getAttribute('aria-label') === 'Resume agents', null, { timeout: 4000 })
       .then(() => true).catch(() => false);
     const agentItems = () => page.evaluate(() => {
       const s = window.__fs.store.state;

@@ -535,7 +535,7 @@ export const HANDLERS = {
       const a = store.nodes.get(b.changed);
       if (!a) return fail('missing_ref', `assumption "${b.changed}" does not exist`);
       if (a.type !== 'assumption' || a.branch !== 'main') return fail('invalid', 'a comparison changes one assumption on main');
-      if (a.status === 'superseded') return fail('conflict', 'that assumption is already superseded');
+      if (a.status === 'superseded') return fail('conflict', 'That assumption is no longer on the map. Put it back from the Outline, or change another one.');
       if (!nonEmpty(b.replacement)) return fail('invalid', 'branch.replacement is required');
       b.replacement = b.replacement.trim();
       if (!nonEmpty(b.label)) b.label = b.replacement.length > 60 ? `${b.replacement.slice(0, 57)}…` : b.replacement;
@@ -617,6 +617,15 @@ function resolveBranch(store, env) {
       // A branch link that still points at a claim the variant retired retires with it.
       if (goneNow(item.from) || goneNow(item.to)) supersedeItem(item, env.actor, null);
       item.branch = 'main'; item.fromBranch = b.id; touchedEdges.add(item.id);
+    }
+  }
+  if (keep === 'variant') {
+    // A premise that only carried what is gone goes with it: alone it would stand undated above the question.
+    const named = (e) => [e.from, e.to, ...(e.assumptions || []), ...(e.evidence || [])];
+    const used = new Set([...store.edges.values()].filter((e) => e.status !== 'superseded').flatMap(named));
+    for (const id of new Set([...touchedEdges].flatMap((x) => named(store.edges.get(x))))) {
+      const n = store.nodes.get(id);
+      if (n?.type === 'assumption' && n.branch === 'main' && !used.has(id) && id !== b.variantAssumption && supersedeItem(n, env.actor, null)) touchedNodes.add(id);
     }
   }
   b.state = 'resolved';

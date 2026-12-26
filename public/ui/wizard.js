@@ -50,7 +50,7 @@ function stepsFor(o) {
     icon: ICONS.zoom, pane: 'map', target: () => $('[data-testid=zoom-control]'),
     title: 'Come closer to see more',
     body: `From far away you see the shape of the answer, from close up whole cards. ${touch ? 'Drag to turn the map, pinch to zoom.' : 'Drag to turn the map, scroll to move along it, hold Ctrl and scroll to zoom.'}`,
-    tip: touch ? '' : '1 to 4 jump between the levels, 0 shows the whole map.',
+    tip: touch ? '' : '1 to 4 jump between the levels, 0 goes back to the opening view.',
   };
   if (o.hasMap?.()) return [
     {
@@ -145,7 +145,7 @@ export function createWizard(o = {}) {
         h('div', { class: 'wz-actions' },
           isFirst ? h('button', { type: 'button', class: 'btn-small', 'data-testid': 'wizard-skip', onclick: () => close() }, 'Skip')
             : h('button', { type: 'button', class: 'btn-small', 'data-testid': 'wizard-prev', onclick: () => go(idx - 1) }, 'Back'),
-          h('button', { type: 'button', class: 'btn-primary wz-next', 'data-testid': isLast ? 'wizard-done' : 'wizard-next',
+          h('button', { type: 'button', class: 'btn-primary wz-next', 'aria-describedby': isFirst ? null : 'wz-title wz-body', 'data-testid': isLast ? 'wizard-done' : 'wizard-next',
             onclick: () => (isLast ? close() : go(idx + 1)) }, isLast ? 'Got it' : 'Next'))));
     position();
     card.querySelector('.wz-next').focus({ preventScroll: true });

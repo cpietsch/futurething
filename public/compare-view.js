@@ -170,7 +170,7 @@ export function createCompareView(mapEl, o) {
       h('span', { class: `tag ${it.status}` }, tag),
       h('p', {}, text),
       isEdge && it.because ? h('p', { class: 'because' }, it.because) : null,
-      instead ? h('p', { class: 'because' }, h('span', { class: 'mono dim' }, 'instead of '), instead.text) : null,
+      instead ? h('p', { class: 'because' }, h('span', { class: 'mono dim' }, 'instead of '), h('bdi', {}, instead.text)) : null,
       h('div', { class: 'meta' },
         h('button', { type: 'button', 'data-key': `show:${it.id}`, onclick: () => o.onSelect(it.id) }, 'Show on map'),
         h('button', { type: 'button', 'data-key': `object:${it.id}`, 'aria-expanded': String(formOpen), onclick: toggle }, 'Object')));

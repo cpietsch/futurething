@@ -3,12 +3,18 @@
 
 const words = (text) => String(text || '').match(/[\p{L}\p{N}]+/gu) || [];
 
+// Words that stand in most English sentences and in no German, French, Spanish, Italian or Dutch one.
+const ENGLISH = /\b(the|and|what|if|should|how|why|which|who|would|could|does|our|every|they|their|with|without|that|from)\b/i;
+export const isEnglish = (text) => ENGLISH.test(String(text || ''));
+
 /**
  * "Deposits make borrowing cost more." -> "What if deposits make borrowing cost more?"
  * The first word loses its capital unless it is a name: "NHS", "Main Street", or a word that one of
  * `texts` (the claims on the map) writes with a capital in the middle of a sentence.
  */
 export function whatIf(premise, texts = []) {
+  // In another language "What if" would stand in front of a sentence it does not fit.
+  if (texts.length && texts.filter(isEnglish).length * 5 < texts.length && !isEnglish(premise)) return String(premise || '').trim();
   const clause = String(premise || '').trim().replace(/^what if\s+/i, '').replace(/[.?!\s]+$/, '');
   const [first = '', second = ''] = words(clause);
   const name = first === 'I' || /.\p{Lu}/u.test(first) || /^\p{Lu}/u.test(second) || [...texts].some((t) => words(t).indexOf(first, 1) > 0);

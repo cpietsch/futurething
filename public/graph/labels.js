@@ -16,7 +16,7 @@ const CSS = `
 .gx-root>canvas{position:absolute;inset:0;width:100%;height:100%;display:block;outline:none;cursor:grab}
 .gx-root.gx-drag>canvas{cursor:grabbing}
 .gx-root.gx-point>canvas{cursor:pointer}
-.gx-root>canvas:focus-visible{box-shadow:inset 0 0 0 2px ${T.line}}
+.gx-root>canvas:focus-visible{outline:2px solid ${T.ink};outline-offset:-2px}
 .gx-layer{position:absolute;inset:0;z-index:3;pointer-events:none;font-family:Newsreader,Georgia,serif}
 .gx-layer svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 .gx-label,.gx-card,.gx-count,.gx-note{position:absolute;left:0;top:0;opacity:0;visibility:hidden;transition:opacity .12s ease,visibility 0s linear .12s;pointer-events:none;will-change:transform}
@@ -367,8 +367,15 @@ export function createLabels(root) {
       return fillColumn(items, lo, hi, { maxShift });
     };
     const placeColumn = (side, placed) => {
+      // The whole column stands outside its outermost mark, as far as there is room: then every name has its line.
+      let base = null;
+      if (placed.length) {
+        const { x, limit } = placed[0].item.c.columns[side], wide = Math.max(...placed.map(({ item }) => item.el._w));
+        const far = placed.map(({ item: { c } }) => c.x + side * (c.r + 14));
+        base = side > 0 ? Math.max(x, Math.min(Math.max(...far), limit - wide)) : Math.min(x, Math.max(Math.min(...far), limit + wide));
+      }
       for (const { item, top } of placed) {
-        const { c, el } = item, w = el._w, h = el._h, { x: colX, limit } = c.columns[side];
+        const { c, el } = item, w = el._w, h = el._h, { limit } = c.columns[side], colX = base;
         // A marker that stands further out than the column pushes the name past it, if there is room.
         let edge = colX;
         for (const o of obstacles) {
