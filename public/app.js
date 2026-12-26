@@ -558,6 +558,7 @@ function keepSelectionClear() {
   if (!id || inspector.el.hidden || clearedFor === id || !graph) return;
   clearedFor = id;
   requestAnimationFrame(() => { if (inspector.id === id && !inFreeArea(id)) graph.frame(id); });
+  followSelection(id, 420); // and once more when the map has moved over for the card
 }
 new ResizeObserver(() => syncInsets()).observe(inspector.el);
 

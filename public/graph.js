@@ -222,11 +222,12 @@ export function createGraph(container, {
     if (helix) {
       const top = Math.max((Math.max(52, insets.top) + 26) * wpp - half, -400);
       // Close up, the last ring is drawn lower than the end of the axis: let the camera follow it.
-      return [Math.min(top, -HELIX.H + 80 - clamp((z - 1) * 110, 0, 240)), top];
+      // And a sheet along the bottom covers part of the window: the end of the axis has to come up above it.
+      return [Math.min(top, -HELIX.H + 80 - clamp((z - 1) * 110, 0, 240) - insets.bottom * wpp), top];
     }
     const b = layoutRes?.bounds || { minY: -GRAPH.H - 120, maxY: 120 };
     const padY = Math.max(140, view.h * 0.3 / z);
-    const minY = b.minY - padY + half;
+    const minY = b.minY - padY + half - insets.bottom * wpp;
     const maxY = Math.max(b.maxY + padY - half, topPad - half);
     return [Math.min(minY, maxY), Math.max(minY, maxY)];
   }

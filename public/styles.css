@@ -159,7 +159,7 @@ select option { background: var(--surface); color: var(--ink); }
 /* ---- empty-state welcome --------------------------------------------------------------------- */
 .welcome {
   display: flex; flex-direction: column; gap: 14px;
-  padding: 34px 0 16px;
+  padding: 34px 2px 16px;
   animation: arrive .35s var(--ease) both;
 }
 .app[data-started="true"] .welcome { display: none; }
@@ -417,7 +417,6 @@ select option { background: var(--surface); color: var(--ink); }
   background: rgba(23, 20, 17, 0.96); color: var(--ink); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
   display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100% - 24px);
 }
-.map:has(> .mode-hint:not([hidden])) .hint { display: none; }
 .app[data-panel="compare"] .mode-hint { bottom: 84px; }
 @media (min-width: 861px) { .app:not([data-panel="compare"]) .map:has(> .inspector:not([hidden])) .mode-hint { left: calc(50% - 188px); max-width: calc(100% - 400px); } } /* beside the card */
 @media (max-width: 860px) { .map:has(> .inspector:not([hidden])):not(:has(> .panel)) .mode-hint { top: 56px; bottom: auto; } } /* not over the buttons of the sheet */
@@ -773,11 +772,6 @@ select option { background: var(--surface); color: var(--ink); }
   .app { --bar: calc(42px + env(safe-area-inset-bottom, 0px)); }
   .pane-switch { padding-block: 4px calc(4px + env(safe-area-inset-bottom, 0px)); }
   .chat { padding-block: 8px; }
-  .chat-scroll { margin-top: 4px; }
-  .agents-line:empty { display: none; }
-  .welcome { gap: 8px; padding-top: 8px; }
-  .welcome-title { font-size: 24px; }
-  .composer input { height: 36px; }
   .app .gx-legend { display: none; }
   .hint { bottom: 12px; }
 
@@ -794,20 +788,6 @@ select option { background: var(--surface); color: var(--ink); }
 
   .wizard-card { padding-block: 12px; gap: 8px; }
   .wz-tip { display: none; }
-}
-@media (max-height: 480px) and (min-width: 600px) and (max-width: 860px) {
-  .app[data-started="false"] .composer-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-  .app[data-started="false"] .composer { flex: 1 1 220px; min-width: 220px; }
-  .app[data-started="false"] .setup { flex: none; margin: 0; }
-}
-
-/* the page enlarged to 400%: one column that scrolls, only the question field stays */
-@media (max-height: 480px) and (max-width: 599px) {
-  .app[data-started="false"] .chat { display: block; overflow-y: auto; }
-  .app[data-started="false"] .chat-scroll { overflow: visible; margin-right: 0; padding-right: 0; mask-image: none; }
-  .app[data-started="false"] .composer-wrap { display: contents; }
-  .app[data-started="false"] .composer { position: sticky; bottom: 0; box-shadow: 0 0 0 8px var(--ground); }
-  .method-picker { flex-wrap: wrap; }
 }
 
 /* ---- touch: a smaller field would make an iPhone zoom the page -------------------------------- */

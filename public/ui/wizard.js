@@ -71,7 +71,7 @@ function stepsFor(o) {
       icon: ICONS.method, pane: 'chat', target: () => $('.method-picker'),
       title: 'Choose how to think',
       body: 'Futures follows what could happen over time. Decision weighs options and their risks. Research tests explanations against evidence.',
-      tip: 'You can switch later, in the menu beside the name FutureThing.',
+      tip: 'You can try another one later, in the menu beside the name FutureThing.',
     },
     {
       icon: ICONS.chat, pane: 'chat', target: () => $('[data-testid=composer]'),
