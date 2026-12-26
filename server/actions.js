@@ -8,6 +8,7 @@
 
 import { S2C, isCausal, shortId } from '../shared/protocol.js';
 import { CORE_ACTIONS } from '../shared/methods/index.js';
+import { whatIf } from '../shared/questions.js';
 import { startCompare } from './compare.js';
 
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
@@ -16,6 +17,14 @@ const SUPPORT = new Set(['may_lead_to', 'affects', 'requires', 'amplifies', 'dam
 export const FULL = 'This map is full. Start a new one with New.';
 const PERSON_ONLY = new Set(['object', 'keep', 'prefer', 'comment']);
 const CORE_REPLIER = { assumption: 'critic', tension: 'critic', signal: 'scout', stakeholder: 'systems', consequence: 'systems' };
+
+const claims = (store) => [...store.nodes.values()].map((n) => n.text);
+
+/** What a Compare button asks: the model's short question, else the change itself, else which assumption it opens. */
+export function compareLabel(store, { target, replacement, label }) {
+  if (/\?$/.test(label || '')) return clip(label, 90);
+  return replacement ? whatIf(clip(replacement, 90), claims(store)) : `Change “${clip(store.node(target)?.text, 48)}”`;
+}
 
 export async function runAction(o, { kind, target, params = {}, actor, clientId }) {
   const { store } = o;
@@ -69,8 +78,8 @@ export async function runAction(o, { kind, target, params = {}, actor, clientId 
       const branch = params.branch || t0;
       const r = store.apply({ opId: shortId('op'), actor, op: { type: 'resolve_branch', branch, keep: params.keep } });
       if (!r.ok) return err(r.error);
-      const words = { original: 'Kept the original. The variant stays in history.', variant: 'Kept the variant. What no longer follows is superseded, not deleted.', both: 'Kept both versions on the map.' };
-      o.say(words[params.keep], { round });
+      const words = { original: 'The map keeps the original. The change is set aside, not deleted.', variant: 'The map now follows the change. What no longer follows from it is set aside, not deleted.', both: 'Both versions stay on the map.' };
+      o.say(words[params.keep], { round, actions: o.buttons([], { created: [], changed: store.branches.get(branch)?.changed }) });
       return r;
     }
     case 'connect': {
@@ -139,7 +148,7 @@ async function object(o, { t0, params, actor, clientId, round, ask, start, user 
         store.apply({ opId: shortId('op'), actor, prompt: m.id, round, op: { type: 'update_edge', id: edge.id, patch: { assumptions: [...(edge.assumptions || []), aId] }, baseVersion: edge.version } });
       }
       m.contributions = [aId]; m.anchor = t0; o.upsert(m);
-      o.say(`Recorded as a premise of that link: “${clip(premise, 90)}”. Change it to see what still follows.`, { round, anchor: aId, actions: [{ kind: 'compare', label: 'Compare', params: { target: aId, replacement: '' } }] });
+      o.say(`Recorded as a premise of that link: “${clip(premise, 90)}”. Change it to see what still follows.`, { round, anchor: aId, actions: [{ kind: 'compare', label: compareLabel(store, { target: aId }), params: { target: aId, replacement: '' } }] });
     }
     return { ok: true, assumption: aId };
   }
@@ -153,7 +162,7 @@ async function object(o, { t0, params, actor, clientId, round, ask, start, user 
     user: user({ target: o.describe(t0), links, extra: [`CLAIM: ${claim}`, `OBJECTION: ${text}`], limit: 1, task: 'Name the one tacit premise behind the disputed link and a contrasting premise to compare.' }),
     onSuggest: (s, run) => {
       if (s.kind !== 'compare') return;
-      run.message.actions = [{ kind: 'compare', label: 'Compare', params: { target: s.target, replacement: s.replacement } }];
+      run.message.actions = [{ kind: 'compare', label: compareLabel(store, s), params: { target: s.target, replacement: s.replacement } }];
       // The reply is about the disputed link even when the premise it names was already on the map.
       run.message.anchor ||= t0;
       o.upsert(run.message);
@@ -174,9 +183,7 @@ async function compare(o, { t0, params, actor, round, ask, err }) {
     o.say(`What should be true instead of “${clip(store.node(assumption).text, 80)}”?`, { round, anchor: assumption });
     return { ok: false, error: 'needs replacement' };
   }
-  // "Compare: what if the service comes to them…": lower-case a leading article, keep names as typed.
-  const clause = replacement.replace(/^what if\s+/i, '').replace(/^(The|A|An|Every|Each|One|All|No|Some|Only|Most)\b/, (w) => w.toLowerCase());
-  const m = ask(`Compare: what if ${clause}`);
+  const m = ask(whatIf(replacement, claims(store)));
   let started;
   try {
     started = startCompare(store, { assumptionId: named || t0, replacement, actor, prompt: m.id });

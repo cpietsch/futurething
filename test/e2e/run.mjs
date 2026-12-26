@@ -358,6 +358,11 @@ async function main() {
     report.screenshots.push(file);
   };
 
+  const mapCounts = () => page.evaluate(() => {
+    const s = window.__fs.store.state;
+    return { nodes: s.nodes.size, edges: s.edges.size, messages: s.messages.length, threadsDrawn: window.__fs.threads.count() };
+  });
+
   try {
     await page.goto(`${srv.url}/`);
     await page.waitForFunction(() => window.__fs?.store.state.connection === 'open' && window.__fs.store.state.session, null, { timeout: 10000 });
@@ -365,11 +370,27 @@ async function main() {
     await page.evaluate(() => document.fonts?.ready);
     await shot('empty');
 
+    // ---- the start page ----------------------------------------------------------------------------
+    const start = await page.evaluate(() => ({
+      controls: [...document.querySelectorAll('.map .hint, .map .phase-nav, .map .zoom-ctl')].filter((el) => el.offsetParent).length,
+      examples: document.querySelectorAll('[data-testid=starter-prompt]').length,
+    }));
+    if (start.controls) fail(`${start.controls} map controls shown before there is a map`);
+    if (start.examples !== 3) fail(`${start.examples} example questions on the start page`);
+    await page.press('[data-testid=composer-input]', 'Enter');
+    if (!/^Type a question first/.test(await page.textContent('[data-testid=agents-line]'))) fail('sending nothing said nothing');
+    await page.fill('[data-testid=composer-input]', 'Should we lend tools?');
+    const guessedMethod = await page.textContent('[data-testid=method-picker] [aria-checked=true]');
+    if (!/Decision/.test(guessedMethod)) fail(`"Should" was read as ${guessedMethod}`);
+    await page.click('[data-testid=method-undo]');
+    await page.press('[data-testid=composer-input]', 'Shift+Enter');
+    if (!/\n/.test(await page.inputValue('[data-testid=composer-input]'))) fail('Shift+Enter did not break the line');
+
     // ---- the first minute ------------------------------------------------------------------------
     step('sending the question');
     await page.evaluate(installProbe);
     await page.fill('[data-testid=composer-input]', QUESTION);
-    await page.click('[data-testid=send]');
+    await page.press('[data-testid=composer-input]', 'Enter');
     const t0 = await page.evaluate(() => window.__fs.marks.sent);
     await page.waitForFunction(() => window.__probe.ideaVisible, null, { timeout: 5000 }).catch(() => fail('idea never became visible'));
     await shot('idea');
@@ -416,6 +437,13 @@ async function main() {
 
     await page.click('[data-testid=outline-toggle]'); // close it again
     await page.waitForSelector('[data-testid=outline]', { state: 'detached' });
+
+    // ---- whose turn it is ----------------------------------------------------------------------------
+    const turn = await page.waitForFunction(() => /^Your turn/.test(document.querySelector('[data-testid=agents-line]').textContent), null, { timeout: LIVE ? 90000 : 15000 })
+      .then(() => true).catch(() => false);
+    if (!turn) fail('the chat never said that it is the reader\'s turn');
+    report.offers = await page.evaluate(() => [...document.querySelectorAll('.actions .btn-primary')].map((el) => el.textContent));
+    if (report.offers.length !== 1 || !/\?$/.test(report.offers[0])) fail(`one question should lead on, found: ${JSON.stringify(report.offers)}`);
 
     // ---- a participant brings a link into the chat ---------------------------------------------------
     const link = await page.evaluate(() => {
@@ -511,6 +539,8 @@ async function main() {
     const kept = await page.waitForFunction((b) => window.__fs.store.state.branches.get(b)?.resolved === 'both', branch, { timeout: 8000 })
       .then(() => true).catch(() => false);
     if (!kept) fail('keep both was not confirmed by the server');
+    const stray = await page.evaluate(() => /^(null|undefined|false|\[object.*)$/m.exec(document.querySelector('.messages').innerText)?.[0]);
+    if (stray) fail(`the chat prints "${stray}"`);
     report.compare.kept = kept;
     report.compare.originalStillLive = await page.evaluate((id) => {
       const s = window.__fs.store.state; const x = s.nodes.get(id) || s.edges.get(id);
@@ -542,13 +572,19 @@ async function main() {
       .then(() => true).catch(() => false);
     if (!report.pause.paused || !report.pause.resumed) fail('pause/resume did not round-trip');
 
-    report.counts = {
-      ...report.counts,
-      ...(await page.evaluate(() => {
-        const s = window.__fs.store.state;
-        return { nodes: s.nodes.size, edges: s.edges.size, messages: s.messages.length, threadsDrawn: window.__fs.threads.count() };
-      })),
-    };
+    // ---- another method means another map, with the question brought along -----------------------------
+    step('starting a Decision map of the same question');
+    await page.selectOption('[data-testid=method-select]', 'decision');
+    await page.waitForSelector('[data-testid=method-offer]:not([hidden])');
+    if (await page.evaluate(() => window.__fs.store.state.settings.method) !== 'futures') fail('the menu relabelled a map that has content');
+    report.counts = { ...report.counts, ...await mapCounts() };
+    await page.click('[data-testid=method-offer-start]');
+    await page.waitForFunction(() => window.__fs?.store.state.session && !window.__fs.store.state.messages.length, null, { timeout: 10000 });
+    const brought = await page.waitForFunction((q) => document.querySelector('[data-testid=composer-input]').value === q && window.__fs.store.state.settings.method === 'decision', QUESTION, { timeout: 4000 })
+      .then(() => true).catch(() => false);
+    if (!brought) fail('the question or the method did not come along to the new map');
+    if (page.url().includes('neighbourhood')) fail('the question is in the address');
+    await shot('same-question-as-decision');
   } catch (err) {
     fail(`run aborted: ${err.message.split('\n')[0]}`);
     try { await shot('failure'); } catch { /* page gone */ }

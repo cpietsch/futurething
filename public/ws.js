@@ -256,7 +256,7 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
     else openWs();
   });
 
-  return { send, rehello, close };
+  return { send, rehello, close, get mode() { return mode; } };
 }
 
 /** The session id lives in ?s= so a reload or a shared link reopens the same map. */

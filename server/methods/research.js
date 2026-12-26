@@ -29,7 +29,7 @@ export default {
       ask: 'Weigh the evidence so far and state 1-2 provisional findings with their conditions.' },
   ],
 
-  handback: { kind: 'design-test', type: 'hypothesis', pick: 'a hypothesis id from the MAP', labelHint: 'Design a test: <hypothesis in 2-5 words>', label: (n) => `Design a test: ${n.text}` },
+  handback: { kind: 'design-test', type: 'hypothesis', pick: 'a hypothesis id from the MAP', name: '<hypothesis in 2-5 words>', label: (name) => `How could we check “${name}”?` },
 
   replier: { signal: 'scout', stakeholder: 'systems', consequence: 'systems', hypothesis: 'hypothesiser', test: 'methodologist', finding: 'analyst', tension: 'analyst', action: 'analyst', assumption: 'critic' },
 
@@ -40,7 +40,7 @@ export default {
     },
     'design-test': {
       task: 'methodologist:design', target: 'hypothesis', targetOptional: true, error: 'Design a test works on a hypothesis',
-      say: (label) => (label ? `Design a test: ${label}` : 'Design a test'), limit: 2,
+      say: (label) => (label ? `How could we check “${label}”?` : 'How could we check this?'), limit: 2,
       ask: (p, c) => (c.target ? 'Design 1-2 tests that would tell the TARGET hypothesis apart from its rivals on the MAP.' : 'Design 1-2 quick tests that would tell the hypotheses apart.'),
     },
     synthesise: {

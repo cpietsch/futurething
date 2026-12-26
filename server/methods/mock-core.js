@@ -24,8 +24,12 @@ export function ax(p, type, k = 4) {
 export const ofType = (p, ...types) => p.map.filter((m) => types.includes(m.type));
 export const lc = (s) => lower(String(s || '').replace(/[.]$/, ''));
 
-/** The method's handback suggestion for the summary: futures Make tangible, decision pre-mortem, research test. */
-const HANDBACK = { futures: ['tangible', 'scenario', 'Make tangible'], decision: ['premortem', 'option', 'Pre-mortem'], research: ['design-test', 'hypothesis', 'Design a test'] };
+/** The method's handback suggestion for the summary: a day in a scenario, a pre-mortem on an option, a test. */
+const HANDBACK = {
+  futures: ['tangible', 'scenario', (x) => `Show a day in “${x}”`],
+  decision: ['premortem', 'option', (x) => `How could “${x}” fail?`],
+  research: ['design-test', 'hypothesis', (x) => `How could we check “${x}”?`],
+};
 
 /** Premises the critic names: about access and capacity for changes, about evidence for research. */
 export const premises = (t, method = 'futures') => (methodOf(method).id === 'research' ? [
@@ -162,14 +166,14 @@ CORE['critic:object'] = (p) => {
   return [
     { t: 'node', ref: 'a1', type: 'assumption', text: P[0], inferred: true },
     { t: 'edge', from: p.claim || p.target, to: 'a1', verb: 'rests_on', because: 'The link only holds if everyone can use it in the same way.', link: p.target },
-    { t: 'suggest', kind: 'compare', target: 'a1', replacement: 'Access is uneven and has to be arranged case by case', label: 'Compare' },
+    { t: 'suggest', kind: 'compare', target: 'a1', replacement: 'Access is uneven and has to be arranged case by case', label: 'What if access is arranged case by case?' },
     { t: 'say', text: `That link assumes ${lc(P[0])}. What if access has to be arranged case by case?` },
   ];
 };
 
 CORE['orchestrator:summary'] = (p) => {
   const m = methodOf(p.method);
-  const [kind, type, verb] = HANDBACK[m.id] || HANDBACK.futures;
+  const [kind, type, label] = HANDBACK[m.id] || HANDBACK.futures;
   const ass = p.map.find((x) => x.type === 'assumption');
   const item = p.map.find((x) => x.type === type);
   const later = /would you change first\?$/.test(p.question);
@@ -184,8 +188,8 @@ CORE['orchestrator:summary'] = (p) => {
     { t: 'tension', text: `${cap(p.t.lex.people[0])} and ${p.t.lex.people[1]} need different things from it.` },
     { t: 'next', text: 'Which assumption would you change first?' },
   ];
-  if (ass) out.push({ t: 'suggest', kind: 'compare', target: ass.id, replacement: `The opposite: ${lc(ass.text)} does not hold`, label: 'Compare: the opposite' });
-  if (item) out.push({ t: 'suggest', kind, target: item.id, label: `${verb}: ${short(item.text, 5)}` });
+  if (ass) out.push({ t: 'suggest', kind: 'compare', target: ass.id, replacement: `The opposite: ${lc(ass.text)} does not hold`, label: 'What if the opposite were true?' });
+  if (item) out.push({ t: 'suggest', kind, target: item.id, label: label(short(item.text, 5)) });
   return out;
 };
 

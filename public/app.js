@@ -10,8 +10,8 @@ import { createInspector } from './inspector.js';
 import { createCompareView } from './compare-view.js';
 import { createOutline } from './outline.js';
 import { createGraph } from './graph.js';
-import { h, clear, clientId } from './ui/dom.js';
-import { createViewSwitch, initialView, rememberView, renderHint, dismissHint } from './ui/view-switch.js';
+import { h, clear, clientId, truncate } from './ui/dom.js';
+import { createViewSwitch, initialView, rememberView, renderHint, hintDone } from './ui/view-switch.js';
 import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
 import { attachMapKeys } from './ui/map-keys.js';
 import { createWizard } from './ui/wizard.js';
@@ -29,6 +29,8 @@ const hintEl = $('.hint');
 const pausedNote = $('.paused-note');
 const connEl = $('.conn');
 const params = new URLSearchParams(location.search);
+const pageTitle = document.title;
+const ASK = 'ft-ask';             // a question on its way to a new map: { method, text }
 const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const narrowQuery = matchMedia('(max-width: 860px)');   // one pane at a time: Chat | Map
 const touchQuery = matchMedia('(pointer: coarse)');
@@ -51,7 +53,7 @@ const myName = params.get('name') || kept.get('fs-name') || (params.get('role') 
 const ws = connect({
   // personId is a server extension: the same person keeps their id (and stars) across reconnects.
   hello: () => ({ session: store.state.session || sessionFromUrl(), name: myName, role: params.get('role') || 'facilitator',
-    personId: store.state.you?.id || tab.get('fs-person') || undefined }),
+    personId: store.state.you?.id || tab.get('fs-person') || kept.get('fs-person') || undefined }),
   snapshot: () => store.exportSnapshot(),
   onState: (st) => store.setConnection(st),
   onMessage: handle,
@@ -63,13 +65,13 @@ function handle(msg) {
     case S2C.welcome:
       store.applyWelcome(msg);
       writeSessionToUrl(msg.session);
-      if (msg.you?.id) tab.set('fs-person', msg.you.id);
+      if (msg.you?.id) {
+        tab.set('fs-person', msg.you.id);
+        if (keepsMaps()) kept.set('fs-person', msg.you.id); // whoever opens a kept map again wrote it: "You"
+      }
       if (!appliedUrlMethod) {
         appliedUrlMethod = true;
-        const urlMethod = params.get('method');
-        if (urlMethod && METHODS[urlMethod] && !store.state.nodes.size && store.state.settings.method !== urlMethod) {
-          settings({ method: urlMethod });
-        }
+        if (!store.state.nodes.size) beginEmpty();
       }
       break;
     case S2C.ops:
@@ -109,15 +111,30 @@ function handle(msg) {
   }
 }
 
+/** Does this browser keep the maps itself (Vercel), or a server of its own? */
+const keepsMaps = () => ws.mode === 'sse';
+
+/** An empty map starts with the method of the address, or with a question brought from another map. */
+function beginEmpty() {
+  let ask = null;
+  try { ask = JSON.parse(tab.get(ASK)); } catch { /* not ours */ }
+  tab.remove(ASK);
+  const method = ask?.method || params.get('method');
+  if (Object.hasOwn(METHODS, method) && store.state.settings.method !== method) settings({ method });
+  if (ask?.text) chat.prefill(ask.text);
+  else if (!touchQuery.matches) chat.focusComposer();
+}
+
+/** What the first draft lacks after a minute, and what to do about it. */
 function metricsLine(m) {
-  const bits = [];
-  if (m.firstDraftMs != null) bits.push(`First draft in ${Math.round(m.firstDraftMs / 1000)} s`);
-  if (m.missing?.length) bits.push(`still missing at one minute: ${m.missing.join(', ')}`);
-  if (!bits.length) return;
-  store.upsertMessage({ id: `metrics-${m.sentAt}`, role: 'system', text: bits.join(' · '), contributions: [], _synthetic: true });
+  if (!m.missing?.length) return;
+  store.upsertMessage({ id: `metrics-${m.sentAt}`, role: 'system', contributions: [], _synthetic: true,
+    text: `Not on the map yet: ${m.missing.join(', ')}. Ask for it in a message, or open an item and add it there.` });
 }
 
 // ---- outgoing ---------------------------------------------------------------------------------------
+const question = () => store.state.nodes.get('idea')?.text || store.state.pendingIdea?.text || '';
+
 function sendText(text) {
   const s = store.state;
   const selection = s.selection.slice();
@@ -172,9 +189,10 @@ function settings(patch) {
 
 // ---- chat -------------------------------------------------------------------------------------------
 const chat = createChat($('.chat'), {
-  store,
+  store, keepsMaps, narrow: narrowQuery,
   onSend: sendText,
   onAction: (m, a) => {
+    if (a.kind === 'ask-again') return sendText(a.params.text);
     const p = { ...(a.params || {}) };
     const target = p.target;
     delete p.target;
@@ -186,7 +204,10 @@ const chat = createChat($('.chat'), {
     }
     action(a.kind, target ?? (m.selection?.length ? (m.selection.length === 1 ? m.selection[0] : m.selection) : undefined), { ...p, message: m.id });
   },
+  onOpenCompare: (branch) => { closedCompares.delete(branch); askedCompare = true; openCompare(branch); },
+  onNewMap: (method) => { tab.set(ASK, JSON.stringify({ method, text: question() })); location.href = '/'; },
   onFocusMessage: (id) => store.setFocusMessage(id),
+  onShowMap: () => showPane('map'),
   onShowOnMap: (id) => { showPane('map'); graph?.frame(id); },
   onSelectItem: (id) => { showPane('map'); select([id]); },
   onSettings: settings,
@@ -203,7 +224,11 @@ function showPane(pane) {
 }
 paneSwitch.addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) showPane(b.dataset.pane); });
 
-const wizard = createWizard({ onStep: (step) => { if (step.pane) showPane(step.pane); }, onClose: () => { if (!store.state.messages.length) showPane('chat'); } });
+// The controls of the map hide while there is no map; the tour points at them all the same.
+const wizard = createWizard({
+  onStep: (step) => { appEl.dataset.tour = ''; if (step.pane) showPane(step.pane); },
+  onClose: () => { delete appEl.dataset.tour; if (!store.state.messages.length) showPane('chat'); },
+});
 $('.guide-btn')?.addEventListener('click', () => wizard.open(0));
 
 // ---- map panels -------------------------------------------------------------------------------------
@@ -478,10 +503,12 @@ store.subscribe((changes) => {
     $('.presence').title = others.length ? `${others.length === 1 ? 'One other person is' : `${others.length} others are`} here: ${others.map((p) => p.name).join(', ')}` : '';
   }
   appEl.dataset.started = String(s.messages.length > 0 || s.nodes.size > 0 || !!s.pendingIdea);
+  document.title = question() ? `${truncate(question(), 60)} · FutureThing` : pageTitle;
   if (graph && (changes.has('graph') || changes.has('settings') || changes.has('selection') || changes.has('focus') || changes.has('branches') || changes.has('rounds'))) pushToGraph(changes);
   if (changes.has('selection') && s.session) ws.send({ t: C2S.presence, selection: s.selection }); // never in the history
   if (changes.has('selection') || changes.has('graph') || changes.has('settings')) {
     const last = s.selection[s.selection.length - 1];
+    if (last && hintDone('ask')) updateHint();
     if (last && s.selection.join() !== inspectorDismissed) { if (inspector.id !== last) inspector.show(last); else inspector.render(); }
     else if (!last) inspector.hide();
     if (!last) clearedFor = '';
@@ -590,10 +617,9 @@ try {
   });
   mapEl.classList.add('graph-ready');
   new ResizeObserver(() => { graph.resize(); syncInsets(); }).observe(mapEl);
-  const moved = (ev) => { if (ev.type === 'wheel' || ev.buttons || ev.type === 'click') dismissHint(hintEl); };
+  const moved = (ev) => { if ((ev.type === 'wheel' || ev.buttons) && hintDone('move')) updateHint(); };
   mapEl.querySelector('.gx-root')?.addEventListener('wheel', moved, { passive: true });
   mapEl.querySelector('.gx-root')?.addEventListener('pointermove', moved);
-  mapEl.querySelector('.gx-root')?.addEventListener('click', moved);
   reducedMotionQuery.addEventListener('change', (e) => graph.setReducedMotion(e.matches));
   zoomCtl.el.hidden = false;
   onGraphZoom(graph.getZoom(), { quiet: true });

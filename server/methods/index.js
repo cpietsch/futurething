@@ -5,7 +5,7 @@
 //   tasks    { "<agent>:<task>": { agent, prompt, tier, limit, budgetMs, maxTokens } }
 //   plan     [{ task, ask, limit?, focus?, showFocus?, wait?, once?, followup?, useFrame? }]
 //   extra    optional step for draft mode's automatic extra round (default: systems on the frontier)
-//   handback { kind, type, pick, labelHint, label(node) }
+//   handback { kind, type, pick, name, label(name) }
 //   replier  { [nodeType]: agentId }
 //   actions  { [actionId]: { task, target?, targetOptional?, error?, say, limit, ask, extra?, withDetail? } }
 //   prompts  { [promptKey]: (settings, helpers) => slots object (core personas) | full prompt string }

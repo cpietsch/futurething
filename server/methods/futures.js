@@ -31,7 +31,7 @@ export default {
   ],
 
   // What the hand-back offers next to Compare, and what the summary model is asked to suggest.
-  handback: { kind: 'tangible', type: 'scenario', pick: 'a scenario id from the MAP', labelHint: 'Make tangible: <scenario name>', label: (n) => `Make tangible: ${n.text}` },
+  handback: { kind: 'tangible', type: 'scenario', pick: 'a scenario id from the MAP', name: '<scenario name>', label: (name) => `Show a day in “${name}”` },
 
   // Who answers a comment on an item of this type.
   replier: { signal: 'scout', driver: 'scout', consequence: 'systems', stakeholder: 'systems', scenario: 'scenarios', uncertainty: 'scenarios', wildcard: 'scenarios', persona: 'narrator', artefact: 'narrator', action: 'strategist', tension: 'critic', assumption: 'critic' },
@@ -53,7 +53,7 @@ export default {
     },
     tangible: {
       task: 'narrator:tangible', target: 'scenario', error: 'Make tangible works on a scenario', withDetail: true,
-      say: (label) => `Make tangible: ${label}`, limit: 3,
+      say: (label) => `Show a day in “${label}”`, limit: 3,
       ask: 'Make the TARGET scenario tangible: a fictional person, an ordinary day, an artefact.',
     },
     backcast: {

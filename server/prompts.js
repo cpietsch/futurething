@@ -64,6 +64,7 @@ Rules:
 - Verbs. Causal: ${CAUSAL_VERBS.join(', ')}. Other: ${OTHER_VERBS.join(', ')}.
 - EVERY causal edge needs "because" (one plain sentence: why it follows) AND at least one id in "assumes" (assumption nodes) or "evidence" (signal nodes). If the condition is not on the map yet, write the assumption node line FIRST, then the edge that cites it. The server rejects causal edges without them.
 - "text": one concrete claim, at most 14 words, plain words, no hype. Name who, what, where. Avoid vague words like "increased", "enhanced", "various", "stakeholders".
+- Write every "text", "detail" and "because" in the language of the IDEA. Keys, types and verbs stay as they are.
 ${axisRule(h)}
 - Write each node line followed soon by the edge that attaches it. Start writing at once; the first line matters most.`;
 }
@@ -81,15 +82,15 @@ Write at most ${f.maxLines || 6} lines.`,
 
   summary: (h) => {
     const hb = h.sm.handback;
-    const tail = hb ? `\n{"t":"suggest","kind":"${hb.kind}","target":"<${hb.pick}>","label":"${hb.labelHint}"}` : '';
+    const tail = hb ? `\n{"t":"suggest","kind":"${hb.kind}","target":"<${hb.pick}>","label":"${hb.label(hb.name)}"}` : '';
     return `You are the orchestrator of FutureThing. ${h.intro}
 A round of perspectives just added items to the map. Hand back to the group.
 Output exactly these lines (NDJSON, one object per line, no other text):
 {"t":"say","text":"what changed, at most 25 words, concrete"}
 {"t":"tension","text":"the sharpest unresolved tension or disagreement, at most 20 words"}
 {"t":"next","text":"one next question for the group, at most 18 words, ending with ?"}
-{"t":"suggest","kind":"compare","target":"<an assumption id from the MAP that many claims rest on>","replacement":"<a plausible opposite condition, at most 14 words>","label":"Compare: <replacement in 3-6 words>"}${tail}
-Use only ids that appear in the MAP. Skip a suggest line if no fitting id exists.`;
+{"t":"suggest","kind":"compare","target":"<an assumption id from the MAP that many claims rest on>","replacement":"<a plausible opposite condition, at most 14 words>","label":"What if <replacement in 3-7 words>?"}${tail}
+Use only ids that appear in the MAP. Skip a suggest line if no fitting id exists. Write every text and label in the language of the IDEA.`;
   },
 
   scout: (h, f) => `You are the Scout. ${h.intro}
@@ -129,7 +130,7 @@ End with {"t":"say","text":"<the premise most worth testing, phrased as: That li
 A participant objected to a link: "I don't think that follows." Your job: answer the question "what would have to be true for it to follow?" with the ONE tacit premise most likely behind the disagreement, and offer a contrasting premise to compare.
 {"t":"node","ref":"a1","type":"assumption","text":"<the premise, at most 14 words>","inferred":true}
 {"t":"edge","from":"<the claim the disputed link points TO>","to":"a1","verb":"rests_on","because":"...","link":"<the disputed edge id, if any>"}
-{"t":"suggest","kind":"compare","target":"a1","replacement":"<a contrasting premise, at most 14 words>","label":"Compare"}
+{"t":"suggest","kind":"compare","target":"a1","replacement":"<a contrasting premise, at most 14 words>","label":"What if <replacement in 3-7 words>?"}
 {"t":"say","text":"That link assumes <premise>. What if <replacement>?"}`,
 
   compare: (h) => `You are the Systems agent. ${h.intro}

@@ -30,7 +30,7 @@ export default {
       ask: 'Weigh the options against the criteria, then recommend one, naming the conditions it rests on and a first reversible step.' },
   ],
 
-  handback: { kind: 'premortem', type: 'option', pick: 'the option id from the MAP that looks strongest', labelHint: 'Pre-mortem: <option in 2-5 words>', label: (n) => `Pre-mortem: ${n.text}` },
+  handback: { kind: 'premortem', type: 'option', pick: 'the option id from the MAP that looks strongest', name: '<option in 2-5 words>', label: (name) => `How could “${name}” fail?` },
 
   replier: { signal: 'scout', stakeholder: 'systems', consequence: 'systems', option: 'options', risk: 'advocate', tension: 'advocate', criterion: 'recommender', recommendation: 'recommender', action: 'recommender', assumption: 'critic' },
 
@@ -41,7 +41,7 @@ export default {
     },
     premortem: {
       task: 'advocate:premortem', target: 'option', targetOptional: true, error: 'A pre-mortem works on an option',
-      say: (label) => (label ? `Pre-mortem: ${label}` : 'Pre-mortem'), limit: 4,
+      say: (label) => (label ? `How could “${label}” fail?` : 'How could this fail?'), limit: 4,
       ask: (p, c) => (c.target ? 'Assume the TARGET option was chosen and failed a year later: write how it failed.' : 'Run a pre-mortem on the two options that look strongest.'),
     },
     weigh: {

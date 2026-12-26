@@ -317,7 +317,7 @@ LIBRARY['critic:critique'] = (p) => {
 LIBRARY['critic:object'] = (p) => [
   { t: 'node', ref: 'a1', type: 'assumption', text: PREMISES_LIB[0], inferred: true },
   { t: 'edge', from: p.claim || p.target, to: 'a1', verb: 'rests_on', because: 'The link only holds if the nearby branch has the tool.', link: p.target },
-  { t: 'suggest', kind: 'compare', target: 'a1', replacement: 'Branches share one stock and tools travel on request', label: 'Compare' },
+  { t: 'suggest', kind: 'compare', target: 'a1', replacement: 'Branches share one stock and tools travel on request', label: 'What if the tools travel instead?' },
   { t: 'say', text: 'That link assumes every branch stocks the tools its neighbours need. What if the drill travels?' },
 ];
 
@@ -369,8 +369,8 @@ LIBRARY['orchestrator:summary'] = (p) => {
     { t: 'tension', text: 'Closer lending raises demand for the same few tools.' },
     { t: 'next', text: 'Which assumption would you change first?' },
   ];
-  if (ass) out.push({ t: 'suggest', kind: 'compare', target: ass.id, replacement: 'Branches share one stock and tools travel on request', label: 'Compare: the tool travels' });
-  if (sc) out.push({ t: 'suggest', kind: 'tangible', target: sc.id, label: `Make tangible: ${sc.text}` });
+  if (ass) out.push({ t: 'suggest', kind: 'compare', target: ass.id, replacement: 'Branches share one stock and tools travel on request', label: 'What if the tools travel instead?' });
+  if (sc) out.push({ t: 'suggest', kind: 'tangible', target: sc.id, label: `Show a day in “${sc.text}”` });
   return out;
 };
 
