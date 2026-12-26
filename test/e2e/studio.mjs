@@ -106,6 +106,7 @@ const STEPS = {
     await third.page.waitForFunction(() => window.__fs?.store.state.nodes.size > 5);
     check('pass: a shared map brings its method', (await third.state()).studio?.name === 'Two questions');
     await third.id('method-select').selectOption('to-studio');
+    await third.id('method-offer-start').click();
     await third.id('studio-name').waitFor();
     check('pass: which can be opened and changed from there', await third.id('studio-name').inputValue() === 'Two questions');
     await third.id('studio-name').fill('Mine now');
@@ -170,6 +171,76 @@ const STEPS = {
     await m.page.waitForFunction(() => window.__fs.store.state.settings.studio);
     check('choose: and so do four tabs', await m.id('method-studio').evaluate((el) => el.getBoundingClientRect().right <= innerWidth));
     await m.context.close();
+  },
+  async twice() { // the same method in two tabs, on an older map, behind Back
+    const v = await visitor();
+    await build(v, site.url);
+    const b = await v.tab(`${site.url}studio/`);
+    await b.id('studio-own-open').click();
+    await b.id('studio-agent-job').first().fill('Say what could be wrong, and for whom.');
+    await v.page.waitForFunction(() => document.querySelector('[data-testid=studio-agent-job]').value.endsWith('for whom.'));
+    await v.id('studio-name').fill('Three questions');
+    await b.page.waitForFunction(() => document.querySelector('[data-testid=studio-name]').value === 'Three questions');
+    const kept = await v.page.evaluate(() => JSON.parse(localStorage.getItem('ft-methods')));
+    check('twice: two tabs keep what was typed in either', kept.length === 1 && kept[0].draft.name === 'Three questions' && kept[0].draft.team[0].job.endsWith('for whom.'), JSON.stringify(kept));
+    await b.page.close();
+
+    await v.page.goto(site.url);
+    await v.id('method-studio').click();
+    await v.id('welcome-studio').click();
+    await v.id('studio-name').fill('Four questions');
+    await v.page.goBack();
+    await v.page.waitForFunction(() => window.__fs?.store.state.settings.studio?.name === 'Four questions');
+    check('twice: Back to a start page brings the method as it is now', true);
+    await v.id('composer-input').fill('Should we move?');
+    await v.page.keyboard.press('Enter');
+    await v.finished();
+    const map = v.page.url();
+    await v.page.goto(`${site.url}studio/`);
+    await v.id('studio-own-open').click();
+    await v.id('studio-name').fill('Five questions');
+    await v.page.goto(map);
+    await v.page.waitForFunction(() => window.__fs?.store.state.nodes.size > 5);
+    await v.id('method-select').selectOption('to-studio');
+    await v.id('method-offer-start').click();
+    await v.id('studio-name').waitFor();
+    check('twice: the method of an older map opens as it was', await v.id('studio-name').inputValue() === 'Four questions' && /as this map has it/.test(await v.id('studio-note').innerText()));
+    await v.page.goto(`${site.url}studio/`);
+    check('twice: looking at it does not bring it back into the list', await v.id('studio-own-open').count() === 1 && /Five/.test(await v.id('studio-own-open').innerText()));
+
+    await v.page.goto(map);
+    await v.page.waitForFunction(() => window.__fs?.store.state.nodes.size > 5);
+    await v.id('method-select').focus();
+    await v.page.keyboard.press('End');
+    await v.page.waitForTimeout(400);
+    check('twice: a key in the menu of a map asks before it leaves', v.page.url() === map && await v.id('method-offer-start').isVisible());
+    check('twice: no errors on the page', !v.errors.length, v.errors.join(' | '));
+    await v.context.close();
+  },
+  async gaps() {
+    const v = await visitor({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+    await build(v, site.url);
+    await v.id('studio-add-stage').tap();
+    await v.id('studio-question').fill('Should we move?');
+    await v.id('studio-try').tap();
+    const seen = () => v.id('studio-gaps').evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
+    check('gaps: a stage without a name is named, where one can see it', /Name stage 4/.test(await v.id('studio-gaps').innerText()) && await seen(), await v.id('studio-gaps').innerText());
+    await v.id('studio-stage').nth(3).fill('After');
+    check('gaps: and it goes when that is done', await v.id('studio-gaps').isHidden());
+    await v.id('studio-agent-job').nth(1).fill('');
+    await v.id('studio-link').tap();
+    check('gaps: so does an agent without a job, also for a link', /Tell agent 2/.test(await v.id('studio-gaps').innerText()) && await seen());
+    await v.context.close();
+    const many = await visitor({ at: `${site.url}studio/` });
+    await many.page.evaluate((own) => localStorage.setItem('ft-methods', JSON.stringify([own, ...Array.from({ length: 25 }, (_, i) => ({ id: `x${i}`, at: 1, shared: true, draft: { name: `S${i}` } })), { ...own, id: 'old', draft: { ...own.draft, name: 'My oldest' } }])),
+      { id: 'mine', at: 2, draft: { name: 'Mine', stages: ['A', 'B'], team: [{ name: 'X', job: 'Look.', makes: 'risk', stage: 1 }], names: {}, examples: [] } });
+    const link = await many.page.evaluate(async () => { const m = JSON.parse(localStorage.getItem('ft-methods'))[0].draft; m.name = 'From a link'; const s = new Blob([JSON.stringify(m)]).stream().pipeThrough(new CompressionStream('deflate')); const b = new Uint8Array(await new Response(s).arrayBuffer()); return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); });
+    await many.page.goto(`${site.url}#x`);
+    await many.page.goto(`${site.url}studio/#s1=${link}`);
+    await many.id('studio-name').waitFor();
+    const names = await many.page.evaluate(() => JSON.parse(localStorage.getItem('ft-methods')).map((m) => m.draft.name));
+    check('gaps: a method from a link never pushes out one of the visitor\'s own', names[0] === 'From a link' && names.includes('Mine') && names.includes('My oldest') && names.length === 22, names.join());
+    await many.context.close();
   },
   async blocked() {
     const v = await visitor();

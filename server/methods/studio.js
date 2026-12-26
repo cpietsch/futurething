@@ -77,7 +77,7 @@ function planOf({ team, names }) {
 /** The automatic extra round goes on from the last consequences, with whoever wrote them: nobody joins whom the group did not ask. */
 function extraOf({ team }, plan) {
   const i = team.findIndex((a) => a.makes === 'consequence');
-  return i < 0 ? {} : { extra: { ...plan[i], limit: 3, wait: undefined, focus: 'frontier', ask: `${plan[i].ask} Go one step further from the items in FOCUS, with what nobody has said yet.` } };
+  return i < 0 ? { extra: null } : { extra: { ...plan[i], limit: 3, wait: undefined, focus: 'frontier', ask: `${plan[i].ask} Go one step further from the items in FOCUS, with what nobody has said yet.` } };
 }
 
 const servers = new WeakMap();

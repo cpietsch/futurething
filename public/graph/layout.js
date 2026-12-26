@@ -134,7 +134,7 @@ export function createGraphLayout() {
     const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
     const m = methodOf(s);
     const isStages = m.axis.kind === 'stages';
-    const key = `${m.id}|${s.now}|${s.horizon}`;
+    const key = `${m.id}|${m.axis.stops?.length}|${s.now}|${s.horizon}`;
     if (key !== lastKey) {
       cache.clear();
       cellOf.clear();

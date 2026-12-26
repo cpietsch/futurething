@@ -7,7 +7,7 @@ import { local } from './ui/storage.js';
 
 const KEY = 'ft-methods';
 const VERSION = 's1'; // of a link that carries a method: /studio/#s1=<packed>
-const MOST = 50;
+const MOST_SHARED = 20; // methods from links that nobody changed: the oldest make way for new ones
 
 /** All of them, the last one worked on first: { id, at, draft }. */
 export function listMethods() {
@@ -19,8 +19,12 @@ export function listMethods() {
 /** Those a map can use: { id, spec }. */
 export const readyMethods = () => listMethods().map(({ id, draft }) => ({ id, spec: cleanStudio(draft) })).filter((m) => m.spec);
 
-/** Keep a draft. False when the browser refuses. */
-export const saveMethod = (id, draft) => local.set(KEY, JSON.stringify([{ id, at: Date.now(), draft }, ...listMethods().filter((m) => m.id !== id)].slice(0, MOST)));
+/** Keep a draft. False when the browser refuses. `shared`: it only came in a link, so it never takes the place of one the visitor made. */
+export function saveMethod(id, draft, shared = false) {
+  const all = [{ id, at: Date.now(), draft, ...(shared && { shared }) }, ...listMethods().filter((m) => m.id !== id)];
+  let n = 0;
+  return local.set(KEY, JSON.stringify(all.filter((m) => !m.shared || ++n <= MOST_SHARED)));
+}
 export const removeMethod = (id) => local.set(KEY, JSON.stringify(listMethods().filter((m) => m.id !== id)));
 export const newMethodId = () => shortId('k');
 

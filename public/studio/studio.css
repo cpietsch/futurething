@@ -35,7 +35,7 @@
 
 /* editor */
 .studio-edit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 56px; align-items: start; }
-.studio-side { position: sticky; top: 76px; }
+.studio-side { position: sticky; top: 76px; max-height: calc(100vh - 84px); overflow-y: auto; margin: 0 -4px; padding: 0 4px 4px; }
 .field { display: flex; flex-direction: column; gap: 5px; margin-top: 14px; min-width: 0; }
 .field-name { font: 500 12.5px/1.4 var(--mono); color: var(--soft); }
 .field-hint { font-size: 15px; line-height: 1.35; }
@@ -79,17 +79,17 @@
 
 .try .field { margin-top: 18px; }
 .try-examples { display: grid; gap: 2px; margin-top: 8px; }
-.try-examples .link { font-size: 15.5px; line-height: 1.35; padding: 4px 0; color: var(--soft); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.try-examples .link { overflow-wrap: anywhere; font-size: 15.5px; line-height: 1.35; padding: 4px 0; color: var(--soft); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
 .try-examples .link:hover { color: var(--ink); }
 .try-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 10px; }
-.gaps { list-style: none; margin: 12px 0 0; padding: 0; color: var(--hot-text); font-size: 16px; }
+.gaps { list-style: none; margin: 12px 0 8px; padding: 0; color: var(--hot-text); font-size: 16px; }
 .studio .link-box { margin-bottom: 10px; font: 500 12px/1.4 var(--mono); }
 .studio-form > .link { color: var(--dim); }
 .studio-form > .link:hover { color: var(--ink); }
 
 @media (max-width: 860px) {
   .studio-edit { grid-template-columns: minmax(0, 1fr); gap: 34px; }
-  .studio-side { position: static; }
+  .studio-side { position: static; max-height: none; overflow: visible; }
   .studio input[type="text"], .studio textarea { font-size: 17px; }
   .studio select { font-size: 16px; }
   .icon-btn { width: 40px; height: 40px; }

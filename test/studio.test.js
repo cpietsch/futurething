@@ -39,6 +39,8 @@ test('templates are complete and come through the check unchanged', () => {
   }
   assert.equal(cleanStudio(blankStudio()), null);
   assert.deepEqual(studioGaps(blankStudio()).map((g) => g.field), ['name', 'team']);
+  const half = { ...TEMPLATES[0], stages: ['Ask', '|', 'End'], team: [TEMPLATES[0].team[0], { name: 'Sceptic', job: ' ', makes: 'risk', stage: 1 }] };
+  assert.deepEqual(studioGaps(half).map((g) => g.field), ['stage-1', 'job-1'], 'what cleanStudio() would leave out is named first');
 });
 
 test('whatever arrives becomes a bounded record or nothing', () => {
@@ -124,6 +126,20 @@ test('the extra round of a draft goes to whoever writes consequences', async () 
   assert.ok(!seen.some((c) => c.agent.startsWith('systems')), 'and not to an agent the method does not have');
   assert.ok([...store.nodes.values()].every((n) => n.author.id !== 'systems'));
   assert.deepEqual([...new Set([...store.nodes.values()].filter((n) => n.author.id === `member${at}` && n.type !== 'assumption').map((n) => n.type))], ['consequence']);
+});
+
+test('without anybody who writes consequences there is no extra round', async () => {
+  const { store, o, set, seen } = setup(TEMPLATES[0]);
+  set();
+  o.settings({ mode: 'draft' }, ANA);
+  await o.send({ text: TEMPLATES[0].examples[0], actor: ANA });
+  await o.idle();
+  await o.action({ kind: 'expand', target: [...store.nodes.values()].find((n) => n.type === 'signal').id, actor: ANA });
+  await o.idle();
+  assert.ok([...store.nodes.values()].some((n) => n.type === 'consequence'));
+  await o.send({ text: 'What should we try first?', actor: ANA });
+  await o.idle();
+  assert.ok(!seen.some((c) => c.agent === 'systems:round'));
 });
 
 test('nothing anybody wrote enters a system prompt', async () => {

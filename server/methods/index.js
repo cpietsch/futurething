@@ -4,7 +4,7 @@
 //   id, context(settings) -> one sentence for every prompt,
 //   tasks    { "<agent>:<task>": { agent, prompt, tier, limit, budgetMs, maxTokens } }
 //   plan     [{ task, ask, limit?, focus?, showFocus?, extra?, wait?, once?, followup?, useFrame? }]
-//   extra    optional step for draft mode's automatic extra round (default: systems on the frontier)
+//   extra    optional step for draft mode's automatic extra round (default: systems on the frontier; null: no such round)
 //   handback { kind, type, pick, name, label(name) }
 //   replier  { [nodeType]: agentId }
 //   actions  { [actionId]: { task, target?, targetOptional?, error?, say, limit, ask, extra?, withDetail? } }

@@ -421,6 +421,7 @@ select option { background: var(--surface); color: var(--ink); }
 .setup-more { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 28px; }
 .setup-more select { height: 28px; padding: 0 26px 0 9px; }
 .method-note { min-width: 0; color: var(--soft); font-size: 15px; line-height: 1.35; }
+.method-note select { max-width: 100%; text-overflow: ellipsis; }
 .method-note .link { color: var(--ink); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
 .method-note .link:hover { text-decoration-color: var(--ink); }
 .where-note { margin: 6px 0 0; font-size: 14px; line-height: 1.4; min-height: 2.8em; }

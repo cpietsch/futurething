@@ -8,7 +8,7 @@ import { connect, sessionFromUrl } from './ws.js';
 import { stoppedQuestion } from './settle.js';
 import { takeLink } from './share.js';
 import { copyMap, loadMap } from './saved.js';
-import { readyMethods } from './own-methods.js';
+import { packMethod, readyMethods } from './own-methods.js';
 import { createChat } from './chat.js';
 import { createThreads } from './threads.js';
 import { createInspector } from './inspector.js';
@@ -184,10 +184,13 @@ function beginEmpty() {
   const studio = method === STUDIO ? cleanStudio(ask?.studio) : null;
   if (studio) settings({ method, studio });
   else if (Object.hasOwn(METHODS, method) && store.state.settings.method !== method) settings({ method });
+  else chat.followStudio();
   if (ask?.text && ask.send) sendText(ask.text); // Try it, in the Studio
   else if (ask?.text) chat.prefill(ask.text);
   else if (!touchQuery.matches) chat.focusComposer();
 }
+
+window.addEventListener('pageshow', (ev) => { if (ev.persisted) chat.followStudio(); });
 
 /** What the first draft lacks after a minute, and what to do about it. */
 function metricsLine(m) {
@@ -300,7 +303,7 @@ const chat = createChat($('.chat'), {
     action(a.kind, target ?? (m.selection?.length ? (m.selection.length === 1 ? m.selection[0] : m.selection) : undefined), { ...p, message: m.id });
   },
   onNewMap: (pick) => { tab.set(ASK, JSON.stringify({ ...pick, text: question() })); location.href = '/'; },
-  onStudio: (spec) => { if (spec) tab.set(STUDIO_OPEN, JSON.stringify({ spec })); location.href = '/studio/'; },
+  onStudio: async (spec) => { const handed = !spec || tab.set(STUDIO_OPEN, JSON.stringify({ spec })); location.href = `/studio/${handed ? '' : `#${await packMethod(spec)}`}`; }, // storage blocked: the address carries it
   onFocusMessage: (id) => store.setFocusMessage(id),
   onShowMap: () => { showPane('map'); if (byKeyboard) graph?.focusItem('idea'); },
   onShowOnMap: (id) => { showPane('map'); if (graph) graph.frame(id); else select([id]); },

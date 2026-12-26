@@ -15,7 +15,7 @@ let draft = null;
 let question = '';
 let deleting = null;  // the method whose Delete waits for a second press
 let note = '';        // one line above everything else, for example about a link
-let told = false;     // Try was pressed too early: say what is missing until it is there
+let told = null;      // 'try' or 'link' was pressed too early: say what is missing until it is there
 let kept = null;      // did the browser take the last change; null before there was one
 
 const copy = (x) => JSON.parse(JSON.stringify(x));
@@ -37,10 +37,10 @@ function edit(entry) {
   ({ id } = entry);
   draft = whole(entry.draft);
   question = '';
-  told = false;
-  kept = deleting = null;
+  told = kept = deleting = null;
   render();
   scrollTo(0, 0);
+  root.querySelector('.studio-form h1').focus({ preventScroll: true }); // the button that opened it is gone
 }
 /** Start with a copy of something. It is kept from the first change on. */
 const begin = (from) => edit({ id: newMethodId(), draft: copy(from) });
@@ -48,6 +48,7 @@ const begin = (from) => edit({ id: newMethodId(), draft: copy(from) });
 /** Something was typed: keep it, and show it in the picture. */
 function changed() {
   kept = saveMethod(id, draft);
+  linkBox.hidden = true; // it holds the method as it was
   renderKept();
   if (told) renderGaps();
   renderPicture();
@@ -114,7 +115,7 @@ const stageName = (i) => draft.stages[i].trim() || `Stage ${i + 1}`;
 function agentCard(a, i) {
   const n = i + 1;
   const twin = draft.team.findIndex((b) => b.makes === a.makes);
-  return h('li', { class: 'agent-card', 'data-testid': 'studio-agent' },
+  return h('li', { class: 'agent-card', 'data-testid': 'studio-agent' }, h('div', { role: 'group', 'aria-label': `Agent ${n}` },
     h('div', { class: 'agent-top' },
       h('span', { class: `c-glyph ${glyph(a.makes)}`, 'aria-hidden': 'true' }),
       h('h3', { class: 'mono' }, `Agent ${n}`),
@@ -128,7 +129,7 @@ function agentCard(a, i) {
         draft.team.forEach((b, k) => { const other = k !== i && b.makes === a.makes && root.querySelector(`[data-key="label-${k}"]`); if (other) other.value = v; });
       } }),
       h('div', { class: 'at-stage' }, pick('At stage', draft.stages.map((_, k) => [k, stageName(k)]), a.stage, (v) => { a.stage = Number(v); changed(); }, `at-${i}`, 'studio-agent-stage'))),
-    h('p', { class: 'dim agent-hint' }, `${KINDS[a.makes].hint}.${twin !== i ? ` Agent ${twin + 1} adds the same kind, so they share its name.` : ''}`));
+    h('p', { class: 'dim agent-hint' }, `${KINDS[a.makes].hint}.${twin !== i ? ` Agent ${twin + 1} adds the same kind, so they share its name.` : ''}`)));
 }
 function teamPart() {
   const n = draft.team.length;
@@ -168,19 +169,23 @@ function renderPicture() {
 const gapsBox = h('ul', { class: 'gaps', role: 'alert', 'data-testid': 'studio-gaps' });
 function renderGaps() {
   const gaps = studioGaps(draft);
-  if (told && !question.trim()) gaps.push({ field: 'question', text: 'Type a question to try it on.' });
-  clear(gapsBox).append(...(told ? gaps.map((g) => h('li', {}, g.text)) : []));
+  if (told === 'try' && !question.trim()) gaps.push({ field: 'question', text: 'Type a question to try it on.' });
+  const lines = told ? gaps.map((g) => g.text) : [];
+  if (lines.join() !== [...gapsBox.children].map((li) => li.textContent).join()) clear(gapsBox).append(...lines.map((x) => h('li', {}, x))); // an alert is read out whenever it is written
   gapsBox.hidden = !told || !gaps.length;
   return gaps;
 }
-function tryIt() {
-  told = true;
+/** Something is missing: say so right above the first field it is about, and go there. */
+function goToGap() {
   const [gap] = renderGaps();
-  if (gap) {
-    const empty = draft.team.findIndex((a) => !a.job.trim());
-    root.querySelector({ name: '[data-key="name"]', stages: '[data-key="stage-0"]', team: `[data-key="job-${Math.max(0, empty)}"]`, question: '[data-key="question"]' }[gap.field])?.focus();
-    return;
-  }
+  const el = gap && root.querySelector(`[data-key="${{ stages: 'stage-0', team: 'job-0' }[gap.field] || gap.field}"]`);
+  (el ? el.closest('.stages, .field') : root.querySelector('.try-row')).before(gapsBox);
+  el?.focus();
+  return !!gap;
+}
+function tryIt() {
+  told = 'try';
+  if (goToGap()) return;
   if (tab.set(ASK, JSON.stringify({ method: STUDIO, studio: cleanStudio(draft), text: question.trim(), send: true }))) location.href = '/';
   else { // cookies and site data blocked: nothing reaches the next page
     gapsBox.hidden = false;
@@ -188,8 +193,9 @@ function tryIt() {
   }
 }
 async function copyLink(button) {
-  told = false;
-  if (!cleanStudio(draft)) { told = true; const gaps = studioGaps(draft); renderGaps(); say(gaps[0].text); return; }
+  told = 'link';
+  if (goToGap()) return;
+  told = null;
   const link = `${location.origin}/studio/#${await packMethod(draft)}`;
   const done = await navigator.clipboard.writeText(link).then(() => true, () => false);
   linkBox.hidden = done;
@@ -247,7 +253,7 @@ function editor() {
   return h('div', { class: 'studio-edit' },
     h('div', { class: 'studio-form' },
       h('button', { type: 'button', class: 'link mono', 'data-key': 'all', 'data-testid': 'studio-all', onclick: () => { id = draft = null; note = ''; render(); scrollTo(0, 0); root.querySelector('h1').focus({ preventScroll: true }); } }, '← All methods'),
-      h('h1', { class: 'sr-only' }, 'Edit the method'),
+      h('h1', { class: 'sr-only', tabindex: '-1' }, 'Edit the method'),
       h('section', { class: 'part', 'data-part': 'name' },
         field('Name of the method', { value: draft.name, max: MAX.name, key: 'name', testid: 'studio-name', placeholder: 'Retrospective', set: (v) => { draft.name = v; } }),
         field('What it is for', { value: draft.about, max: MAX.about, rows: 1, key: 'about', placeholder: 'Look back on a project and agree what to change.', set: (v) => { draft.about = v; } }),
@@ -260,6 +266,7 @@ function editor() {
 }
 function render() {
   clear(root).append(...[note && h('p', { class: 'studio-note', role: 'status', 'data-testid': 'studio-note' }, note), draft ? editor() : startScreen()].filter(Boolean));
+  linkBox.hidden = true;
   if (draft) { renderPicture(); renderGaps(); }
 }
 
@@ -280,8 +287,19 @@ async function start() {
   const own = findMethod(spec);
   if (own) return edit(listMethods().find((m) => m.id === own));
   if (from.shared) note = 'Somebody shared this method with you. This is your own copy: change what you like.';
+  else note = 'This is the method as this map has it. What you change is kept as a method of its own.';
   begin(spec);
-  saveMethod(id, draft);
+  if (from.shared) { kept = saveMethod(id, draft, true); renderKept(); } // from a map it is kept from the first change on
 }
+/** Another tab changed the methods, or Back brought this page back as it was: what is kept counts. */
+function catchUp() {
+  if (!draft) { if (!deleting) keepFocus(root, render); return; }
+  const now = kept === false ? null : listMethods().find((m) => m.id === id);
+  if (!now || JSON.stringify(whole(now.draft)) === JSON.stringify(whole(draft))) return;
+  draft = whole(now.draft);
+  keepFocus(root, render);
+}
+window.addEventListener('storage', (ev) => { if (ev.key === 'ft-methods') catchUp(); });
+window.addEventListener('pageshow', (ev) => { if (ev.persisted) catchUp(); });
 window.addEventListener('hashchange', () => { if (/^#s\d+=/.test(location.hash)) location.reload(); });
 start();

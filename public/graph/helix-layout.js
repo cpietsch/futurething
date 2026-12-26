@@ -112,7 +112,7 @@ export function createHelixLayout() {
 
   function compute(nodes, edges, settings, graphPlaces) {
     const s = settings || {};
-    const key = `${s.method || 'futures'}|${s.studio?.stages.length}|${s.now}|${s.horizon}`;
+    const key = `${s.method || 'futures'}|${s.studio?.stages?.length}|${s.now}|${s.horizon}`;
     if (key !== lastKey) { cache.clear(); lastKey = key; }
 
     const byId = new Map(nodes.map((n) => [n.id, n]));

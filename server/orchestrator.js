@@ -411,7 +411,7 @@ export class Orchestrator {
     // Draft mode may continue on its own within the limit; workshop mode waits.
     const s = this.store.settings;
     const extraSoFar = R.extraIndex;
-    if (s.mode === 'draft' && !s.paused && extraSoFar < this.options.extraRounds && this.frontier().length) {
+    if (s.mode === 'draft' && !s.paused && extraSoFar < this.options.extraRounds && this.serverMethod.extra !== null && this.frontier().length) {
       const round = this.nextRound();
       this.track(this.runRound({ round, question: parts.next || R.question, focus: [], prompt: R.prompt, kind: 'extra', extraIndex: extraSoFar + 1 })
         .then(() => {}));

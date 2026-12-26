@@ -66,8 +66,11 @@ export function cleanStudio(raw) {
 export function studioGaps(raw) {
   const gaps = [];
   if (!line(raw?.name, STUDIO_LIMITS.name)) gaps.push({ field: 'name', text: 'Give the method a name.' });
-  if (lines(raw?.stages, STUDIO_LIMITS.stage, STUDIO_LIMITS.stages).length < STUDIO_LIMITS.minStages) gaps.push({ field: 'stages', text: 'Name at least two stages.' });
-  if (!(raw?.team || []).some((a) => line(a?.job, STUDIO_LIMITS.job))) gaps.push({ field: 'team', text: 'Tell at least one agent what to do.' });
+  const stages = raw?.stages || [], team = raw?.team || []; // cleanStudio() leaves out what has no name or no job: say so first
+  if (lines(stages, STUDIO_LIMITS.stage, STUDIO_LIMITS.stages).length < STUDIO_LIMITS.minStages) gaps.push({ field: 'stages', text: 'Name at least two stages.' });
+  else stages.forEach((s, i) => { if (!line(s, STUDIO_LIMITS.stage)) gaps.push({ field: `stage-${i}`, text: `Name stage ${i + 1}, or remove it.` }); });
+  if (!team.some((a) => line(a?.job, STUDIO_LIMITS.job))) gaps.push({ field: 'team', text: 'Tell at least one agent what to do.' });
+  else team.forEach((a, i) => { if (!line(a?.job, STUDIO_LIMITS.job)) gaps.push({ field: `job-${i}`, text: `Tell agent ${i + 1} what to do, or remove it.` }); });
   return gaps;
 }
 
