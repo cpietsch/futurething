@@ -97,16 +97,26 @@ const steps = {
   async reload() {
     const v = await visitor();
     await v.open();
-    await v.ask(QUESTION);
-    await v.nodes(4);
-    await v.page.waitForTimeout(300);
-    await v.page.reload();
+    await slowly(1, async () => { // not finished before the reload, on a busy computer either
+      await v.ask(QUESTION);
+      await v.nodes(4);
+      await v.page.waitForTimeout(300);
+      await v.page.reload();
+    });
     await v.line('The first draft was stopped');
     check('reload: a half-finished draft is not shown as running', !(await v.busy()).length, (await v.busy()).join());
     await v.shot('reload');
     await v.id('action-ask').click();
     await v.finished();
     await v.page.waitForTimeout(900);
+    const early = await visitor(); // the very moment the first item shows
+    await early.open();
+    await early.page.evaluate(() => { const look = () => (window.__fs.store.state.nodes.size ? location.reload() : requestAnimationFrame(look)); look(); });
+    await early.ask(QUESTION);
+    await early.page.waitForEvent('load');
+    await early.open();
+    check('reload: also in the first moment, the map is still there', await early.line('The first draft was stopped').then(() => true, () => false), early.page.url());
+    await early.context.close();
     check('reload: asking again finishes it', !(await v.lines()).some((t) => t.includes('stopped')) && !(await v.busy()).length, (await v.lines()).join(' | '));
     return v;
   },

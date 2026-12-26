@@ -115,6 +115,8 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
 
   function scheduleSave() {
     if (mode !== 'sse' || saveTimer) return;
+    // A new map at once: until the address names it, a reload would lead to an empty page.
+    if (!refused && sessionInUrl() !== sseSession) return save();
     saveTimer = setTimeout(save, 150);
   }
 
@@ -428,9 +430,10 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
 /** The session id lives in ?s= so a reload or a shared link reopens the same map. */
 export function sessionFromUrl() { return new URLSearchParams(location.search).get('s') || undefined; }
 
+const sessionInUrl = () => new URL(location.href).searchParams.get('s') || null;
 function writeSessionToUrl(id) {
   const u = new URL(location.href);
-  if ((u.searchParams.get('s') || null) === id) return;
+  if (sessionInUrl() === id) return;
   if (id) u.searchParams.set('s', id); else u.searchParams.delete('s');
   history.replaceState(history.state, '', u); // an open Outline or Compare has its entry there
 }
