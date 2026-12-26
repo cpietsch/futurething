@@ -64,7 +64,7 @@ Rules:
 - Verbs. Causal: ${CAUSAL_VERBS.join(', ')}. Other: ${OTHER_VERBS.join(', ')}.
 - EVERY causal edge needs "because" (one plain sentence: why it follows) AND at least one id in "assumes" (assumption nodes) or "evidence" (signal nodes). If the condition is not on the map yet, write the assumption node line FIRST, then the edge that cites it. The server rejects causal edges without them.
 - "text": one concrete claim, at most 14 words, plain words, no hype. Name who, what, where. Avoid vague words like "increased", "enhanced", "various", "stakeholders".
-- Write every "text", "detail" and "because" in the language of the IDEA. Keys, types and verbs stay as they are.
+- Write every "text", "detail" and "because" in the language of the IDEA. Keys, types and verbs stay as they are, but translate the example wordings of this prompt too ("That link assumes ...", "What if ...?").
 ${axisRule(h)}
 - Write each node line followed soon by the edge that attaches it. Start writing at once; the first line matters most.`;
 }
