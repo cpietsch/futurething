@@ -97,6 +97,8 @@ select {
 }
 select:hover { background-color: var(--surface-3); border-color: var(--border-strong); }
 select:focus-visible { outline: none; border-color: var(--soft); box-shadow: var(--ring); }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+button, a, select, summary, label { touch-action: manipulation; }
 select option { background: var(--surface); color: var(--ink); }
 
 /* ---- layout ---------------------------------------------------------------------------------- */
@@ -140,7 +142,7 @@ select option { background: var(--surface); color: var(--ink); }
   background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
 }
 .method-offer p { flex: 1 0 100%; margin: 0 0 4px; font-size: 16px; line-height: 1.4; }
-.chat-head { position: relative; display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 36px; container-type: inline-size; }
+.chat-head { position: relative; z-index: 5; display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 36px; container-type: inline-size; }
 .head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand { color: var(--ink); font-weight: 500; letter-spacing: 0.01em; }
 .method-select { height: 28px; padding: 0 26px 0 9px; }
@@ -434,6 +436,7 @@ select option { background: var(--surface); color: var(--ink); }
   .app[data-started="false"] .chat-scroll { margin: 0; padding: 0; overflow: visible; mask-image: none; }
   .app[data-started="false"] .composer-wrap { display: contents; }
   .app[data-started="false"] .status { height: auto; min-height: 16px; margin-bottom: 4px; }
+  .app[data-started="false"] .status:has(> :not(:empty)) { position: sticky; bottom: calc(var(--field, 52px) + 2px); z-index: 3; background: var(--ground); }
   .app[data-started="false"] .setup { position: relative; z-index: 3; }
   .app[data-started="false"] .composer { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 0 0 5px var(--ground), 0 14px 0 5px var(--ground), 0 -14px 14px 4px var(--ground); }
   .welcome { padding-top: 14px; }
@@ -487,6 +490,7 @@ select option { background: var(--surface); color: var(--ink); }
 .hint:empty { display: none; }
 .map:has(> .hint:not([hidden])) .gx-legend, .map:has(> .mode-hint:not([hidden])) .hint { visibility: hidden; }
 @media (max-width: 860px) { .hint { bottom: 14px; } }
+@media (min-width: 861px) { .map:has(> .inspector:not([hidden])) .hint { right: calc(clamp(320px, 26vw, 352px) + 32px); } } /* beside the card */
 /* nothing to move, switch or question while there is no map; the tour shows them for a moment */
 .app[data-started="false"]:not([data-tour]) :is(.hint, .phase-nav, .zoom-ctl) { display: none; }
 .hint-item { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
@@ -517,6 +521,10 @@ select option { background: var(--surface); color: var(--ink); }
   position: absolute; top: 64px; right: 20px; z-index: 6; color: var(--soft);
   padding: 5px 10px; border-radius: var(--radius-sm);
   background: rgba(23, 20, 17, 0.92); border: 1px solid var(--border);
+}
+@media (max-width: 860px) {
+  .paused-note { top: auto; bottom: 14px; left: 12px; right: 12px; width: fit-content; margin-inline: auto; }
+  .map:has(> .paused-note:not([hidden])) :is(.hint, .gx-legend) { visibility: hidden; }
 }
 .mode-hint {
   position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 32;
@@ -554,6 +562,10 @@ select option { background: var(--surface); color: var(--ink); }
 @media (pointer: coarse) {
   .composer textarea, .chat select { font-size: 16px; }
   .chat select { font-weight: 400; padding-left: 7px; padding-right: 23px; background-position: right 6px center; }
+  @container (max-width: 330px) {
+    .head-left { gap: 6px; }
+    .chat .method-select { padding: 0 18px 0 6px; background-position: right 4px center; letter-spacing: 0; }
+  }
 }
 
 /* waiting axis before the graph has anything to draw */
@@ -894,7 +906,10 @@ select option { background: var(--surface); color: var(--ink); }
   .app { --bar: calc(42px + env(safe-area-inset-bottom, 0px)); }
   .pane-switch { padding-block: 4px calc(4px + env(safe-area-inset-bottom, 0px)); }
   .chat { padding-block: 8px; }
-  .app .gx-legend { display: none; }
+  /* never shown, but names keep clear of its place while the hint stands there */
+  .app .gx-legend { visibility: hidden; }
+  .app .map:not(:has(> .hint:not([hidden]))) .gx-legend { display: none; }
+  .paused-note { display: none; } /* no room: the button says it */
   .hint { bottom: 12px; }
 
   /* the card takes the whole height beside the map */

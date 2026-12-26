@@ -88,11 +88,12 @@ function handle(msg) {
         appliedUrlMethod = true;
         if (!store.state.nodes.size) beginEmpty();
       }
-      if (waiting) queueMicrotask(sendWaiting);
+      if (waiting === 'opening') queueMicrotask(sendWaiting);
       break;
     case S2C.ops:
       for (const env of msg.batch) asked.delete(env.opId);
       if (store.applyOps(msg.batch).gap) ws.rehello();
+      for (const env of msg.batch) { told.get(env.opId)?.(); told.delete(env.opId); }
       break;
     case S2C.message:
       asked.delete(msg.message.clientId); // it arrived: nothing to give back
@@ -120,6 +121,7 @@ function handle(msg) {
       store.setPresence(msg.people);
       break;
     case S2C.error:
+      if (['conflict', 'missing_ref'].includes(msg.code)) { console.warn('[server]', msg.message); msg = { ...msg, message: 'That did not work, the map has changed meanwhile. Try again.' }; }
       giveBack(msg.clientId || msg.opId, msg.message);
       if (!msg.message) break; // stopped by the visitor: there is nothing to explain
       console.warn('[server]', msg.message);
@@ -239,6 +241,7 @@ function giveBack(id, why) {
   const m = store.dropLocalMessage(id);
   const a = asked.get(id);
   asked.delete(id);
+  told.delete(id);
   if (m && a?.kind !== 'ask') { chat.restore(m.text); if (m.selection?.length && !store.state.selection.length) store.setSelection(m.selection); }
   if (a?.kind === 'compare') askedCompare = false;
   if (a?.params.message) { chat.reoffer(a.params.message); return; } // it came from a button in the chat
@@ -251,8 +254,11 @@ function giveBack(id, why) {
   queueMicrotask(() => inspector.openForm(a.kind, { ...a.params, why })); // after the card shows the item
 }
 
-function op(o) {
+const told = new Map(); // opId -> what to say once the map has changed: not before, there may be no connection
+/** @param {() => void} [done]  runs when the change is on the map */
+function op(o, done) {
   const opId = clientId('op');
+  if (done) told.set(opId, done);
   const form = o.type === 'move_band' ? 'band' : o.patch ? 'edit' : null; // the card's form it was typed in
   if (form) asked.set(opId, { kind: form, target: o.id, params: o.patch || { band: o.band, reason: o.reason } });
   ws.send({ t: C2S.op, op: o, opId, baseSeq: store.state.seq });
@@ -307,9 +313,14 @@ function showPane(pane) {
   if (pane === 'chat' && connectFrom) cancelConnect();
   appEl.dataset.pane = pane;
   for (const b of paneSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.pane === pane));
+  queueMicrotask(syncHistory); // an open card stays with the map: Back closes it there, not from the chat
 }
 if (tab.get(PANE)) { showPane(tab.get(PANE)); tab.remove(PANE); }
 paneSwitch.addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) showPane(b.dataset.pane); });
+// Turned upright, only one half is left: the one with the open card or panel, unless something is being typed in the chat.
+narrowQuery.addEventListener('change', (ev) => {
+  if (ev.matches && (inspector.id || compare.isOpen || outline.isOpen) && !document.activeElement?.closest('.composer')) showPane('map');
+});
 
 const shareBtn = $('.share-btn');
 const startNote = $('.start-note');
@@ -359,6 +370,7 @@ function closeCard() {
   inspectorDismissed = store.state.selection.join();
   inspector.hide();
   graph?.select(highlightIds());
+  syncHistory();
   if (!byKeyboard) return;
   if (outline.isOpen) return outline.focusItem(id);
   cardOpener?.focus({ preventScroll: true });
@@ -378,10 +390,10 @@ function showMessage(id) {
 // ---- taking something off the map, and putting it back ------------------------------------------------
 function removeItem(id) {
   const kind = store.kindOf(id);
-  op({ type: 'supersede', id, kind });
+  op({ type: 'supersede', id, kind }, () => notice.show(kind === 'edge' ? 'Link removed from the map.' : 'Removed from the map.',
+    { action: { label: 'Undo', run: () => { op({ type: 'restore', id, kind }); select([id]); } } }));
   closeCard();
   store.setSelection([]);
-  notice.show(kind === 'edge' ? 'Link removed from the map.' : 'Removed from the map.', { action: { label: 'Undo', run: () => { op({ type: 'restore', id, kind }); select([id]); } } });
 }
 
 /** Not what belongs to a change that was not kept, nor a link that has lost one of its ends. */
@@ -393,9 +405,8 @@ function canRestore(id) {
 function restoreItem(id) {
   const kind = store.kindOf(id);
   const links = kind === 'node' ? linksToRestore(id, [...store.state.edges.values()], store.item) : [];
-  op({ type: 'restore', id, kind });
+  op({ type: 'restore', id, kind }, () => notice.show('Back on the map.', outline.isOpen ? { action: { label: 'Show', run: () => { closeOutline(); select([id]); graph?.frame(id); } } } : {}));
   for (const e of links) op({ type: 'restore', id: e, kind: 'edge' });
-  notice.show('Back on the map.', outline.isOpen ? { action: { label: 'Show', run: () => { closeOutline(); select([id]); graph?.frame(id); } } } : {});
 }
 
 const compare = createCompareView(mapEl, {
@@ -460,13 +471,21 @@ function syncPanels() {
 // On a narrow screen Outline and Compare look like pages: they take one entry in the history, so that
 // the phone's Back closes them instead of leaving the site.
 const panelCanClose = () => compare.isOpen || (outline.isOpen && !noGraph);
+const coversMap = () => appEl.dataset.pane === 'map' && (panelCanClose() || (!!inspector.id && !inspector.el.hidden));
+let goingBack = false; // our own step back arrives a moment later: a second one would leave the map
 function syncHistory() {
-  const open = panelCanClose();
+  if (goingBack) return;
+  const open = coversMap();
   if (open && narrowQuery.matches && !history.state?.panel) history.pushState({ panel: true }, '');
-  else if (!open && history.state?.panel) history.back();
+  else if (!open && history.state?.panel) { goingBack = true; history.back(); }
 }
-window.addEventListener('popstate', () => { if (!history.state?.panel) closePanel(); });
-function closePanel() { if (compare.isOpen) closeCompare(); else if (panelCanClose()) closeOutline(); }
+window.addEventListener('popstate', () => {
+  const own = goingBack;
+  goingBack = false;
+  if (own) syncHistory(); // something else may have opened meanwhile
+  else if (!history.state?.panel && coversMap()) { closePanel(); syncHistory(); }
+});
+function closePanel() { if (compare.isOpen) closeCompare(); else if (panelCanClose()) closeOutline(); else if (inspector.id) closeCard(); }
 
 // ---- selection & connect ----------------------------------------------------------------------------
 function select(ids) {
@@ -543,7 +562,7 @@ function watchForStopped() {
     stoppedLine = id;
     if (!q) return;
     const what = q === s.messages.find((m) => m.role === 'person') ? 'the first draft' : 'the answer';
-    const text = (stopReason?.clientId === q.clientId && STOPPED[stopReason.code] || '{What} was stopped before it was finished.')
+    const text = (stopReason && stopReason.clientId === q.clientId && STOPPED[stopReason.code] || '{What} was stopped before it was finished.')
       .replace('{what}', what).replace('{What}', what[0].toUpperCase() + what.slice(1));
     const actions = [{ kind: 'ask', label: s.settings.paused ? 'Resume and ask again' : 'Ask again', params: { text: q.text, selection: q.selection } }];
     const shown = s.messages.find((m) => m.id === id);
@@ -747,6 +766,7 @@ store.subscribe((changes) => {
     else if (!last) inspector.hide();
     if (!last) clearedFor = '';
     syncInsets();
+    syncHistory();
   } else if (changes.has('messages')) inspector.render(); // comments, and how an agent is getting on
   if (compare.isOpen) compare.render();
   if (outline.isOpen) outline.render();
@@ -835,7 +855,7 @@ pollFirstOnMap();
 renderSettings();
 chat.render();
 const early = window.ftEarly(); // what was typed or pressed before this script was there
-if (early.asked) { $('[data-testid=composer-input]').value = ''; sendText(early.asked); }
+if (early.asked) chat.submit(early.asked);
 else if (early.pressed) $(`[data-testid=${early.pressed}]`)?.click();
 
 // The drawing (and three.js with it) is most of what this page loads, so the chat does not wait for it.

@@ -68,7 +68,7 @@ function stepsFor(o) {
   ].filter(Boolean);
   return [
     {
-      icon: ICONS.method, pane: 'chat', target: () => $('.method-picker'),
+      icon: ICONS.method, pane: 'chat', target: () => { const el = $('.method-picker'); el?.scrollIntoView({ block: 'center' }); return el; },
       title: 'Choose how to think',
       body: 'Futures follows what could happen over time. Decision weighs options and their risks. Research tests explanations against evidence.',
       tip: 'You can try another one later, in the menu beside the name FutureThing.',

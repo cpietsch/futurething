@@ -55,10 +55,13 @@ export function settledMessages({ snapshot, messages }) {
 /** The orchestrator hands a round back with a line of its own; the one with a task only frames the question. */
 const handsBack = (m) => m.role === 'orchestrator' && (!m.task || m.task === 'orchestrator:summary') && !m._synthetic;
 
-/** The first question of a kept map whose draft was never handed back, or null. */
+/** The latest question of a kept map whose round was never handed back, or null. A question is the first
+ *  message, or one the orchestrator framed: a comment, or a button on a card, has no hand-back to miss. */
 export function unfinishedDraft(messages) {
   const first = messages.find((m) => m.role === 'person');
-  return first?.round && !messages.some((m) => handsBack(m) && m.round === first.round) ? first : null;
+  const framed = new Set(messages.filter((m) => m.task === 'orchestrator:frame').map((m) => m.round));
+  const asked = messages.filter((m) => m.role === 'person' && m.round && (m === first || framed.has(m.round))).at(-1);
+  return asked && !messages.some((m) => handsBack(m) && m.round === asked.round) ? asked : null;
 }
 
 /** The latest question whose round was stopped and that nothing has answered since; null while anything runs. */

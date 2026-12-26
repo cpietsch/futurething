@@ -145,6 +145,17 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
     const name = typeof h.name === 'string' && h.name.trim() ? h.name.trim().slice(0, 60) : 'Guest';
     sseYou = { kind: 'person', id: pid, name };
 
+    const messages = open(saved);
+    tellCut(messages); // the page was left or reloaded in the middle of it
+    onState('open');
+    if (how) onArrival(how);
+    if (saved && !id) unkept();
+
+    while (queue.length) sendSse(queue.shift());
+  }
+
+  /** Show a kept map, or an empty one. */
+  function open(saved) {
     const savedSnap = saved?.snapshot || {};
     sseSeq = Number.isInteger(savedSnap.seq) && savedSnap.seq >= 0 ? savedSnap.seq : 0;
     const messages = saved ? settledMessages(saved) : [];
@@ -153,7 +164,8 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
       t: S2C.welcome,
       session: sseSession,
       you: sseYou,
-      settings: savedSnap.settings || {},
+      // With what was picked while the page was still connecting: the first question goes out with it.
+      settings: Object.assign({}, savedSnap.settings, ...queue.filter((f) => f.t === C2S.settings).map((f) => f.patch)),
       snapshot: {
         seq: sseSeq,
         nodes: Array.isArray(savedSnap.nodes) ? savedSnap.nodes : [],
@@ -161,15 +173,17 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
         branches: Array.isArray(savedSnap.branches) ? savedSnap.branches : [],
       },
       messages,
-      presence: { people: [{ id: sseYou.id, name: sseYou.name, role: h.role || 'facilitator', selection: [] }] },
+      presence: { people: [{ id: sseYou.id, name: sseYou.name, role: hello().role || 'facilitator', selection: [] }] },
       metrics: null,
     });
-    tellCut(messages); // the page was left or reloaded in the middle of it
-    onState('open');
-    if (how) onArrival(how);
-    if (saved && !id) unkept();
+    return messages;
+  }
 
-    while (queue.length) sendSse(queue.shift());
+  /** The kept map went on without this page (another tab, or Back to a page from before): show it as it is now. */
+  function follow() {
+    if (mode !== 'sse' || closed || streams.size) return;
+    const map = loadMap(sseSession);
+    if (map) open(map);
   }
 
   // Nothing holds a connection open here, so the first request that fails tells. Then look again now and then.
@@ -276,7 +290,11 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
       for await (const msg of read(res.body)) {
         heard = true;
         if (msg.t === S2C.error && msg.code === 'time_limit') { fault = msg; continue; } // said once everything is closed
-        if (msg.t === S2C.ops && Array.isArray(msg.batch)) for (const env of msg.batch) env.seq = ++sseSeq;
+        if (msg.t === S2C.ops && Array.isArray(msg.batch)) for (const env of msg.batch) {
+          env.seq = ++sseSeq;
+          // The server saw the map as it was at Send: only the change is news, not its copy of the whole item.
+          if (/^update_/.test(env.op?.type)) delete env.effects;
+        }
         work.note(msg);
         onMessage(msg);
         scheduleSave();
@@ -336,6 +354,8 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
   start();
 
   window.addEventListener('online', lookAgain);
+  window.addEventListener('storage', (ev) => { if (ev.key === `ft-session:${sseSession}`) follow(); });
+  window.addEventListener('pageshow', (ev) => { if (ev.persisted) follow(); });
   // Leaving the page must not lose the last lines that arrived.
   window.addEventListener('pagehide', () => { if (saveTimer) save(); });
 

@@ -192,7 +192,7 @@ export function createLabels(root) {
     const last = legendItems.findLast((l) => l.item.offsetWidth)?.item;
     legendBox = last ? { w: fits() ? last.offsetLeft + last.offsetWidth + 36 : legend.offsetWidth + 24, h: legend.offsetHeight + 4 } : { w: 0, h: 0 };
   };
-  if (typeof ResizeObserver === 'function') new ResizeObserver(measureLegend).observe(root);
+  if (typeof ResizeObserver === 'function') { const ro = new ResizeObserver(measureLegend); ro.observe(root); ro.observe(legend); }
   let legendHas = '';
   /** Show only what is on the map. */
   function setLegend(keys) {

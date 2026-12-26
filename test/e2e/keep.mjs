@@ -271,6 +271,92 @@ const steps = {
     return v;
   },
 
+  async early_method() {
+    const v = await visitor(null);
+    await v.page.route(/\/app[-\w]*\.js$/, async (r) => { await new Promise((ok) => setTimeout(ok, 900)); await r.continue(); });
+    await v.go(url);
+    await v.ask('Should our town close the main street to cars?');
+    await v.nodes(5);
+    const types = await v.page.evaluate(() => [...window.__fs.store.state.nodes.values()].map((n) => n.type));
+    check('early: a “Should …” question typed before the app is there becomes a decision', types.includes('option') && !types.includes('scenario'), types.join());
+    return v;
+  },
+
+  /** What a person does while agents write stays: the server only knows the map as it was at Send. */
+  async beside() {
+    process.env.FS_MOCK_SPEED = '3';
+    try {
+      const v = await visitor();
+      await v.open();
+      await v.ask(QUESTION);
+      const causal = () => [...window.__fs.store.state.edges.values()].filter((e) => e.verb === 'may_lead_to').map((e) => e.id);
+      await v.until(() => [...window.__fs.store.state.edges.values()].filter((e) => e.verb === 'may_lead_to').length >= 2);
+      const [first, second] = await v.page.evaluate(causal);
+      await v.page.evaluate((id) => window.__fs.store.setSelection([id]), first);
+      await v.ask('Most people never borrow anything, so this does not follow.');
+      await v.page.evaluate((id) => window.__fs.store.setSelection([id]), second);
+      await v.id('ctl-more').click();
+      await v.id('ctl-remove').click();
+      const kept = () => v.page.evaluate(([x, y]) => { const e = window.__fs.store.state.edges; return [e.get(x).objections?.length, e.get(y).status].join(); }, [first, second]);
+      await v.until((y) => window.__fs.store.state.edges.get(y).status === 'superseded', second);
+      await v.finished();
+      check('beside: an objection and a removal made during the draft are still there after it', await kept() === '1,superseded', await kept());
+      return v;
+    } finally { process.env.FS_MOCK_SPEED = '0.3'; }
+  },
+
+  /** The browser holds the only copy, so an older view of a map must never be written over a newer one. */
+  async tabs() {
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.finished();
+    const size = (page) => page.evaluate(() => window.__fs.store.state.nodes.size);
+    const before = await size(v.page);
+    const other = await v.context.newPage();
+    other.on('pageerror', (e) => v.errors.push(e.message));
+    await other.goto(v.page.url());
+    await other.waitForFunction((n) => window.__fs?.store.state.nodes.size === n, before);
+    await v.ask('Who loses if this happens?');
+    await v.nodes(before + 2);
+    await v.until(() => ![...window.__fs.store.state.rounds.values()].some((r) => r.state === 'started' || r.state === 'closing'));
+    await v.page.waitForTimeout(800); // written down a moment after the last line
+    const after = await size(v.page);
+    check('tabs: the other tab shows what was added', await size(other) === after, `${await size(other)} of ${after}`);
+    await other.getByTestId('pause').click();
+    await other.waitForTimeout(800);
+    await v.page.reload();
+    await v.nodes(before);
+    check('tabs: a click in the other tab loses nothing', await size(v.page) === after, `${await size(v.page)} of ${after}`);
+    return v;
+  },
+
+  /** A tap opens the card under the finger; the click the browser sends after it must not press what is there now. */
+  async tap() {
+    const v = await visitor(url, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
+    await v.open();
+    await v.id('welcome-example').click();
+    await v.page.waitForURL(/\?s=/);
+    await v.nodes(30);
+    await v.until(() => document.querySelectorAll('.gx-label.on').length > 3);
+    let runs = 0, taps = 0, opened = 0;
+    v.page.on('request', (r) => { if (r.url().includes('/api/run')) runs++; });
+    const names = await v.page.evaluate(() => [...document.querySelectorAll('.gx-label.on')].map((el) => el.textContent));
+    for (const name of names) {
+      await v.page.waitForTimeout(450);
+      const at = await v.page.evaluate((t) => { const r = [...document.querySelectorAll('.gx-label.on')].find((el) => el.textContent === t)?.getBoundingClientRect(); return r && [r.left + Math.min(60, r.width / 2), r.bottom - 6]; }, name);
+      if (!at) continue;
+      taps++;
+      await v.page.touchscreen.tap(...at);
+      if (await v.id('inspector').waitFor({ timeout: 1500 }).then(() => true, () => false)) opened++;
+      await v.page.waitForTimeout(450);
+      await v.page.goBack({ timeout: 1500 }).catch(() => null); // Back closes the card and stays on the map
+      check(`tap: Back from “${name.slice(0, 24)}” stays on the map`, await v.page.evaluate(() => /\?s=/.test(location.search) && document.querySelector('.app').dataset.pane === 'map'));
+    }
+    check(`tap: ${taps} names tapped, each opens its card and nothing else`, taps > 3 && opened === taps && runs === 0, `${opened} opened, ${runs} requests`);
+    return v;
+  },
+
   async elsewhere() {
     const v = await visitor(`${url}?s=s_notmine1`);
     await v.open();

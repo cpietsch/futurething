@@ -168,6 +168,7 @@ export function createGraph(container, {
   }
   function onContextRestored() {
     contextLost = false;
+    renderer.setClearColor(TOKENS.ground, 1); // three.js starts again with black
     Object.assign(dirty, { nodes: true, edges: true, guides: true, hl: true });
     invalidate(true);
   }

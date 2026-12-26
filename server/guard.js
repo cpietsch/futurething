@@ -243,12 +243,15 @@ export function createLimits(env = process.env, at = {}) {
   const perHour = num(env.FS_RUNS_PER_HOUR, open ? OPEN_PER_HOUR : 0);
   const runs = new RateLimiter({ perMin });
   const total = new HourlyLimit(perHour);
+  // Where everyone may come in, no single address gets more than about half of that in an hour.
+  const share = new RateLimiter({ perMin: open ? perHour / 360 : 0, burst: Math.ceil(perHour / 3) });
   return {
     logins: signInLimit(),
     requests: new RateLimiter({ perMin: 300 }),
     /** One run for this address, or the message that says when to try again. */
     run(key, now = Date.now()) {
-      const mine = runs.take(key, now);
+      let mine = runs.take(key, now);
+      if (mine.ok) mine = share.take(key, now);
       if (!mine.ok) return { ok: false, retryAfter: mine.retryAfter, error: `That is a lot at once. Try again in ${inWords(mine.retryAfter)}.` };
       const all = total.take(now);
       if (!all.ok) return { ok: false, retryAfter: all.retryAfter, error: `This copy of FutureThing has reached its hourly limit. Try again in ${inWords(all.retryAfter)}.` };

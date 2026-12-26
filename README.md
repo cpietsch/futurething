@@ -134,7 +134,7 @@ A session lives at `/?s=<id>` (with optional `&view=graph|helix` and `&method=de
 
 Every message starts several model calls on your Fireworks account. `server/guard.js` decides who may do that:
 
-- **On Vercel:** everyone, with at most 300 runs an hour for all visitors together.
+- **On Vercel:** everyone, with at most 300 runs an hour for all visitors together, and no single address gets more than about half of them.
 - **On the Node server:** only the computer it runs on, unless you set `FS_OPEN=1`. A proxy or tunnel on that computer (nginx, `ssh -R`) can make every visitor look local, so set a passcode before you put one in front.
 - **`FS_PASSCODE` set:** the page asks for it once and keeps a signed cookie for 30 days. Changing the passcode signs everyone out. Twenty wrong tries from one address, then two per minute.
 - **Mock mode** needs none of this: it costs nothing.

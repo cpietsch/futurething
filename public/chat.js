@@ -141,7 +141,8 @@ export function createChat(root, o) {
     form.classList.toggle('has-text', !!input.value.trim());
     countLeft.textContent = n >= COUNT_FROM ? `${MAX_TEXT - n} left` : '';
     if (nudge && n) { nudge = null; renderAgents(); }
-    const guess = methodChosen || hasContent() || store.state.settings.method !== methodList[0].id ? null : guessMethod(input.value);
+    const opening = document.documentElement.classList.contains('opening'); // a kept map has its method
+    const guess = methodChosen || opening || hasContent() || store.state.settings.method !== methodList[0].id ? null : guessMethod(input.value);
     if (guess === guessed) return;
     guessed = guess;
     renderMethod();
@@ -150,7 +151,7 @@ export function createChat(root, o) {
 
   input.addEventListener('input', onTyped);
   input.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing) return;
+    if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || ev.keyCode === 229) return; // 229: Safari, for the Enter that ends a composition
     ev.preventDefault();
     form.requestSubmit();
   });
@@ -166,6 +167,7 @@ export function createChat(root, o) {
       input.focus();
       return;
     }
+    onTyped(); // the map may have opened since this was typed
     if (guessed) o.onSettings({ method: guessed });
     setText('');
     stick = true;
@@ -239,6 +241,8 @@ export function createChat(root, o) {
     if (!stick) cancelAutoScroll();
     else newBelow.hidden = true;
   }, { passive: true });
+  new ResizeObserver(() => { if (stick && hasContent()) scheduleAutoScroll(); }).observe(scroller); // turned, or the keyboard came
+  new ResizeObserver(() => root.style.setProperty('--field', `${form.offsetHeight}px`)).observe(form);
   newBelow.addEventListener('click', () => {
     stick = true;
     newBelow.hidden = true;
@@ -323,8 +327,9 @@ export function createChat(root, o) {
 
   /** The maps this browser keeps: without this list "New" would be a way out with no way back. */
   let deleting = null; // id of the map whose Delete waits for a second press
+  let showAll = false;
   function keptMaps() {
-    const maps = o.keepsMaps() ? listMaps().slice(0, KEPT_MAPS_SHOWN) : [];
+    const all = o.keepsMaps() ? listMaps() : [], maps = showAll ? all : all.slice(0, KEPT_MAPS_SHOWN);
     if (!maps.length) return null;
     const again = (id, focus) => { deleting = id; const old = welcomeBox.querySelector('.kept'); old.replaceWith(keptMaps() || ''); welcomeBox.querySelector(focus)?.focus(); };
     const when = (at) => (at ? new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '');
@@ -337,7 +342,8 @@ export function createChat(root, o) {
         : h('li', { class: 'kept-map' },
           h('a', { href: `/?s=${encodeURIComponent(m.id)}`, title: m.question, dir: 'auto', 'data-testid': 'kept-map' }, m.question),
           h('span', { class: 'mono dim' }, when(m.at)),
-          h('button', { type: 'button', class: 'kept-x', 'data-id': m.id, title: 'Delete', 'aria-label': `Delete the map “${truncate(m.question, 60)}”`, onclick: () => again(m.id, '[data-testid=kept-delete-yes]') }, '×'))))));
+          h('button', { type: 'button', class: 'kept-x', 'data-id': m.id, title: 'Delete', 'aria-label': `Delete the map “${truncate(m.question, 60)}”`, onclick: () => again(m.id, '[data-testid=kept-delete-yes]') }, '×'))))),
+      all.length > maps.length ? h('button', { type: 'button', class: 'btn-small', 'data-testid': 'kept-all', onclick: () => { showAll = true; again(null, `.kept li:nth-child(${KEPT_MAPS_SHOWN + 1}) a`); } }, `Show all ${all.length} maps`) : null);
   }
 
   function renderSettings(st) {
@@ -786,7 +792,11 @@ export function createChat(root, o) {
     render(new Set(['messages']), { preserveScroll: true });
   }
 
+  /** A question asked before this script was there. */
+  function submit(text) { setText(text); form.requestSubmit(); }
+  if (input.value) onTyped(); // typed before this script was there
+
   o.narrow.addEventListener('change', () => render(new Set(['messages'])));
 
-  return { render, ports, scrollToMessage, focusComposer, prefill, restore, reoffer, announce, get ideaMsgId() { return ideaMsgId; } };
+  return { render, ports, scrollToMessage, focusComposer, submit, prefill, restore, reoffer, announce, get ideaMsgId() { return ideaMsgId; } };
 }

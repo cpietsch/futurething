@@ -54,8 +54,9 @@ export function attachControls(root, canvas, api) {
     }
     if (st.down && ev.pointerId === st.down.id) {
       const dx = ev.clientX - st.lastX, dy = ev.clientY - st.lastY;
-      st.moved += Math.abs(dx) + Math.abs(dy);
-      if (st.moved > 4) {
+      const at = local(ev);
+      st.moved = Math.max(st.moved, Math.hypot(at.x - st.down.x, at.y - st.down.y));
+      if (st.moved > (st.down.type === 'mouse' ? 4 : 10)) { // a finger rolls while it taps
         if (!st.dragging) { st.dragging = true; root.classList.add('gx-drag'); api.hover(null); }
         const now = performance.now(), dtt = Math.max(1, now - st.lastT) / 1000;
         if (isHelix()) {
@@ -97,6 +98,7 @@ export function attachControls(root, canvas, api) {
           : api.pick(p.x, p.y, st.down.type === 'touch');
       if (hit?.kind === 'cluster') api.toggleCluster(hit.id);
       else api.select(hit);
+      if (st.down.type !== 'mouse') tapEnd = performance.now();
       view.rotVel = 0;
       view.velX = 0;
       view.velY = 0;
@@ -108,6 +110,12 @@ export function attachControls(root, canvas, api) {
     st.down = null;
     invalidate();
   }
+
+  // After a tap the browser sends mousedown and click to whatever is under the finger by then: not to a card that just opened there.
+  let tapEnd = -1e9;
+  const ghost = ['mousedown', 'click'];
+  function onGhost(ev) { if (performance.now() - tapEnd < 400 && !root.contains(ev.target)) { ev.preventDefault(); ev.stopPropagation(); } }
+  for (const t of ghost) window.addEventListener(t, onGhost, true);
 
   function onLeave() { if (!st.down) { st.pendingHover = null; api.hover(null); } }
 
@@ -235,6 +243,7 @@ export function attachControls(root, canvas, api) {
       api.hover(h.cluster ? { kind: 'cluster', id: h.cluster } : h.label ? { kind: 'node', id: h.label } : api.pick(h.x, h.y));
     },
     dispose() {
+      for (const t of ghost) window.removeEventListener(t, onGhost, true);
       root.removeEventListener('pointerdown', onDown);
       root.removeEventListener('pointermove', onMove);
       root.removeEventListener('pointerup', onUp);

@@ -31,7 +31,7 @@
     var example = ev.type === 'click' && ev.target.closest('.starter-btn'), other = ev.type === 'click' && ev.target.closest('.welcome-meta button');
     if (other) { pressed = other.dataset.testid; return say('Starting…', true); }
     if (ev.type === 'click' && !example) return;
-    if (ev.type === 'keydown' && (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || ev.target !== $('composer-input'))) return;
+    if (ev.type === 'keydown' && (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || ev.keyCode === 229 || ev.target !== $('composer-input'))) return;
     ev.preventDefault();
     if (example) $('composer-input').value = example.firstElementChild.textContent;
     asked = $('composer-input').value.trim();
