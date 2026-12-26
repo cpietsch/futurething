@@ -145,6 +145,7 @@ const steps = {
     await v.finished();
     await v.context.setOffline(true);
     const node = await v.page.evaluate(() => { const n = [...window.__fs.store.state.nodes.values()].find((x) => x.type === 'consequence'); window.__fs.store.setSelection([n.id]); return n; });
+    await v.id('ctl-more').click();
     await v.id('ctl-edit').click();
     await v.id('form-text').fill('A claim typed on a train');
     await v.id('form-submit').click();
