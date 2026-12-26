@@ -219,7 +219,7 @@ select option { background: var(--surface); color: var(--ink); }
 .starter-btn:hover { background: var(--surface-2); border-color: var(--border-strong); color: var(--ink); }
 .starter-arrow { flex: none; color: var(--dim); font: 500 13px/1 var(--mono); transition: transform .15s var(--ease), color .15s var(--ease); }
 .starter-btn:hover .starter-arrow { color: var(--ink); transform: translateX(2px); }
-.welcome-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.welcome-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 /* maps kept in this browser */
 .kept { margin-top: 8px; }
@@ -346,8 +346,8 @@ select option { background: var(--surface); color: var(--ink); }
 .actions button { text-align: left; }
 .actions [aria-disabled="true"] { opacity: .4; pointer-events: none; }
 .offer-note { margin: 3px 0 0; text-wrap: balance; }
+.actions .offer-note { flex: 1 0 100%; margin: 0 0 6px; }
 .m-agent > .actions:last-child, .m-agent > .offer-note { padding-bottom: 14px; }
-.m-agent > .actions + .offer-note { margin-top: 9px; }
 
 .m-round { margin-top: 24px; display: flex; flex-direction: column; gap: 4px; padding-left: 14px; border-left: 2px solid var(--border); }
 .m-round p { margin: 0; color: var(--soft); font-size: 16px; line-height: 1.4; }
@@ -898,6 +898,7 @@ select option { background: var(--surface); color: var(--ink); }
   .hint { bottom: 12px; }
 
   /* the card takes the whole height beside the map */
+  .map:has(> .inspector:not([hidden])) .hint { display: none; }
   .inspector { top: 8px; right: 8px; bottom: 8px; width: min(352px, 100% - 16px, max(50%, 290px)); max-height: none; z-index: 31; }
   .ins-body { flex-grow: 1; }
   .inspector textarea { height: 42px; }

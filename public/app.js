@@ -6,6 +6,7 @@ import { createStore } from './store.js';
 import { connect, sessionFromUrl } from './ws.js';
 import { stoppedQuestion } from './settle.js';
 import { takeLink } from './share.js';
+import { copyMap, loadMap } from './saved.js';
 import { createChat } from './chat.js';
 import { createThreads } from './threads.js';
 import { createInspector } from './inspector.js';
@@ -33,6 +34,7 @@ const pausedNote = $('.paused-note');
 const connEl = $('.conn');
 const params = new URLSearchParams(location.search);
 const pageTitle = document.title;
+const PANE = 'ft-pane';        // the pane the next page opens on, on a phone
 const ASK = 'ft-ask';             // a question on its way to a new map: { method, text }
 const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const narrowQuery = matchMedia('(max-width: 860px)');   // one pane at a time: Chat | Map
@@ -139,11 +141,30 @@ function sayLine(id, text, { state, actions } = {}) {
 
 /** How this page came to its map: a shared link, or an address that leads nowhere in this browser. */
 function arrived(how) {
+  if (how === 'copy') showPane('map'); // that is what they came for
   if (how === 'copy') return sayLine('copy', 'This is your own copy of a shared map. What you change stays in this browser.');
   startNote.textContent = how === 'broken'
     ? 'This link is incomplete, so its map cannot be opened. Ask for the link again, or start with your own question.'
     : 'This map is kept only in the browser that made it. Ask for a share link, or start with your own question.';
   startNote.hidden = false;
+}
+
+/** An example map becomes the visitor's own: everything on it works, and pressing the button again opens the same one. */
+async function openExample(method) {
+  const key = `ft-example:${method}`;
+  let id = kept.get(key);
+  if (!id || !loadMap(id)) {
+    const map = await fetch(`/examples/${method}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    id = map && copyMap(map);
+    if (!id) {
+      startNote.textContent = map ? 'This browser does not keep maps, so the example cannot open. Its storage is blocked or full.' : 'The example did not load. Try again in a moment.';
+      startNote.hidden = false;
+      return;
+    }
+    kept.set(key, id);
+  }
+  tab.set(PANE, 'map');
+  location.href = `/?s=${id}`;
 }
 
 /** Does this browser keep the maps itself (Vercel), or a server of its own? */
@@ -273,6 +294,8 @@ const chat = createChat($('.chat'), {
   onSelectItem: (id) => { showPane('map'); select([id]); followSelection(id, 0); },
   onSettings: settings,
   onStartTour: () => wizard.open(),
+  onExample: openExample,
+  hasExamples: () => ws.transport !== 'ws', // a server of its own keeps the maps: an example cannot be put there
   onOpenCompare: (branch) => reopenCompare(branch),
 });
 
@@ -285,6 +308,7 @@ function showPane(pane) {
   appEl.dataset.pane = pane;
   for (const b of paneSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.pane === pane));
 }
+if (tab.get(PANE)) { showPane(tab.get(PANE)); tab.remove(PANE); }
 paneSwitch.addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) showPane(b.dataset.pane); });
 
 const shareBtn = $('.share-btn');
@@ -811,7 +835,8 @@ pollFirstOnMap();
 renderSettings();
 chat.render();
 const early = window.ftEarly(); // what was typed or pressed before this script was there
-if (early) { $('[data-testid=composer-input]').value = ''; sendText(early); }
+if (early.asked) { $('[data-testid=composer-input]').value = ''; sendText(early.asked); }
+else if (early.pressed) $(`[data-testid=${early.pressed}]`)?.click();
 
 // The drawing (and three.js with it) is most of what this page loads, so the chat does not wait for it.
 import('./graph.js').then(({ createGraph }) => showGraph(createGraph), (err) => {

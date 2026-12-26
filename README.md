@@ -26,11 +26,11 @@ npm run mock              # offline: a deterministic mock LLM, no API key needed
 Open http://localhost:8787 and click one of the example questions, or type your own. (A question that starts with *Should*, *Which* or *Why* is set to Decision or Research; one click takes that back.) A first draft appears in about 4 s; the line above the field says who is writing, and *Your turn* when they are done. Then:
 
 1. Click a gold diamond on the map: an assumption. (Or open **Outline** and click any assumption.) Its card opens on the right.
-2. Click **Compare**, write a different version of the assumption and submit. Compare sorts the claims that depend on it into *still holds*, *needs review* and *no longer follows*. The summary in the chat offers one ready-made too, put as a question: *What if the tools travel instead?*
+2. Click **What if this changed?**, write a different version of the assumption and press **Compare**. It sorts the claims that depend on it into *still holds*, *needs review* and *no longer follows*. The summary in the chat offers one ready-made too, put as a question: *What if the tools travel instead?*
 3. Press **V** to switch between the 3D Helix and the flat Graph, and **1**–**4** to change how much detail the map shows.
 4. Remove an item you do not want (**More → Remove from map** on its card). **Undo** brings it back, and so does **Outline → Removed** later.
 
-The **?** button at the top of the chat runs a short tour of the interface. The menu beside the name starts a new map of the same question with another method; a map keeps the method it was made with.
+The **?** button at the top of the chat runs a short tour of the interface. On Vercel, where the browser keeps the maps, **See an example map** on the start page opens a finished one for the picked method (`public/examples/`, shortened from real runs). The menu beside the name starts a new map of the same question with another method; a map keeps the method it was made with.
 
 ## Words you will see
 

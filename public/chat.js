@@ -309,12 +309,8 @@ export function createChat(root, o) {
       h('h1', { class: 'welcome-title' }, copy.headline),
       h('p', { class: 'welcome-sub' }, copy.sub),
       h('div', { class: 'welcome-meta' },
-        o.onStartTour ? h('button', {
-          type: 'button',
-          class: 'btn-small welcome-tour',
-          'data-testid': 'welcome-tour',
-          onclick: () => o.onStartTour(),
-        }, 'Take a quick tour') : null),
+        o.hasExamples() ? h('button', { type: 'button', class: 'btn-small', 'data-testid': 'welcome-example', onclick: () => o.onExample(m.id) }, 'See an example map') : null,
+        h('button', { type: 'button', class: 'btn-small', 'data-testid': 'welcome-tour', onclick: () => o.onStartTour() }, 'Take a quick tour')),
       keptMaps() || '',
       h('div', { class: 'welcome-starters', role: 'group', 'aria-label': 'Example prompts' },
         copy.examples.map((ex) => h('button', {
@@ -688,8 +684,10 @@ export function createChat(root, o) {
       h('div', { class: 'actions' },
         toMap,
         choice ? h('button', { type: 'button', class: loud ? 'btn-primary' : 'btn-text', 'data-key': 'open', 'data-testid': 'action-open-compare', onclick: () => o.onOpenCompare(first.params.branch) }, 'Open the comparison') : null,
-        acts.map(([a, key], i) => offerButton(m, a, key, i === 0 && loud && !choice))),
-      loud && EFFECT[first.kind] ? h('p', { class: 'offer-note mono dim' }, EFFECT[first.kind]) : null].filter(Boolean);
+        acts.map(([a, key], i) => {
+          const main = i === 0 && loud && !choice;
+          return [offerButton(m, a, key, main), main && EFFECT[a.kind] ? h('p', { class: 'offer-note mono dim' }, EFFECT[a.kind]) : null];
+        }))];
   }
 
   function offerButton(m, a, key, loud) {

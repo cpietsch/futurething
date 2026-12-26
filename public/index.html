@@ -21,14 +21,15 @@
 <script>
 // The page can be read and asked before the app is there. This keeps the question until app.js fetches it.
 (function () {
-  var asked = '', $ = function (id) { return document.querySelector('[data-testid=' + id + ']'); };
+  var asked = '', pressed = '', $ = function (id) { return document.querySelector('[data-testid=' + id + ']'); };
   if (/[?&]s=/.test(location.search) || /^#m\d+=/.test(location.hash)) document.documentElement.classList.add('opening');
   function say(text, busy) {
     $('agents-line').textContent = $('live').textContent = text;
     $('agents-line').classList.toggle('is-busy', busy);
   }
   function take(ev) {
-    var example = ev.type === 'click' && ev.target.closest('.starter-btn');
+    var example = ev.type === 'click' && ev.target.closest('.starter-btn'), other = ev.type === 'click' && ev.target.closest('.welcome-meta button');
+    if (other) { pressed = other.dataset.testid; return say('Starting…', true); }
     if (ev.type === 'click' && !example) return;
     if (ev.type === 'keydown' && (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || ev.target !== $('composer-input'))) return;
     ev.preventDefault();
@@ -42,7 +43,7 @@
   window.ftEarly = function () {
     ['submit', 'click', 'keydown'].forEach(function (type) { document.removeEventListener(type, take); });
     document.removeEventListener('error', failed, true);
-    return asked;
+    return { asked: asked, pressed: pressed };
   };
 })();
 </script>
@@ -89,7 +90,10 @@
       <div class="welcome" data-testid="welcome">
         <h1 class="welcome-title">Turn one question into a map of possible futures.</h1>
         <p class="welcome-sub">Several AI agents sketch what could follow from it, and what each step takes for granted. Click whatever you doubt and change it.</p>
-        <div class="welcome-meta"><button type="button" class="btn-small welcome-tour" data-testid="welcome-tour">Take a quick tour</button></div>
+        <div class="welcome-meta">
+          <button type="button" class="btn-small" data-testid="welcome-example">See an example map</button>
+          <button type="button" class="btn-small" data-testid="welcome-tour">Take a quick tour</button>
+        </div>
         <div class="welcome-starters" role="group" aria-label="Example prompts">
           <button type="button" class="starter-btn" data-testid="starter-prompt"><span class="starter-text">What if every neighbourhood had a library of things by 2040?</span><span class="starter-arrow" aria-hidden="true">→</span></button>
           <button type="button" class="starter-btn" data-testid="starter-prompt"><span class="starter-text">What if remote work cut city office space in half by 2035?</span><span class="starter-arrow" aria-hidden="true">→</span></button>

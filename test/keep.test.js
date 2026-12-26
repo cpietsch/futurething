@@ -15,6 +15,7 @@ const { openWork, settledMessages, unfinishedDraft, stoppedQuestion } = await br
 const { packMap, unpackMap, mapAsText } = await browserModule('share.js');
 const { copyMap, listMaps, loadMap } = await browserModule('saved.js');
 
+const read = (f) => fs.readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
 const you = { kind: 'person', id: 'p_ada12', name: 'Ada' };
 const systems = { kind: 'agent', id: 'systems', name: 'Systems' };
 const node = (id, type, text, extra = {}) => ({ id, type, text, status: 'proposed', version: 1, branch: 'main', author: systems, at: '2026-12-20T10:00:00.000Z', ...extra });
@@ -85,6 +86,19 @@ test('a stopped question is offered again until something answers it', () => {
   const later = { id: 'm4', role: 'orchestrator', text: '…', round: 2, contributions: ['n1'] };
   assert.equal(stoppedQuestion({ messages: [ask, later], rounds: rounds('cancelled') }), null);
   assert.equal(stoppedQuestion({ messages: [ask, { ...later, actions: [{ kind: 'keep' }] }], rounds: rounds('cancelled') })?.id, 'm1', 'a Compare is no answer');
+});
+
+test('the example maps are whole: nothing is dropped, everything a link or a button names is there', () => {
+  for (const method of ['futures', 'decision', 'research']) {
+    const map = JSON.parse(read(`examples/${method}.json`)), { snapshot: s, messages } = cleanMap(map);
+    assert.equal(s.settings.method, method);
+    assert.deepEqual([s.nodes.length, s.edges.length, messages.length], [map.snapshot.nodes.length, map.snapshot.edges.length, map.messages.length], method);
+    const ids = new Set([...s.nodes, ...s.edges].map((x) => x.id));
+    const named = [...s.edges.flatMap((e) => [e.from, e.to, ...e.assumptions, ...e.evidence]), ...messages.flatMap((m) => [...(m.contributions || []), ...(m.actions || []).map((a) => a.params.target)])];
+    assert.deepEqual(named.filter((id) => !ids.has(id)), [], method);
+    assert.equal(unfinishedDraft(messages), null, 'an example was answered');
+    assert.ok(messages.find((m) => m.task === 'orchestrator:summary' && m.round === 2).actions.length, 'and offers a next step');
+  }
 });
 
 test('a link carries the whole map, and nothing the page does not show', async () => {
@@ -160,7 +174,6 @@ test('the map as text reads as sentences', () => {
 });
 
 test('the start page in index.html says what chat.js says when it takes over', () => {
-  const read = (f) => fs.readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
   const welcome = /<div class="welcome"[\s\S]*?<\/div>\s*<\/div>/.exec(read('index.html'))[0];
   const shown = [...welcome.matchAll(/<(?:h1|p|span) class="(?:welcome-title|welcome-sub|starter-text)">([^<]*)</g)].map((m) => m[1]);
   const copy = /futures: \{([\s\S]*?)\n {2}\},/.exec(read('chat.js'))[1];

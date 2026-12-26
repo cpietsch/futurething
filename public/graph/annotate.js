@@ -131,12 +131,12 @@ export function annotate(ctx) {
     const strong = (id === 'idea' || isAnchorType(n.type) || isAnswerType(n.type) || !!p.on || pri >= 95) && !back;
 
     const cell = helixForm ? 0 : ctx.cellOf(id); // the width of its place in an unfolded group
-    let side, column = null, loose = false;
+    let side, column = null, central = false;
     if (helixForm && id !== 'idea') {
       const ax = ctx.axisPx(clamp(p.t >= 0 ? p.t : 0.1, 0, 1)).x;
       side = q.x >= ax ? 1 : -1;
       if (oneColumn) side = 1; // it names both halves
-      else loose = Math.abs(q.x - ax) < 22;     // near the axis a name keeps the side it is on
+      else central = Math.abs(q.x - ax) < ctx.stance().reach * 0.6; // near the axis a name keeps the side it is on, or takes the free one
       column = p.tray && oneColumn ? null : columns[side]; // the question stands between it and the names
     } else if (cell) side = 1;
     else {
@@ -174,7 +174,7 @@ export function annotate(ctx) {
       strong, line, sel: selection.has(id), dimmed: isDimmed, back,
       size: small ? 12.5 : nameSize(n, slim),
       maxW: inCard ? Math.max(84, small ? cardW + 1 : cardW) : id === 'idea' ? clamp(free.x1 - ctx.rulerPad() - q.x - 52, 116, slim ? 250 : 280) : column ? colRoom : cell ? cell - 52 : helixForm ? Math.max(colW, 170) : colW,
-      columns: column ? columns : null, loose, small, must: isAnchorType(n.type) || isAnswerType(n.type),
+      columns: column ? columns : null, small, must: isAnchorType(n.type) || isAnswerType(n.type), central,
       priority: inCard ? Math.max(pri, 92) : pri,
       x: q.x, y: q.y, r, side: inCard ? 1 : side,
       oneSide: !!inCard || cell > 0, above: !helixForm && id === spot?.root, topAlign: !!inCard, focus: id === focusId,

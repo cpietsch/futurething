@@ -251,6 +251,23 @@ const steps = {
     return v;
   },
 
+  async example() {
+    const v = await visitor(url, { viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+    await v.open();
+    await v.id('welcome-example').click();
+    await v.page.waitForURL(/\?s=/);
+    await v.nodes(30);
+    check('example: opens on the map, with a next step', await v.page.locator('.app').getAttribute('data-pane') === 'map' && await v.id('action-compare').count() === 1);
+    const first = v.page.url();
+    await v.go(url);
+    await v.open();
+    check('example: is among the maps this browser keeps', await v.id('kept-map').count() === 1);
+    await v.id('welcome-example').click();
+    await v.page.waitForURL(first);
+    check('example: the same copy opens again', true);
+    return v;
+  },
+
   async elsewhere() {
     const v = await visitor(`${url}?s=s_notmine1`);
     await v.open();

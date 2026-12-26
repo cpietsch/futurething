@@ -495,17 +495,18 @@ export function createLabels(root) {
     };
 
     for (const c of cands) {
-      if (!c.columns || !c.loose) continue;
+      if (!c.columns || !c.central) continue;
       const was = columnAt.get(c.key);
       if (was) c.side = was.side;
     }
     for (const c of cands) if (!c.columns && (c.priority >= 95 || c.id === 'idea')) placeLabel(c);
     for (const v of verbList) if (v.strong) placeVerb(v);
     // Where one side has no room for all options, scenarios or the answer, the other side names them.
+    // It also takes what stands near the axis: a leader from there is as short to either side.
     let left = fill(-1), right = fill(1);
     const cross = (from, placed) => {
       const there = new Set(placed.map((p) => p.item.c));
-      const over = cands.filter((c) => c.must && c.columns?.[-from] && c.side === from && !there.has(c));
+      const over = cands.filter((c) => (c.must || c.central) && c.columns?.[-from] && c.side === from && !there.has(c));
       for (const c of over) c.side = -from;
       return over.length > 0;
     };

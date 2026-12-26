@@ -24,6 +24,9 @@ export const CORE_TASKS = {
   'critic:object':       { agent: 'critic', prompt: 'object', tier: 'smart', limit: 1, budgetMs: 20000, maxTokens: 500 },
 };
 const SMART_REPLIERS = new Set(['critic', 'strategist', 'recommender', 'analyst']);
+/** What a model writes when it has nothing to say: no claim, so nothing for the map. */
+const FILLER = /^\W*(placeholder|tbd|todo|n\/?a|none|null|undefined|text)?\W*$/i;
+
 export const TASKS = {
   ...CORE_TASKS,
   ...Object.assign({}, ...Object.values(SERVER_METHODS).map((m) => m.tasks || {})),
@@ -230,7 +233,7 @@ export class AgentRun {
     const text = str(line.text);
     // Agents write the session method's types only (a decision has options, not scenarios).
     if (!this.types.has(type) || type === 'idea') return this.reject(line, 'invalid', `bad node type ${type} for the ${this.method.id} method`);
-    if (!text) return this.reject(line, 'invalid', 'empty text');
+    if (!text || FILLER.test(text)) return this.reject(line, 'invalid', 'empty text');
     const ref = str(line.ref);
     if (type === 'assumption') {
       const existing = this.isLiveAssumptionText(text);

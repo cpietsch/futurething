@@ -324,6 +324,7 @@ test('applier: an edge written before its assumption waits; bad lines are counte
       { t: 'edge', from: 'idea', to: 'c1', verb: 'may_lead_to', because: 'Everyone comes after work.', assumes: ['a1'] }, // a1 comes later
       { t: 'node', ref: 'a1', type: 'assumption', text: 'Most borrowers work office hours' },
       { t: 'edge', from: 'idea', to: 'c1', verb: 'affects', because: '' },                      // no because: rejected
+      { t: 'node', ref: 'c9', type: 'consequence', text: 'placeholder', year: 2030 },             // no claim: rejected
       { t: 'edge', from: 'idea', to: 'zz', verb: 'requires', because: 'x', assumes: ['a1'] },   // unknown ref
       { t: 'node', type: 'banana', text: 'nope' },                                                // bad type
       { t: 'mystery' },
@@ -344,7 +345,8 @@ test('applier: an edge written before its assumption waits; bad lines are counte
   const msg = o.messages.filter((m) => m.author.id === 'systems').at(-1);
   assert.equal(msg.text, 'Evening hours matter.');
   assert.equal(msg.state, 'done');
-  assert.ok(o.stats.rejected >= 4);
+  assert.ok(o.stats.rejected >= 5);
+  assert.ok(![...o.store.nodes.values()].some((n) => n.text === 'placeholder'));
 });
 
 test('a chat message about one link challenges that link: contested, the Critic names a premise and offers Compare', async () => {
