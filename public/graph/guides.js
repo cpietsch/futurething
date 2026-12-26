@@ -14,6 +14,7 @@ uniform vec2 uRes;
 uniform float uDpr;
 uniform float uHelix;
 uniform float uCenterZ;
+uniform float uSqueeze;
 varying float vAcross;
 varying float vHalf;
 varying float vDist;
@@ -42,7 +43,7 @@ void main() {
   vColor = aColor;
   vDash = aStyle.yz;
   float mz = mix(mva.z, mvb.z, position.x) - uCenterZ;
-  float front = smoothstep(-140.0, 90.0, mz);
+  float front = smoothstep(-140.0, 90.0, mz / uSqueeze);
   vDepth = mix(1.0, mix(0.28, 1.0, front), uHelix);
 }`;
 
@@ -94,6 +95,7 @@ export function createGuides({ renderOrder = 0 } = {}) {
       uDpr: { value: 1 },
       uHelix: { value: 0 },
       uCenterZ: { value: 0 },
+      uSqueeze: { value: 1 },
     },
     transparent: true,
     depthWrite: false,
@@ -153,9 +155,10 @@ export function createGuides({ renderOrder = 0 } = {}) {
   return {
     mesh, begin, add, add2D, end,
     get count() { return n; },
-    setDepth(helix, centerZ) {
+    setDepth(helix, centerZ, squeeze) {
       mat.uniforms.uHelix.value = helix;
       mat.uniforms.uCenterZ.value = centerZ;
+      mat.uniforms.uSqueeze.value = squeeze;
     },
     setView(w, h, dpr) {
       mat.uniforms.uRes.value.set(w, h);

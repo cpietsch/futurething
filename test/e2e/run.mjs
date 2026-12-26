@@ -135,7 +135,7 @@ function levelFacts(ids) {
   const folded = (id) => { try { return g.project(id)?.cluster || null; } catch { return 'error'; } };
   const labels = document.querySelectorAll('.gx-label.on').length;
   const cards = document.querySelectorAll('.gx-card.on').length;
-  const clusters = document.querySelectorAll('.gx-count.on').length;
+  const clusters = document.querySelectorAll('.gx-count.on, .gx-label.on .gx-more').length;
   const never = ids.filter((id) => folded(id));
   const sel = s.selection[0];
   return { z: g.getZoom?.().z, level: g.getZoom?.().level, aria: document.querySelector('[data-testid=zoom-level]')?.getAttribute('aria-valuetext'),
@@ -288,6 +288,60 @@ async function zoomTour(page) {
   if (z.insetsAfterClose?.right) fail(`closing the inspector left the graph inset by ${z.insetsAfterClose.right}px`);
 }
 
+/** A count shows what it holds and folds it again, Tab leaves the map, and a phone opens on names one can read. */
+async function readingTour(page, browser) {
+  step('groups, keyboard and phone');
+  const z = report.zoom;
+  await page.click('[data-testid=zoom-fit]');
+  await page.click('.zc-stop[data-level=overview]');
+  await sleep(900);
+  const group = await page.evaluate(() => {
+    const e = document.querySelector('.gx-label.on .gx-more, .gx-count.on');
+    return e ? { id: e.dataset.cluster, text: e.textContent } : null;
+  });
+  if (!group) fail('no count of folded items at Overview');
+  else {
+    const pill = `.gx-label.on .gx-more[data-cluster="${group.id}"], .gx-count.on[data-cluster="${group.id}"]`;
+    const seen = () => page.evaluate((sel) => ({ level: window.__fs.graph.getZoom().level, text: document.querySelector(sel)?.textContent, names: [...document.querySelectorAll('.gx-label.on[data-id]')].map((e) => e.dataset.id) }), pill);
+    const before = await seen();
+    await page.click(pill);
+    await sleep(1100);
+    const open = await seen();
+    await page.click(pill);
+    await sleep(700);
+    const shut = await seen();
+    z.group = { ...group, open: open.text, newNames: open.names.filter((id) => !before.names.includes(id)).length };
+    if (open.level !== 'overview') fail(`opening a group changed the reading level to ${open.level}`);
+    if (open.text !== group.text.replace('+', '\u2212')) fail(`the count of an open group reads ${open.text}, not how to fold it`);
+    if (!z.group.newNames) fail('opening a group named none of its items');
+    if (shut.text !== group.text) fail(`the group did not fold again (${shut.text})`);
+  }
+
+  await page.focus('.gx-root canvas');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Tab');
+  if (await page.evaluate(() => document.activeElement?.tagName === 'CANVAS')) fail('Tab did not leave the map');
+
+  const phone = await browser.newContext({ viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  const small = await phone.newPage();
+  await small.goto(page.url());
+  await small.waitForFunction(() => window.__fs?.graph && window.__fs.store.state.nodes.size > 10, null, { timeout: 10000 });
+  await small.click('[data-testid=pane-map]');
+  await sleep(1500);
+  z.phone = await small.evaluate(() => {
+    const map = document.querySelector('[data-testid=map]').getBoundingClientRect(), s = window.__fs.store.state, g = window.__fs.graph;
+    const names = [...document.querySelectorAll('.gx-label.on[data-id]')].map((e) => ({ id: e.dataset.id, r: e.getBoundingClientRect() }));
+    const xs = [...s.nodes.keys()].map((id) => g.project(id)).filter(Boolean).map((q) => q.x);
+    return { names: names.length, question: names.some((n) => n.id === 'idea'), cut: names.filter((n) => n.r.left < map.left || n.r.right > map.right).length, leftmost: Math.round(Math.min(...xs)), scenarios: names.filter((n) => s.nodes.get(n.id)?.type === 'scenario').length };
+  });
+  const file = path.join(OUT, 'e2e-phone.png');
+  await small.screenshot({ path: file });
+  report.screenshots.push(file);
+  await phone.close();
+  if (!z.phone.question || z.phone.names < 5 || z.phone.scenarios < 4) fail(`the phone opens on ${z.phone.names} names, ${z.phone.scenarios} of them scenarios${z.phone.question ? '' : ', without the question'}`);
+  if (z.phone.cut || z.phone.leftmost < 4) fail(`on the phone ${z.phone.cut} names run off the map and the leftmost mark stands at ${z.phone.leftmost}px`);
+}
+
 /** Object to the deepest claim and prefer a scenario, the way a reader would (the inspector). */
 async function disagree(page) {
   const pick = await page.evaluate(() => {
@@ -405,6 +459,7 @@ async function main() {
 
     // ---- four semantic zoom levels ---------------------------------------------------------------
     await zoomTour(page);
+    if (!report.zoom.skipped) await readingTour(page, browser);
 
     // ---- reading: Outline ------------------------------------------------------------------------
     step('opening the outline');

@@ -48,6 +48,8 @@ export const STRAND_OF_FAMILY = { premises: 'ground', context: 'ground', futures
 
 // Scenario plausibility bands, adapting Voros's futures cone. Qualitative, never a score.
 export const BANDS = ['probable', 'plausible', 'possible', 'preposterous'];
+/** The bands in everyday words, for the screen; the ids stay as they are in data and prompts. */
+export const BAND_LABEL = { probable: 'likely', plausible: 'could happen', possible: 'might happen', preposterous: 'far-fetched' };
 
 // Evidence states for a signal's source.
 export const SOURCE_STATES = ['unverified', 'attached', 'checked'];
@@ -80,7 +82,7 @@ export const OTHER_VERBS = [
 export const VERBS = [...CAUSAL_VERBS, ...OTHER_VERBS];
 export const VERB_LABEL = {
   may_lead_to: 'may lead to', affects: 'affects', requires: 'requires', amplifies: 'amplifies', dampens: 'dampens',
-  evidence_for: 'evidence for', contradicts: 'contradicts', rests_on: 'rests on', varies: 'varies', part_of: 'part of',
+  evidence_for: 'evidence for', contradicts: 'speaks against', rests_on: 'rests on', varies: 'varies', part_of: 'part of',
   responds_to: 'responds to', backcasts_to: 'works back from', favours: 'favours', tests: 'tests',
 };
 export const isCausal = (verb) => CAUSAL_VERBS.includes(verb);

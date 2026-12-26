@@ -1,7 +1,7 @@
 // Visual rules for the layered DAG graph view: tokens, semantic node shapes & colours,
 // label priority and edge styling. Kept separate from the Three.js renderers.
 
-import { VERB_LABEL, familyOf } from '../../shared/protocol.js';
+import { BAND_LABEL, VERB_LABEL, familyOf } from '../../shared/protocol.js';
 import { typeInfo, preferable } from '../../shared/methods/index.js';
 
 export const TOKENS = {
@@ -43,7 +43,6 @@ export const C = {
 //   1: double-ringed bright disc (root idea)
 //   2: diamond (assumptions / premises)
 //   3: rounded square (signals, drivers, stakeholders, criteria)
-//   4: cluster bubble (hollow circle + dashed outer ring)
 const CONTEXT_SQUARES = new Set(['signal', 'driver', 'stakeholder', 'criterion']);
 const SIZE = {
   idea: 12,
@@ -55,6 +54,8 @@ const SIZE = {
 const ANCHOR_TYPES = new Set(preferable());
 
 export const isAnchorType = (t) => ANCHOR_TYPES.has(t);
+/** What a map arrives at: the recommendation of a decision, the finding of a research question. */
+export const isAnswerType = (t) => t === 'recommendation' || t === 'finding';
 export const isGhost = (n) => (n?.branch || 'main') !== 'main';
 export const isContested = (x) => x?.status === 'contested';
 export const isPreferred = (n) => Array.isArray(n?.prefs) && n.prefs.length > 0;
@@ -95,7 +96,8 @@ export function nodeTag(n, method) {
   const label = typeInfo(n.type, method).label.toLowerCase();
   if (n.type === 'scenario') {
     if (isPreferred(n)) { parts.push('preferred'); tone = 'gold'; }
-    if (n.band) parts.push(n.band);
+    parts.push(label);
+    if (n.band) parts.push(BAND_LABEL[n.band] || n.band);
   } else if (n.type === 'signal') {
     parts.push(label);
     const st = n.source?.state;
@@ -125,7 +127,8 @@ export function labelPriority(n, place) {
   if (n.id === 'idea' || n.type === 'idea') return 80;
   if (isContested(n)) return 72;
   if (ANCHOR_TYPES.has(n.type)) return isPreferred(n) ? 66 : 62;
-  if (n.type === 'recommendation' || n.type === 'finding') return 58;
+  if (isAnswerType(n.type)) return 58;
+  if (n.type === 'tension') return 56;
   if (n.type === 'signal' && n.source?.passage) return 52;
   if (isGhost(n) && n.type === 'assumption') return 48;
   if (n.type === 'uncertainty' || n.type === 'wildcard' || n.type === 'criterion' || n.type === 'test') return 40;

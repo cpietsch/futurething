@@ -9,17 +9,17 @@
 import { preferable } from '../../shared/methods/index.js';
 
 export const LEVELS = [
-  { id: 'overview', name: 'Overview' },
-  { id: 'structure', name: 'Structure' },
-  { id: 'claims', name: 'Claims' },
-  { id: 'detail', name: 'Detail' },
+  { id: 'overview', name: 'Overview', shows: 'The question and the main lines' },
+  { id: 'structure', name: 'Structure', shows: 'What follows, and what it rests on' },
+  { id: 'claims', name: 'Claims', shows: 'Every item, by name' },
+  { id: 'detail', name: 'Detail', shows: 'Every item as a card' },
 ];
 
 /** Canonical zoom for each level: where a click on a level stop lands. Each sits well inside its band. */
 export const LEVEL_ZOOM = { overview: 0.6, structure: 1, claims: 1.9, detail: 3.4 };
 
 /** Zoom values where one level hands over to the next (overview|structure|claims|detail). */
-export const THRESHOLDS = [0.78, 1.45, 2.6];
+export const THRESHOLDS = [0.70, 1.45, 2.6];
 /** ±4% around each threshold (an ~8% band) in which the current level holds, so a pinch that
  *  rests near a boundary does not flicker between two levels. */
 export const HYSTERESIS = 0.04;
@@ -53,11 +53,11 @@ const FOLD_DEPTH = { overview: 0, structure: 1, claims: Infinity, detail: Infini
 
 const parentOf = (p) => (p ? (p.parentId !== undefined ? p.parentId : p.parent) ?? null : null);
 const nodeOf = (p) => p?.node || null;
-// Structural anchors are never folded: the idea, the claims on the strands and each method's
-// anchors (scenarios in futures, options in decision, hypotheses in research). Each anchor also
-// anchors its own branch (persona, artefact, consequences or risks fold into the scenario, option
+// Structural anchors are never folded: the idea, the claims on the strands, each method's anchors
+// (scenarios in futures, options in decision, hypotheses in research) and the answer they lead to
+// (a recommendation or finding). Each anchor also anchors its own branch (persona, artefact, consequences or risks fold into the scenario, option
 // or hypothesis they belong to, not into a strand claim several steps up).
-const ANCHOR_TYPES = new Set(preferable());
+const ANCHOR_TYPES = new Set([...preferable(), 'recommendation', 'finding']);
 function isAnchor(id, p) {
   const t = nodeOf(p)?.type;
   return id === 'idea' || t === 'idea' || !!p.on || !!p.scenario || ANCHOR_TYPES.has(t);
@@ -73,29 +73,30 @@ const isPreferredNode = (p) => (nodeOf(p)?.prefs?.length || 0) > 0;
  * Claims and Detail fold nothing.
  *
  * Never folded: the idea, on-strand claims, scenarios, `pinned` and `recent` items, contested
- * and preferred items, both ends of a contested link, and the ancestor path of any of these (so
- * a kept item stays connected to the strand). Cluster ids depend only on the structure, never on
- * what is pinned, so a bubble keeps its id (and place) while the selection moves.
+ * and preferred items, both ends of a contested or `contradicts` link, and the ancestor path of any
+ * of these (so a kept item stays connected to the strand). Cluster ids depend only on the structure,
+ * never on what is pinned, so a group keeps its id while the selection moves. A group whose root is
+ * in `opened` stays unfolded in place and is reported in `open` instead of `clusters`.
  *
  * @param {Map<string, {depth:number, parentId?:string, parent?:string, on?:boolean, scenario?:boolean, year?:number, node?:object}>} places
  *   helix layout places (layout.compute(...).places); use them in 2D too, folding is the same in both forms
  * @param {Iterable<{from:string,to:string,status?:string}>} edges
- * @param {{ level: string, pinned?: Set<string>, recent?: Set<string> }} opts
- * @returns {{ visible: Set<string>, clusters: Cluster[], clusterOf: Map<string, string> }}
+ * @param {{ level: string, pinned?: Set<string>, recent?: Set<string>, opened?: Set<string> }} opts
+ * @returns {{ visible: Set<string>, clusters: Cluster[], open: Cluster[], clusterOf: Map<string, string> }}
  *   Cluster = { id: 'cl_'+root, root, members: id[] (places order), count, types: {type: n},
  *   years: [min, max] | null, contested: n, preferred: n } where contested/preferred count the
  *   disputed items (nodes and links) and preferred items in the whole branch, folded or kept
- *   visible, so a bubble can say "there is disagreement in here". clusterOf maps folded ids only.
+ *   visible, so a count can say "there is disagreement in here". clusterOf maps folded ids only.
  *   Counts are conserved: visible.size + sum(members) === places.size.
  */
-export function fold(places, edges = [], { level = 'structure', pinned, recent } = {}) {
+export function fold(places, edges = [], { level = 'structure', pinned, recent, opened } = {}) {
   const maxDepth = level in FOLD_DEPTH ? FOLD_DEPTH[level] : FOLD_DEPTH.structure;
   const visible = new Set();
-  const clusters = [];
+  const clusters = [], open = [];
   const clusterOf = new Map();
   if (maxDepth === Infinity) {
     for (const id of places.keys()) visible.add(id);
-    return { visible, clusters, clusterOf };
+    return { visible, clusters, open, clusterOf };
   }
 
   const par = (id) => {
@@ -129,8 +130,8 @@ export function fold(places, edges = [], { level = 'structure', pinned, recent }
   for (const [id, p] of places) if (isContestedNode(p) || isPreferredNode(p)) keepSeeds.add(id);
   const contestedEdges = [];
   for (const e of edges || []) {
-    if (e?.status !== 'contested') continue;
-    contestedEdges.push(e);
+    if (e?.status === 'contested') contestedEdges.push(e);
+    else if (e?.verb !== 'contradicts') continue;
     if (places.has(e.from)) keepSeeds.add(e.from);
     if (places.has(e.to)) keepSeeds.add(e.to);
   }
@@ -169,7 +170,7 @@ export function fold(places, edges = [], { level = 'structure', pinned, recent }
   for (const root of places.keys()) {
     const b = branches.get(root);
     if (!b || !b.members.length) continue;
-    const id = 'cl_' + root;
+    const id = 'cl_' + root, unfolded = !!opened?.has(root);
     const types = {};
     let y0 = Infinity, y1 = -Infinity;
     for (const m of b.members) {
@@ -178,7 +179,7 @@ export function fold(places, edges = [], { level = 'structure', pinned, recent }
       types[type] = (types[type] || 0) + 1;
       const year = Number.isFinite(p.year) ? p.year : Number.isFinite(n?.year) ? n.year : null;
       if (year != null) { if (year < y0) y0 = year; if (year > y1) y1 = year; }
-      clusterOf.set(m, id);
+      if (unfolded) visible.add(m); else clusterOf.set(m, id);
     }
     let contested = contestedEdgeCount.get(root) || 0, preferred = 0;
     for (const m of b.all) {
@@ -186,29 +187,28 @@ export function fold(places, edges = [], { level = 'structure', pinned, recent }
       if (isContestedNode(p)) contested++;
       if (isPreferredNode(p)) preferred++;
     }
-    clusters.push({
+    (unfolded ? open : clusters).push({
       id, root, members: b.members, count: b.members.length, types,
       years: y0 <= y1 ? [y0, y1] : null, contested, preferred,
     });
   }
-  return { visible, clusters, clusterOf };
+  return { visible, clusters, open, clusterOf };
 }
 
 // What text each level can afford. textMode:
-//   'none'  marks only
-//   'short' today's label: the claim wrapped to at most two lines, with its tag line
-//   'line'  one line, truncated with an ellipsis at maxChars (full text on hover)
-//   'card'  Detail cards (HTML, virtualised: at most maxLabels on screen, the rest stay marks)
+//   'short' the claim wrapped over a few lines, with its tag line. Whole wherever possible: a few
+//           names that can be read say more than many that are cut off
+//   'card'  Detail cards (HTML, virtualised: at most maxLabels on screen, the rest one short line)
 // edgeVerbs: 'none' | 'hover' (hovered/selected edges, and rests on/evidence for next to a
 // selected end, as today) | 'always' (every visible edge carries its verb; 'because' on hover).
 const BUDGET = {
-  overview: { maxLabels: 12, textMode: 'short', edgeVerbs: 'none', maxChars: 32 },
+  overview: { maxLabels: 12, textMode: 'short', edgeVerbs: 'none', maxChars: 90 },
   structure: { maxLabels: 48, textMode: 'short', edgeVerbs: 'hover', maxChars: 90 },
-  claims: { maxLabels: 160, textMode: 'line', edgeVerbs: 'hover', maxChars: 42 },
+  claims: { maxLabels: 160, textMode: 'short', edgeVerbs: 'hover', maxChars: 140 },
   detail: { maxLabels: 60, textMode: 'card', edgeVerbs: 'always', maxChars: Infinity },
 };
 
-/** @returns {{ maxLabels: number, textMode: 'none'|'short'|'line'|'card', edgeVerbs: 'none'|'hover'|'always', maxChars: number }} */
+/** @returns {{ maxLabels: number, textMode: 'short'|'card', edgeVerbs: 'none'|'hover'|'always', maxChars: number }} */
 export function labelBudget(level) {
   return { ...(BUDGET[level] || BUDGET.structure) };
 }

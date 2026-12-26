@@ -12,7 +12,7 @@ const ALL = LEVELS.map((l) => l.id);
 test('four levels with canonical zooms that sit inside their own band from any previous level', () => {
   assert.deepEqual(ALL, ['overview', 'structure', 'claims', 'detail']);
   assert.deepEqual(LEVELS.map((l) => l.name), ['Overview', 'Structure', 'Claims', 'Detail']);
-  assert.deepEqual(THRESHOLDS, [0.78, 1.45, 2.6]);
+  assert.deepEqual(THRESHOLDS, [0.70, 1.45, 2.6]);
   for (const id of ALL) {
     assert.equal(levelFor(LEVEL_ZOOM[id]), id);
     for (const prev of ALL) assert.equal(levelFor(LEVEL_ZOOM[id], prev), id, `${id} from ${prev}`);
@@ -146,6 +146,28 @@ test('never folded: idea, strands, scenarios, contested, preferred, pinned and r
   assert.equal(q.clusters.find((x) => x.id === 'cl_c_nearby').contested, 2);
 });
 
+test('a group opened by the visitor stays unfolded in place and is reported apart', () => {
+  const P = places(fixture);
+  const shut = fold(P, fixture.edges, { level: 'overview' });
+  const open = fold(P, fixture.edges, { level: 'overview', opened: new Set(['c_nearby']) });
+  const group = shut.clusters.find((c) => c.root === 'c_nearby');
+  assert.deepEqual(open.open.map((c) => [c.id, c.count]), [[group.id, group.count]], 'so its count can still fold it');
+  assert.ok(!open.clusters.some((c) => c.root === 'c_nearby'));
+  for (const id of group.members) assert.ok(open.visible.has(id) && !open.clusterOf.has(id), id);
+  assert.equal(open.clusters.length, shut.clusters.length - 1, 'the other groups stay as they are');
+  assert.equal(fold(P, fixture.edges, { level: 'claims', opened: new Set(['c_nearby']) }).open.length, 0);
+});
+
+test('both ends of a link that speaks against something stay visible', () => {
+  const P = places(fixture);
+  const edges = [...fixture.edges, { id: 'against', from: 'c_cancel', to: 'c_unwanted', verb: 'contradicts', status: 'proposed' }];
+  for (const level of ['overview', 'structure']) {
+    const r = fold(P, edges, { level });
+    for (const id of ['c_cancel', 'c_unwanted']) assert.ok(r.visible.has(id), `${level}: ${id}`);
+    assert.equal(r.clusters.reduce((n, c) => n + c.contested, 0), fold(P, fixture.edges, { level }).clusters.reduce((n, c) => n + c.contested, 0), 'and no group turns red for it');
+  }
+});
+
 test('cluster ids are stable: pins and arrivals never rename or move a bubble', () => {
   const g = stress(300), L = createGraphLayout();
   const half = g.nodes.slice(0, 180), ids = new Set(half.map((n) => n.id));
@@ -171,13 +193,13 @@ test('cluster ids are stable: pins and arrivals never rename or move a bubble', 
 test('label budget per level', () => {
   const o = labelBudget('overview'), s = labelBudget('structure'), c = labelBudget('claims'), d = labelBudget('detail');
   for (const b of [o, s, c, d]) {
-    assert.ok(['none', 'short', 'line', 'card'].includes(b.textMode));
+    assert.ok(['short', 'card'].includes(b.textMode));
     assert.ok(['none', 'hover', 'always'].includes(b.edgeVerbs));
     assert.ok(b.maxLabels > 0);
   }
   assert.ok(o.maxLabels < s.maxLabels && s.maxLabels < c.maxLabels, 'more text the closer you get');
   assert.equal(o.edgeVerbs, 'none');
-  assert.equal(c.textMode, 'line'); assert.equal(c.maxChars, 42);
+  assert.equal(c.textMode, 'short'); assert.ok(c.maxChars >= 140, 'at Claims a name is whole');
   assert.equal(d.textMode, 'card'); assert.equal(d.edgeVerbs, 'always'); assert.ok(d.maxLabels <= 60);
   assert.deepEqual(labelBudget('unknown'), s);
   labelBudget('claims').maxLabels = 1;

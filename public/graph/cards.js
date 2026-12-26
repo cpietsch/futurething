@@ -2,15 +2,15 @@
 // why it follows (the "because" of its main incoming link), what it rests on, where a signal comes
 // from, how plausible a scenario is, who disputes or prefers it. Quick actions are routed by the shell.
 
-import { VERB_LABEL, isCausal } from '../../shared/protocol.js';
+import { BAND_LABEL, VERB_LABEL, isCausal } from '../../shared/protocol.js';
 import { methodOf, typeInfo, preferable } from '../../shared/methods/index.js';
 import { isContested, isPreferred, isGhost } from './look.js';
+import { truncate } from '../ui/dom.js';
 
 const CAN_EXPAND = new Set([
   'idea', 'assumption', 'signal', 'driver', 'stakeholder', 'consequence', 'uncertainty', 'tension', 'action', 'wildcard',
   'criterion', 'option', 'risk', 'recommendation', 'hypothesis', 'test', 'finding',
 ]);
-const trunc = (s, n) => (s && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s || '');
 
 /** Which quick actions a card offers for a node. */
 export function cardActions(n, settings) {
@@ -42,17 +42,17 @@ export function cardModel(id, ctx) {
   }
   const main = incoming.find((e) => e.from === p?.parentId && e.because) || incoming.find((e) => isCausal(e.verb) && e.because) || null;
   for (const e of incoming) for (const a of e.assumptions || []) restsOn.add(a);
-  const chips = [...restsOn].map((a) => ctx.nodes.get(a)).filter(Boolean).slice(0, 2).map((a) => ({ id: a.id, text: trunc(a.text, 34), hot: isContested(a) }));
+  const chips = [...restsOn].map((a) => ctx.nodes.get(a)).filter(Boolean).slice(0, 2).map((a) => ({ id: a.id, text: truncate(a.text, 34), hot: isContested(a) }));
   const status = isGhost(n) ? 'proposed' : n.status || 'proposed';
   const typeLabel = typeInfo(n.type, ctx.settings).label.toLowerCase();
   const tag = [typeLabel, n.inferred ? 'inferred' : null, status, n.author?.name].filter(Boolean).join(' · ');
   const m = {
     id, tag, hot: isContested(n), gold: isPreferred(n), text: n.text,
-    via: main ? `← ${trunc(ctx.nodes.get(main.from)?.text, 38)} · ${VERB_LABEL[main.verb] || main.verb}` : '',
-    because: main ? trunc(main.because, 120) : '',
+    via: main ? `← ${truncate(ctx.nodes.get(main.from)?.text, 38)} · ${VERB_LABEL[main.verb] || main.verb}` : '',
+    because: main ? truncate(main.because, 120) : '',
     chips,
-    source: n.type === 'signal' && n.source ? { passage: trunc(n.source.passage || '', 180), publisher: n.source.publisher || '', state: n.source.state || 'unverified' } : null,
-    band: n.type === 'scenario' && n.band ? { band: n.band, reason: trunc(n.bandReason || '', 120) } : null,
+    source: n.type === 'signal' && n.source ? { passage: truncate(n.source.passage || '', 180), publisher: n.source.publisher || '', state: n.source.state || 'unverified' } : null,
+    band: n.type === 'scenario' && n.band ? { band: n.band, reason: truncate(n.bandReason || '', 120) } : null,
     objections: n.objections?.length || 0,
     stars: n.prefs?.length || 0,
     actions: cardActions(n, ctx.settings),
@@ -74,7 +74,7 @@ export function fillCard(el, m) {
     if (m.source.passage) { const t = document.createElement('span'); t.className = 'gx-card-quote'; t.textContent = `“${m.source.passage}”`; q.appendChild(t); }
     const w = document.createElement('span'); w.className = 'gx-card-pub'; w.textContent = [m.source.publisher, m.source.state].filter(Boolean).join(' · '); q.appendChild(w);
   }
-  if (m.band) add('span', 'gx-card-band', `${m.band.band}${m.band.reason ? ' · ' + m.band.reason : ''}`);
+  if (m.band) add('span', 'gx-card-band', `${BAND_LABEL[m.band.band] || m.band.band}${m.band.reason ? ' · ' + m.band.reason : ''}`);
   if (m.chips.length) {
     const c = add('span', 'gx-card-chips');
     for (const ch of m.chips) { const s = document.createElement('span'); s.className = 'gx-chip' + (ch.hot ? ' hot' : ''); s.textContent = ch.text; c.appendChild(s); }

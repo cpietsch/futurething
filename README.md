@@ -42,11 +42,11 @@ The **?** button at the top of the chat runs a five-step tour of the interface.
 | **Signal** | An observation from the present (blue square). Its source is *unverified*, *attached* or *checked*. |
 | **Strand** | The two halves of the helix: present-day material (signals, assumptions) and imagined material (claims, judgements). Method packs give the strands their own names. |
 | **Perspective / agent** | A role played by a model: Scout finds signals, Systems traces consequences, Critic finds hidden premises, Scenarios drafts contrasting worlds, and so on. Decision and Research add their own (Options, Advocate, Recommender; Hypotheses, Methodologist, Analyst). |
-| **Round** | One request and the agent runs it starts, ending in a short hand-back message. The `R1`, `R2`… brackets on the map’s left margin show where each round worked. Its summary is in the chat, and in the tooltip. |
+| **Round** | One request and the agent runs it starts, ending in a short hand-back message in the chat. |
 | **Contested** | Someone objected to the item or link (red). Objections are kept, never deleted. |
 | **Preferred** | Starred by a person (gold). Agents cannot prefer or decide. |
 | **Compare** | Change one assumption and sort what depends on it into *still holds*, *needs review* and *no longer follows*. Afterwards, keep both, the original or the change. |
-| **Semantic zoom** | Four levels, *Overview*, *Structure*, *Claims* and *Detail*, that fold or unfold the map by meaning, not only by scale. `+3` pills are folded clusters. |
+| **Semantic zoom** | Four levels, *Overview*, *Structure*, *Claims* and *Detail*, that fold or unfold the map by meaning, not only by scale. `+3` beside a name counts the items folded into it: click it to see them in place, and `−3` to fold them again. *Structure* and **Fit** are the view the map opens on. |
 | **Helix / Graph** | The same map drawn as an airy 3D double helix or as a flat layered graph. |
 | **Pause** | Stops every agent at once. Agents never overwrite an edit a person made. |
 

@@ -14,11 +14,12 @@ import { createNodes } from './graph/nodes.js';
 import { createLabels } from './graph/labels.js';
 import {
   TOKENS, C, nodeShape, nodeColor, nodeSize, nodeTag, labelPriority, edgeLook, SKELETON,
-  isGhost, isContested, isPreferred, isFaded, isAnchorType,
+  isGhost, isContested, isPreferred, isFaded, isAnchorType, isAnswerType,
 } from './graph/look.js';
 import { attachControls } from './graph/controls.js';
 import { annotate, pickAt } from './graph/annotate.js';
 import { helixColumns } from './graph/columns.js';
+import { gather } from './graph/group.js';
 import { LEVELS, LEVEL_ZOOM, levelFor, fold, labelBudget } from './view/zoom.js';
 
 const ELEV_3D = 14 * Math.PI / 180;
@@ -34,6 +35,9 @@ const HOLD_MS = 400;
 const FLY_MS = 380;
 const RECENT_MS = 4000;
 const ZMIN = 0.35, ZMAX = 5;
+const HOME_Z = 0.76;          // the smallest zoom that still shows Structure from wherever one comes
+const SLIM_W = 560;           // a free width below this (a phone, or the map beside an open card) carries one column
+const RING_1 = HELIX.BASE_R + 68; // the first ring around the strands
 const LEVEL_IDS = LEVELS.map((l) => l.id);
 const easeInOut = (u) => (u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -85,8 +89,8 @@ export function createGraph(container, {
   let initialized = false;
   let selection = new Set();
   let hover = null, focusId = null, framedId = null;
+  let opened = null;            // root of the group the visitor unfolded in place
   let reduced = !!reducedMotion;
-  let rounds = [];
   const curves2D = new Map();
   const curves3D = new Map();
   const nodeKeys = new Map();
@@ -99,6 +103,8 @@ export function createGraph(container, {
     rot: 0, rotVel: 0,
     camX: 0, camY: 0, camXTarget: 0, camYTarget: 0, velX: 0, velY: 0,
     shift: 0, // px the helix axis stands off the middle of the canvas, to sit in the free part
+    squeeze: 1, tuck: 1, // how wide the helix and its outer rings are drawn: below 1 they leave room for names on a narrow map
+    home: true, // nothing has moved the view since it opened or was fitted
     zoom: 1, tween: null, ztween: null,
     w: 1, h: 1, dpr: 1, visH: 940, centerZ: -1000, placedTop: false, level: 'structure',
   };
@@ -114,7 +120,8 @@ export function createGraph(container, {
   let vis = new Set();
   let clusters = [];
   let clusterOf = new Map();
-  const bubbles = new Map();
+  let openGroup = null;         // the unfolded group, as long as the level folds groups at all
+  let gathered = null;          // where its items stand in the Graph: { key, at: Map(id -> [x, y]), w, h }
   const flying = new Map();
   const revealAt = new Map();
   const pulses = new Set();
@@ -173,26 +180,67 @@ export function createGraph(container, {
   const elevNow = () => ELEV_3D * view.m;
   const visHNow = () => view.h + (Math.max(940, view.h) - view.h) * view.m;
   const worldPerPx = (z = view.zoom) => visHNow() / z / view.h;
-  const rulerPad = () => (methodOf(settings).axis.kind === 'stages' ? 124 : 64);
-  /** How far the helix stands from the middle of the canvas, so that its names have room beside it. */
-  const shiftTarget = () => {
-    const f = free(), closeUp = view.level === 'claims' || view.level === 'detail';
-    const axis = closeUp ? (f.x0 + f.x1 - rulerPad()) / 2
-      : helixColumns({ x0: f.x0, x1: f.x1, ruler: rulerPad(), pxPerUnit: 1 / worldPerPx() }).axis;
-    return axis - view.w / 2;
+  const isSlim = () => insetWidth() < SLIM_W;
+  const insetWidth = () => view.w - insets.left - insets.right;
+  /** Room for the axis at the right edge. On a slim map its words stand on the line instead of beside it. */
+  const rulerPad = () => {
+    const stages = methodOf(settings).axis.kind === 'stages';
+    return isSlim() ? (stages ? 30 : 42) : stages ? 124 : 64;
   };
-  /** The zoom at which the whole helix, first question to last scenario, fits the free height. */
-  const helixFitZoom = () => {
+  /** Where the helix stands, how wide it is drawn, and which columns of names it has beside it. */
+  function stance(z = view.zoom, level = view.level) {
     const f = free();
-    return clamp((f.y1 - Math.max(52, f.y0) - 160) * Math.max(940, view.h) / (view.h * (HELIX.H + 40)), ZMIN, 1.15);
-  };
+    const s = helixColumns({ x0: f.x0, x1: f.x1, ruler: rulerPad(), pxPerUnit: 1 / worldPerPx(z) });
+    // Close up on a wide map one stands inside the helix: names go beside their marks.
+    if ((level === 'claims' || level === 'detail') && s.squeeze < 1 && !isSlim()) return { axis: (f.x0 + f.x1 - rulerPad()) / 2, reach: 0, left: 0, right: 0, squeeze: 1, tuck: 1 };
+    return s;
+  }
+  function settleStance() {
+    const s = stance();
+    view.shift = s.axis - view.w / 2;
+    view.squeeze = s.squeeze; view.tuck = s.tuck;
+    dirty.edges = dirty.guides = true;
+  }
+
+  /**
+   * The view the map opens on, and comes back to with Fit: the question and all that follows from
+   * it, at a zoom that keeps the names readable. In the Graph what the question rests on may run off
+   * the sides; the question itself never does.
+   */
+  function homeView(mode = view.mode) {
+    const f = free(), top = Math.max(52, f.y0);
+    if (mode === 'helix') {
+      // Down to the front of the last ring, which is drawn lower than the end of the axis, clear of the legend.
+      const whole = (f.y1 - 56 - top - questionTop(0.8)) * Math.max(940, view.h) / (view.h * (HELIX.H + 70));
+      // On a map as low as a phone on its side the whole helix only fits from further away: better that
+      // than a view without the scenarios or the answer.
+      const z = whole < 0.66 ? 0.6 : clamp(whole, HOME_Z, 1);
+      return { z, x: 0, y: camYRange(z, true)[1] };
+    }
+    const b = { minX: -120, maxX: 220, minY: yOf(1) - 60 };
+    for (const [id, p] of places) {
+      if (!relNodes.has(id) || p.tray || p.id === 'idea') continue;
+      const type = nodes.get(id)?.type;
+      if (!p.scenario && !isAnchorType(type) && !isAnswerType(type) && !(p.on && p.strand === 'future')) continue;
+      const half = p.w ? p.w / 2 + 20 : 0;
+      b.minX = Math.min(b.minX, p.x - (half || 40));
+      b.maxX = Math.max(b.maxX, p.x + (half || GRAPH.NODE_W));
+      b.minY = Math.min(b.minY, p.y - (p.h ? p.h / 2 : 60));
+    }
+    // On a wide map the items without a date stand beside the question: leave them their place above it.
+    const tb = !isSlim() && layoutRes?.trayBox, above = tb ? (tb.y + tb.h / 2) * 0.6 + 21 : 44;
+    const right = f.x1 - rulerPad(), y0 = top + above, room = { w: right - f.x0 - 24, h: f.y1 - 50 - y0 };
+    let z = clamp(Math.min(room.w / (b.maxX - b.minX), room.h / -b.minY), 0.6, 1);
+    if (z < HOME_Z) z = z > 0.7 ? HOME_Z : Math.min(z, 0.66); // never on the border between two levels
+    const half = room.w / 2 / z, cx = clamp((b.minX + b.maxX) / 2, 150 / z - half, half - 60 / z);
+    return { z, x: cx - ((f.x0 + right) / 2 - view.w / 2) / z, y: (y0 - view.h / 2) / z };
+  }
 
   function resize() {
     const r = container.getBoundingClientRect();
     const w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (w === view.w && h === view.h && dpr === view.dpr && view.placedTop) return;
-    const firstFit = !view.placedTop;
     view.w = w; view.h = h; view.dpr = dpr;
     view.visH = Math.max(940, h);
     renderer.setPixelRatio(dpr);
@@ -200,27 +248,36 @@ export function createGraph(container, {
     nodesMesh.setDpr(dpr);
     edgesMesh.setView(w * dpr, h * dpr, dpr);
     guides.setView(w * dpr, h * dpr, dpr);
-    view.shift = shiftTarget();
-    if (firstFit) {
-      // Open on the whole argument where that keeps the names readable, not on its first half.
-      if (isHelixTarget()) view.zoom = clamp(helixFitZoom(), 0.76, 1);
-      view.camX = view.camXTarget = 0;
-      view.camY = view.camYTarget = isHelixTarget() ? camYRange()[1] : (Math.max(96, insets.top + 52) - view.h / 2) * worldPerPx();
-      view.placedTop = true;
-    } else {
+    view.placedTop = true;
+    if (view.home) goHome(); // also when a phone is turned, or the window changes, before anyone moved the map
+    else {
       clampCam();
       view.camX = view.camXTarget;
       view.camY = view.camYTarget;
     }
+    settleStance();
     invalidate(true);
   }
+  function goHome() {
+    const v = homeView();
+    view.zoom = v.z;
+    view.camX = view.camXTarget = v.x;
+    view.camY = view.camYTarget = v.y;
+    view.home = true;
+    checkLevel();
+  }
 
+  /** How far below the toolbar the question of the helix stands: with room above it for items without a date. */
+  function questionTop(z) {
+    const tb = layoutRes?.trayBox, wpp = Math.max(940, view.h) / z / view.h; // also asked for while the Graph still shows
+    return Math.max(isSlim() ? 42 : 56, tb ? (tb.y + tb.h / 2 - 44) / wpp + 32 : 0);
+  }
   function camYRange(z = view.zoom, helix = isHelixTarget()) {
     const wpp = (helix ? Math.max(940, view.h) : view.h) / z / view.h;
     const half = (view.h * wpp) / 2;
     const topPad = Math.max(96, insets.top + 52) * wpp;
     if (helix) {
-      const top = Math.max((Math.max(52, insets.top) + 26) * wpp - half, -400);
+      const top = Math.max((Math.max(52, insets.top) + questionTop(z)) * wpp - half, 40 - HELIX.H * 0.6);
       // Close up, the last ring is drawn lower than the end of the axis: let the camera follow it.
       return [Math.min(top, -HELIX.H + 80 - clamp((z - 1) * 110, 0, 240)), top];
     }
@@ -270,9 +327,7 @@ export function createGraph(container, {
     camera.updateMatrixWorld();
     M.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     view.centerZ = -dist;
-    guides.setDepth(m, view.centerZ);
-    edgesMesh.setDepth(m, view.centerZ);
-    nodesMesh.setDepth(m, view.centerZ);
+    for (const part of [guides, edgesMesh, nodesMesh]) part.setDepth(m, view.centerZ, 1 + (view.squeeze - 1) * m);
   }
 
   function toScreen(x, y, z, out = {}) {
@@ -300,7 +355,7 @@ export function createGraph(container, {
     ].join('|');
   }
 
-  function update({ nodes: ns = [], edges: es = [], settings: s, selection: sel, rounds: rs } = {}) {
+  function update({ nodes: ns = [], edges: es = [], settings: s, selection: sel } = {}) {
     if (s) settings = { ...DEFAULT_SETTINGS, ...s };
     const nextNodes = new Map(ns.map((n) => [n.id, n]));
     const nextEdges = new Map(es.map((e) => [e.id, e]));
@@ -323,6 +378,7 @@ export function createGraph(container, {
     for (const id of gone) {
       relNodes.delete(id); arrived.delete(id); nodeKeys.delete(id); flying.delete(id);
       if (focusId === id) focusId = null;
+      if (opened === id) opened = null;
     }
     labels.drop(gone);
     labels.drop(gone.map((id) => 'card:' + id));
@@ -333,30 +389,15 @@ export function createGraph(container, {
     nodes = nextNodes;
     edges = nextEdges;
     if (ns.length) initialized = true;
+    if (canvasCount !== ns.length) nameMap();
     layoutRes = layout.compute(ns, es, settings);
     places = layoutRes.places;
     hPlaces = helixLayout.compute(ns, es, settings, places);
-    if (rs) rounds = roundsFrom(rs);
     if (sel) setSelection(sel);
+    if (snapshot && view.home) goHome();
     Object.assign(dirty, { nodes: true, edges: true, guides: true, hl: true, fold: true });
     pump();
     invalidate();
-  }
-
-  function roundsFrom(rs) {
-    const out = [];
-    for (const r of rs) {
-      const text = (r.summary || r.question || '').trim();
-      if (!text) continue;
-      const ts = (r.contributions || []).map((id) => places.get(id)).filter((p) => p && p.id !== 'idea' && p.t >= 0).map((p) => p.t).sort((a, b) => a - b);
-      if (!ts.length) continue;
-      const q = (f) => ts[Math.min(ts.length - 1, Math.floor(f * (ts.length - 1) + 0.5))];
-      const t0 = q(0.25), t1 = q(0.75);
-      out.push({ round: r.round, text, t: (t0 + t1) / 2, t0, t1 });
-    }
-    out.sort((a, b) => a.t - b.t || a.round - b.round);
-    for (let i = 1; i < out.length; i++) if (out[i].t - out[i - 1].t < 0.06) out[i].t = Math.min(1, out[i - 1].t + 0.06);
-    return out;
   }
 
   // ---- paced arrivals -----------------------------------------------------------------------
@@ -393,6 +434,12 @@ export function createGraph(container, {
     Object.assign(dirty, { nodes: true, edges: true, guides: true, hl: true, fold: true });
     invalidate();
   }
+  /** What a screen reader says about the map, and how the keys work on it. */
+  let canvasCount = 0;
+  function nameMap() {
+    canvasCount = nodes.size;
+    canvas.setAttribute('aria-label', `Map of ${canvasCount} ${canvasCount === 1 ? 'item' : 'items'}. Arrow keys move between items, Enter opens one, Tab leaves the map. The Outline button shows the same map as text.`);
+  }
   function hasEdge(id) {
     for (const e of edges.values()) if (e.from === id || e.to === id) return true;
     return false;
@@ -427,31 +474,48 @@ export function createGraph(container, {
     return out;
   }
   function node2DPt(id) {
+    return gathered?.at.get(id) || ownPt(id);
+  }
+  function ownPt(id) {
     const p = places.get(id);
     if (!p) return null;
     if (p.kind === 'scenario' && p.w) return [p.x - p.w / 2 + 18, p.y + p.h / 2 - 22];
     return [p.x, p.y];
   }
-  function bubbleGeom(cl) {
-    const p = places.get(cl.root), hp = hPlaces.get(cl.root), n = nodes.get(cl.root);
-    const size = Math.min(n?.type === 'scenario' ? 13 : 20, 6 + 3.0 * Math.sqrt(cl.count));
-    if (!p) return { p2: [0, 0], p3: [0, 0, 0], size, side: 1, badge: true, root: cl.root };
-    const pt2 = node2DPt(cl.root);
-    const anchor = cl.root === 'idea' || p.on || isAnchorType(n?.type);
-    const p3Base = hp ? [hp.x, hp.y, hp.z] : [pt2[0], pt2[1], 0];
-    if (!anchor) return { p2: pt2, p3: p3Base, size: nodeSize(n, p), side: p.side || 1, badge: true, root: cl.root };
-    let bp2, bp3, side = p.side || 1;
-    if (cl.root === 'idea') {
-      bp2 = [0, -40]; bp3 = [0, -44, 40]; side = 1;
-    } else if (n?.type === 'scenario' && p.w) {
-      bp2 = [p.x + p.w / 2 - size - 10, p.y - p.h / 2 + size + 10];
-      bp3 = hp ? [hp.x + Math.cos(hp.a) * (size + 18), hp.y, hp.z + Math.sin(hp.a) * (size + 18)] : [bp2[0], bp2[1], 0];
-      side = -1;
-    } else {
-      bp2 = [pt2[0] + side * (size + 24), pt2[1]];
-      bp3 = hp ? [hp.x + Math.cos(hp.a) * (size + 22), hp.y, hp.z + Math.sin(hp.a) * (size + 22)] : [bp2[0], bp2[1], 0];
+  const rootOf = (clId) => { const id = clId && clId.slice(3); return id && places.has(id) ? id : null; };
+  /** What the legend has to explain: only the marks and lines that are on this map. */
+  function legendKeys() {
+    const keys = new Set();
+    for (const id of relNodes.keys()) {
+      const n = nodes.get(id);
+      if (!n || n.type === 'idea') continue; // the question carries its own words
+      const shape = nodeShape(n);
+      keys.add(shape === 2 ? 'premise' : shape === 3 ? (isUnverified(n) ? 'open' : 'context') : 'claim');
+      if (isContested(n)) keys.add('hot');
+      if (isPreferred(n)) keys.add('gold');
     }
-    return { p2: bp2, p3: bp3, size, side, badge: false, root: cl.root };
+    for (const id of relEdges.keys()) {
+      const e = edges.get(id);
+      if (!e) continue;
+      keys.add(e.verb === 'rests_on' ? 'rests' : e.verb === 'evidence_for' ? 'evidence' : e.verb === 'contradicts' ? 'against' : 'leads');
+      if (isContested(e)) keys.add('hot');
+    }
+    return keys;
+  }
+  /** In the Graph the items of the unfolded group stand together, at the scale of the moment it opened. */
+  function gatherGroup(animate, now) {
+    const key = openGroup && !isHelixTarget() ? `${openGroup.root}|${openGroup.members}` : '';
+    if (key === (gathered?.key || '')) return;
+    const was = gathered;
+    gathered = null;
+    if (key) {
+      const [x, y] = ownPt(openGroup.root), f = free(), z = view.zoom, room = f.x1 - f.x0 - rulerPad();
+      const n = openGroup.members.length, cols = clamp(Math.ceil(Math.sqrt(n * 1.5)), 1, Math.max(2, Math.floor(room / 204)));
+      const items = openGroup.members.map((id) => { const p = ownPt(id); return { id, x: p[0], y: p[1] }; });
+      const w = Math.min(204, room / cols) / z, h = 124 / z;
+      gathered = { key, w, h, at: gather({ x, y }, items, { w, h, cols, keepY: methodOf(settings).axis.kind !== 'stages' }) };
+    }
+    if (animate) for (const id of was?.at.keys() || []) if (vis.has(id)) flying.set(id, { start: now, dir: 1, root: was.key.split('|')[0] });
   }
   function refold() {
     const now = clock();
@@ -460,31 +524,31 @@ export function createGraph(container, {
     const relE = [];
     for (const e of edges.values()) if (relEdges.has(e.id)) relE.push(e);
     const recent = recentSet(now);
-    const res = fold(rel, relE, { level: view.level, pinned: pinnedSet(), recent });
+    const res = fold(rel, relE, { level: view.level, pinned: pinnedSet(), recent, opened: new Set([opened]) });
     for (const id of relNodes.keys()) if (places.get(id)?.tray) res.visible.add(id);
 
-    const oldVis = vis, oldBubbles = new Map(bubbles), oldOf = clusterOf;
+    // An item folds into the item its group hangs from, and comes out of it again.
+    const oldVis = vis, oldOf = clusterOf;
     const oldCounts = new Map(clusters.map((c) => [c.id, c.count]));
-    bubbles.clear();
-    for (const cl of res.clusters) bubbles.set(cl.id, bubbleGeom(cl));
-
     const animate = foldedOnce && !reduced;
     for (const id of oldVis) {
       if (res.visible.has(id) || !relNodes.has(id)) continue;
-      const cl = res.clusterOf.get(id), b = cl && bubbles.get(cl);
-      if (animate && b) flying.set(id, { start: now, dir: -1, b2: b.p2, b3: b.p3 });
+      const root = rootOf(res.clusterOf.get(id));
+      if (animate && root) flying.set(id, { start: now, dir: -1, root });
       else flying.delete(id);
     }
     for (const id of res.visible) {
       if (oldVis.has(id)) { if (flying.get(id)?.dir < 0) flying.delete(id); continue; }
-      const cl = oldOf.get(id), b = cl && oldBubbles.get(cl);
-      if (animate && b) {
-        flying.set(id, { start: now, dir: 1, b2: b.p2, b3: b.p3 });
+      const root = rootOf(oldOf.get(id));
+      if (animate && root) {
+        flying.set(id, { start: now, dir: 1, root });
         for (const e of edges.values()) if (e.from === id || e.to === id) revealAt.set(e.id, now + FLY_MS * 0.55);
       }
     }
     for (const cl of res.clusters) if (foldedOnce && cl.count > (oldCounts.get(cl.id) ?? Infinity)) pulses.add(cl.id);
-    vis = res.visible; clusters = res.clusters; clusterOf = res.clusterOf;
+    vis = res.visible; clusters = res.clusters; clusterOf = res.clusterOf; openGroup = res.open[0] || null;
+    gatherGroup(animate, now);
+    labels.setLegend(legendKeys());
     foldedOnce = true;
 
     clearTimeout(recentTimer); recentTimer = 0;
@@ -498,26 +562,42 @@ export function createGraph(container, {
 
   // ---- morphing node & edge world positions -------------------------------------------------
   const rTmp = [0, 0, 0], bTmp = [0, 0, 0];
+  /** How far from the axis a point is drawn. */
+  const drawnR = (r, { squeeze, tuck } = view) => (Math.min(r, RING_1) + Math.max(0, r - RING_1) * tuck) * squeeze;
+  /** A point of the helix as it stands now: turned, and drawn as wide as the map allows. */
+  function helixPt(x, y, z) {
+    rotateY(x, y, z, view.rot, rTmp);
+    if (view.squeeze < 1 || view.tuck < 1) {
+      const r = Math.hypot(x, z), k = r > 0 ? drawnR(r) / r : 1;
+      rTmp[0] *= k; rTmp[2] *= k;
+    }
+    return rTmp;
+  }
   function morphPt(x2, y2, x3, y3, z3, out) {
-    rotateY(x3, y3, z3, view.rot, rTmp);
+    helixPt(x3, y3, z3);
     const m = view.m;
     out[0] = x2 + (rTmp[0] - x2) * m;
     out[1] = y2 + (rTmp[1] - y2) * m;
     out[2] = rTmp[2] * m;
     return rTmp[2] / Math.max(1, Math.hypot(rTmp[0], rTmp[2]));
   }
-  function nodeWorld(id, out) {
+  /** Where an item stands. Returns how far in front it is (-1 behind the axis, 1 before it), or null. */
+  function placeWorld(id, out) {
     const pt2 = node2DPt(id);
     const hp = hPlaces.get(id);
     if (!pt2 && !hp) return null;
     const x2 = pt2 ? pt2[0] : hp.x, y2 = pt2 ? pt2[1] : hp.y;
-    const x3 = hp ? hp.x : x2, y3 = hp ? hp.y : y2, z3 = hp ? hp.z : 0;
-    const front = hp && hp.r > 1 ? morphPt(x2, y2, x3, y3, z3, out) : (morphPt(x2, y2, x3, y3, z3, out), 1);
+    const front = morphPt(x2, y2, hp ? hp.x : x2, hp ? hp.y : y2, hp ? hp.z : 0, out);
+    return hp && hp.r > 1 ? front : 1;
+  }
+  function nodeWorld(id, out) {
+    const front = placeWorld(id, out);
+    if (front == null) return null;
     let alpha = 1, scale = 1;
     const fl = flying.get(id);
     if (fl) {
       const k = clamp((clock() - fl.start) / FLY_MS, 0, 1), e = easeInOut(k);
-      morphPt(fl.b2[0], fl.b2[1], fl.b3[0], fl.b3[1], fl.b3[2], bTmp);
+      if (placeWorld(fl.root, bTmp) == null) { flying.delete(id); return { alpha, scale, front }; }
       const u = fl.dir > 0 ? e : 1 - e;
       out[0] = bTmp[0] + (out[0] - bTmp[0]) * u;
       out[1] = bTmp[1] + (out[1] - bTmp[1]) * u;
@@ -527,23 +607,22 @@ export function createGraph(container, {
     }
     return { alpha, scale, front };
   }
-  function bubbleWorld(clId, out) {
-    const b = bubbles.get(clId);
-    if (!b) return null;
-    const front = morphPt(b.p2[0], b.p2[1], b.p3[0], b.p3[1], b.p3[2], out);
-    return { front, b };
-  }
 
   // ---- building GPU buffers -----------------------------------------------------------------
+  const isUnverified = (n) => n.type === 'signal' && (n.source?.state || 'unverified') === 'unverified';
   const absorbing = (id) => flying.get(id)?.dir < 0;
   const shown = (id) => relNodes.has(id) && places.has(id) && (vis.has(id) || flying.has(id));
   const edgeShown = (e) => relEdges.has(e.id) && vis.has(e.from) && vis.has(e.to) && places.has(e.from) && places.has(e.to) && !absorbing(e.from) && !absorbing(e.to);
-  const badgeRoots = () => { const s = new Set(); for (const b of bubbles.values()) if (b.badge) s.add(b.root); return s; };
-  const markK = () => Math.pow(Math.max(1, view.zoom), -0.35);
+  /** Marks grow more slowly than the map; beside a slim helix, where they stand close together, slower still. */
+  const markK = () => Math.pow(Math.max(1, view.zoom), isHelixTarget() && isSlim() ? -0.75 : -0.35);
+
+  const allGroups = () => (openGroup ? [...clusters, openGroup] : clusters);
+  /** What the map is about right now, unless an item is picked: the unfolded group. */
+  const spot = () => (selection.size ? null : openGroup);
 
   function buildNodes() {
     nodesMesh.begin();
-    const badges = badgeRoots();
+    const badges = new Set(allGroups().map((cl) => cl.root)); // a dashed ring: more hangs from this item
     for (const [id, birth] of relNodes) {
       if (!shown(id)) continue;
       const p = places.get(id), n = nodes.get(id);
@@ -552,11 +631,11 @@ export function createGraph(container, {
       const shape = nodeShape(n);
       const col = nodeColor(n);
       const size = nodeSize(n, p);
-      const dashed = isGhost(n) || faded || (n.type === 'signal' && (n.source?.state || 'unverified') === 'unverified');
+      const dashed = isGhost(n) || faded || isUnverified(n);
       const badge = badges.has(id);
       const alpha = faded ? 0.35 : isGhost(n) ? 0.78 : 1;
       nodesMesh.add({
-        src: { id }, key: id, shape, size, dashed, z: sel ? 0.5 : 0,
+        src: id, key: id, shape, size, dashed, z: sel ? 0.5 : 0,
         color: [...col, alpha],
         ring: sel ? [...C.ink, 0.95] : gold ? [...C.gold, 0.95] : badge ? [...C.dim, 0.65] : null,
         ringR: size + (sel ? 6.5 : gold ? 6 : 5.5),
@@ -565,23 +644,12 @@ export function createGraph(container, {
         birth,
       });
     }
-    for (const cl of clusters) {
-      const b = bubbles.get(cl.id);
-      if (!b || b.badge) continue;
-      const col = cl.contested > 0 ? C.hot : C.soft;
-      nodesMesh.add({ src: { cluster: cl.id }, key: cl.id, shape: 4, size: b.size, color: [...col, 0.9], birth: -1e9 });
-    }
     nodesMesh.end();
   }
 
   const AK = [1, 1];
-  function placeNode(src, out) {
-    if (src.cluster) {
-      const r = bubbleWorld(src.cluster, out);
-      if (!r) { out[0] = out[1] = out[2] = 0; AK[0] = 0; AK[1] = 1; return AK; }
-      AK[0] = 1; AK[1] = markK(); return AK;
-    }
-    const k = nodeWorld(src.id, out);
+  function placeNode(id, out) {
+    const k = nodeWorld(id, out);
     if (!k) { out[0] = out[1] = out[2] = 0; AK[0] = 0; AK[1] = 1; return AK; }
     AK[0] = k.alpha; AK[1] = k.scale * markK(); return AK;
   }
@@ -618,7 +686,7 @@ export function createGraph(container, {
     for (let i = 0; i < n; i++) {
       const x2 = c2[i * 2], y2 = c2[i * 2 + 1];
       if (c3 && m > 0.001) {
-        rotateY(c3[i * 3], c3[i * 3 + 1], c3[i * 3 + 2], view.rot, rTmp);
+        helixPt(c3[i * 3], c3[i * 3 + 1], c3[i * 3 + 2]);
         out[i * 3] = x2 + (rTmp[0] - x2) * m;
         out[i * 3 + 1] = y2 + (rTmp[1] - y2) * m;
         out[i * 3 + 2] = rTmp[2] * m;
@@ -645,16 +713,15 @@ export function createGraph(container, {
       const trimClamped = Math.min(34, Math.max(9, trimWorld * view.zoom));
       edgesMesh.add(pts, { ...look, birth, group, key: 'e:' + e.id }, { trimWorld: trimClamped, sizePx: 7.5 });
     }
-    for (const cl of clusters) {
-      const b = bubbles.get(cl.id);
-      if (!b || b.badge || !shown(cl.root)) continue;
-      const pA = [0, 0, 0], pB = [0, 0, 0];
-      if (!nodeWorld(cl.root, pA) || !bubbleWorld(cl.id, pB)) continue;
-      edgesMesh.add(new Float32Array([...pA, ...pB]), { color: C.dim, alpha: 0.55, width: 1, dash: [2, 4], birth: -1e9, key: 'c:' + cl.id }, null);
-    }
     edgesMesh.end();
   }
 
+  /** A polyline of the helix as it stands now. */
+  function turned(local) {
+    const out = new Float32Array(local.length);
+    for (let i = 0; i < local.length; i += 3) out.set(helixPt(local[i], local[i + 1], local[i + 2]), i);
+    return out;
+  }
   function buildGuides() {
     guides.begin();
     const m = view.m;
@@ -663,16 +730,8 @@ export function createGraph(container, {
 
     if (!relNodes.size) {
       if (helixA > 0.02) {
-        const gPts = new Float32Array(groundRailLocal.length);
-        const fPts = new Float32Array(futureRailLocal.length);
-        for (let i = 0; i < groundRailLocal.length; i += 3) {
-          rotateY(groundRailLocal[i], groundRailLocal[i + 1], groundRailLocal[i + 2], view.rot, rTmp);
-          gPts[i] = rTmp[0]; gPts[i + 1] = rTmp[1]; gPts[i + 2] = rTmp[2];
-          rotateY(futureRailLocal[i], futureRailLocal[i + 1], futureRailLocal[i + 2], view.rot, rTmp);
-          fPts[i] = rTmp[0]; fPts[i + 1] = rTmp[1]; fPts[i + 2] = rTmp[2];
-        }
-        guides.add(gPts, { color: C.context, alpha: 0.24 * helixA, width: 1.2 });
-        guides.add(fPts, { color: C.ink, alpha: 0.22 * helixA, width: 1.2 });
+        guides.add(turned(groundRailLocal), { color: C.context, alpha: 0.24 * helixA, width: 1.2 });
+        guides.add(turned(futureRailLocal), { color: C.ink, alpha: 0.22 * helixA, width: 1.2 });
       }
       if (flatA > 0.02) {
         guides.add(new Float32Array([0, 0, 0, 0, -GRAPH.H, 0]), { color: C.dim, alpha: 0.25 * flatA, width: 1, dash: [3, 7] });
@@ -713,23 +772,15 @@ export function createGraph(container, {
 
     // 3D airy helix rails and subtle major horizontal time/stage rings (fade in as m -> 1)
     if (helixA > 0.02) {
-      const gPts = new Float32Array(groundRailLocal.length);
-      const fPts = new Float32Array(futureRailLocal.length);
-      for (let i = 0; i < groundRailLocal.length; i += 3) {
-        rotateY(groundRailLocal[i], groundRailLocal[i + 1], groundRailLocal[i + 2], view.rot, rTmp);
-        gPts[i] = rTmp[0]; gPts[i + 1] = rTmp[1]; gPts[i + 2] = rTmp[2];
-        rotateY(futureRailLocal[i], futureRailLocal[i + 1], futureRailLocal[i + 2], view.rot, rTmp);
-        fPts[i] = rTmp[0]; fPts[i + 1] = rTmp[1]; fPts[i + 2] = rTmp[2];
-      }
-      guides.add(gPts, { color: C.context, alpha: 0.42 * helixA, width: 1.5 });
-      guides.add(fPts, { color: C.ink, alpha: 0.38 * helixA, width: 1.5 });
+      guides.add(turned(groundRailLocal), { color: C.context, alpha: 0.42 * helixA, width: 1.5 });
+      guides.add(turned(futureRailLocal), { color: C.ink, alpha: 0.38 * helixA, width: 1.5 });
 
       if (layoutRes) {
         for (const row of layoutRes.rows) {
           if (!row.major) continue;
           const t = clamp(-row.y / HELIX.H, 0, 1);
           if (t < 0.04) continue;
-          const ring = helixRingPts(t, HELIX.BASE_R + 68, 72);
+          const ring = helixRingPts(t, drawnR(RING_1), 72);
           guides.add(ring, { color: C.dim, alpha: 0.16 * helixA, width: 0.9, dash: [4, 7] });
         }
       }
@@ -744,7 +795,12 @@ export function createGraph(container, {
     const set = (k, v) => m.set(k, Math.max(m.get(k) || 0, v));
     const focusItems = [...selection].map((id) => (edges.has(id) ? { kind: 'edge', id } : { kind: 'node', id }));
     if (hover && hover.kind !== 'cluster') focusItems.push(hover);
-    if (hover?.kind === 'cluster') set(hover.id, 1);
+    if (hover?.kind === 'cluster') set(rootOf(hover.id), 1);
+    const sp = spot();
+    if (sp) {
+      for (const id of [sp.root, ...sp.members]) set(id, 1);
+      for (const e of edges.values()) if (m.has(e.from) && m.has(e.to)) set('e:' + e.id, 0.8);
+    }
     if (focusId) focusItems.push({ kind: 'node', id: focusId });
 
     for (const f of focusItems) {
@@ -762,7 +818,7 @@ export function createGraph(container, {
         }
       }
     }
-    const dim = focusItems.length > 0 ? 1 : 0;
+    const dim = focusItems.length > 0 || sp ? 1 : 0;
     nodesMesh.setDim(dim);
     edgesMesh.setDim(dim);
     nodesMesh.setHighlight((k) => m.get(k));
@@ -777,25 +833,29 @@ export function createGraph(container, {
     view.mode = mode;
     view.mTarget = mode === 'helix' ? 1 : 0;
     view.tween = null; view.ztween = null; view.rotVel = 0; view.velX = view.velY = 0;
-    if (mode === 'graph') {
-      const c = camFor(0, view.camY);
-      const [a, b] = camXRange();
-      view.camX = view.camXTarget = clamp(c.x, a, b);
+    // The other view opens on the question and what follows from it, unless someone is reading close up
+    // or has an item picked: then it stays with that.
+    let to;
+    view.home = !selection.size && (view.level === 'overview' || view.level === 'structure');
+    if (view.home) to = homeView(mode);
+    else {
+      const [lo, hi] = camYRange(view.zoom, mode === 'helix'), [a, b] = camXRange();
+      to = { z: view.zoom, x: mode === 'graph' ? clamp(camFor(0, view.camY).x, a, b) : view.camX, y: clamp(view.camY, lo, hi) };
     }
-    const [lo, hi] = camYRange(view.zoom, mode === 'helix');
-    const y1 = clamp(view.camY, lo, hi);
     dirty.guides = true; dirty.edges = true; dirty.nodes = true;
     if (!animate || reduced) {
       view.m = view.mTarget;
       view.morphAnim = null;
-      view.camY = view.camYTarget = y1;
+      view.zoom = to.z;
+      view.camX = view.camXTarget = to.x;
+      view.camY = view.camYTarget = to.y;
+      checkLevel();
       requestAnimationFrame(keepSelectionInView);
     } else {
-      view.morphAnim = { start: clock(), dur: MORPH_MS * Math.abs(view.mTarget - view.m) || 1, from: view.m, to: view.mTarget, y0: view.camY, y1 };
+      // The flat view has no sideways place to come from: it starts where it will end.
+      if (mode === 'graph') view.camX = view.camXTarget = to.x;
+      view.morphAnim = { start: clock(), dur: MORPH_MS * Math.abs(view.mTarget - view.m) || 1, from: view.m, to: view.mTarget, z0: view.zoom, y0: view.camY, cam: to };
     }
-    canvas.setAttribute('aria-label', mode === 'helix'
-      ? '3D helix map of claims flowing top to bottom. Drag to rotate, scroll to move in time, Ctrl+scroll or pinch to zoom.'
-      : '2D layered graph map of claims flowing top to bottom. Drag to pan, scroll to move, Ctrl+scroll or pinch to zoom.');
     root.dataset.mode = mode;
     onMode(mode);
     invalidate(true);
@@ -805,7 +865,9 @@ export function createGraph(container, {
     if (!a) return false;
     const u = clamp((clock() - a.start) / a.dur, 0, 1);
     view.m = a.from + (a.to - a.from) * easeInOut(u);
-    view.camY = view.camYTarget = a.y0 + (a.y1 - a.y0) * easeInOut(u);
+    view.zoom = a.z0 + (a.cam.z - a.z0) * easeInOut(u);
+    view.camY = view.camYTarget = a.y0 + (a.cam.y - a.y0) * easeInOut(u);
+    checkLevel();
     dirty.edges = true;
     dirty.guides = true;
     if (u >= 1) { view.morphAnim = null; view.m = a.to; queueMicrotask(keepSelectionInView); }
@@ -828,6 +890,7 @@ export function createGraph(container, {
   }
   function zoomNow(z, anchor) {
     markInteract();
+    view.home = false;
     z = clamp(z, ZMIN, ZMAX);
     if (anchor) {
       const wpp0 = worldPerPx(), cosE = Math.cos(elevNow());
@@ -845,11 +908,12 @@ export function createGraph(container, {
     checkLevel();
     invalidate(true);
   }
-  function zoomTo(z, { anchor = null, to = null, rot = null, dur = 380 } = {}) {
+  function zoomTo(z, { anchor = null, to = null, cam = null, rot = null, dur = 380 } = {}) {
     markInteract();
+    view.home = false;
     z = clamp(z, ZMIN, ZMAX);
     view.tween = null; view.velX = view.velY = 0; view.rotVel = 0;
-    let target = null;
+    let target = cam;
     if (to) {
       const c = camFor(to.x, to.y, z);
       const [lo, hi] = camYRange(z);
@@ -931,27 +995,35 @@ export function createGraph(container, {
     const hp = hPlaces.get(id);
     if (!hp) return null;
     const f = free(), right = f.x1 - rulerPad(), wpp = worldPerPx(z), at = hp.a - view.rot;
+    const st = stance(z, card ? 'detail' : 'claims'), r = drawnR(hp.r, st);
     let rot = view.rot;
     if (hp.r > 1) {
-      const x = (f.x0 + right) / 2 + (hp.r * Math.cos(at)) / wpp, room = card ? CARD_ROOM.w : 180;
+      const x = st.axis + (r * Math.cos(at)) / wpp, room = card ? CARD_ROOM.w : 180;
       const fits = Math.sin(at) > 0.25 && x > f.x0 + 30 && x < right - 30 && (x + room < right || x - room > f.x0);
       // Otherwise a little left of the middle, so that marker and card together stand in it.
       const left = Math.min(140, (right - f.x0) * 0.22);
-      if (!fits) rot += shortAngle(hp.a - Math.acos(clamp((-left * wpp) / hp.r, -0.8, 0.8)) - view.rot);
+      if (!fits) rot += shortAngle(hp.a - Math.acos(clamp((-left * wpp) / r, -0.8, 0.8)) - view.rot);
     }
-    const near = hp.r > 1 ? hp.r * Math.sin(hp.a - rot) : 0;
+    const near = hp.r > 1 ? r * Math.sin(hp.a - rot) : 0;
     return { to: { x: 0, y: hp.y - near * Math.tan(elevNow()) - (card ? 90 * wpp : 0) }, rot };
   }
 
   function zoomToLevel(levelId) {
-    const z = LEVEL_ZOOM[levelId];
+    let z = LEVEL_ZOOM[levelId];
     if (!z) return;
+    // Structure is the whole argument at a glance: the view the map opened on.
+    if (levelId === 'structure') {
+      const home = homeView();
+      if (home.z >= HOME_Z && (isHelixTarget() || !selection.size)) { fit(); return; }
+      z = Math.max(home.z, HOME_Z);
+    }
+    if (levelId === 'claims' && !isHelixTarget()) z = 1.6; // names are whole here already, and more of them fit
     const last = [...selection].pop(), e = last && edges.get(last), card = levelId === 'detail';
     if (last && !e && isHelixTarget() && (card || levelId === 'claims')) {
       const v = helixView(last, z, card);
       if (v) { zoomTo(z, v); return; }
     }
-    let sel = selectionAnchor();
+    let sel = gathered?.at.has(last) ? null : selectionAnchor(); // a gathered item goes back to its own place
     // The card needs room beside its marker: an item too near an edge moves to the middle.
     if (sel && card) {
       const f = free(), right = f.x1 - rulerPad();
@@ -967,49 +1039,18 @@ export function createGraph(container, {
       zoomTo(z, ys.length ? { to: { x: 0, y: ys.reduce((a, b) => a + b, 0) / ys.length } } : { anchor: freeCentre() });
     } else {
       let x = 0, y = 0;
-      for (const id of ids) { const pt = node2DPt(id); if (pt) { x += pt[0]; y += pt[1]; } }
+      for (const id of ids) { const pt = ownPt(id); if (pt) { x += pt[0]; y += pt[1]; } }
       zoomTo(z, { to: { x: x / ids.length, y: y / ids.length } });
     }
   }
 
+  /** Back to the view the map opened on. */
   function fit() {
-    const f = free();
-    const fw = Math.max(200, f.x1 - f.x0 - 80), fh = Math.max(200, f.y1 - f.y0 - 110);
-    if (isHelixTarget()) {
-      view.rotVel = 0;
-      zoomTo(helixFitZoom(), { to: { x: 0, y: -HELIX.H / 2 + 10 } });
-      return;
-    }
-    let best = null;
-    for (const lv of ['claims', 'structure', 'overview']) {
-      const b = boundsAt(lv);
-      const z = clamp(Math.min(fw / (b.maxX - b.minX), fh / (b.maxY - b.minY)), ZMIN, 1.15);
-      best = { z, b };
-      if (LEVEL_IDS.indexOf(levelFor(z)) >= LEVEL_IDS.indexOf(lv)) break;
-    }
-    zoomTo(best.z, { to: { x: (best.b.minX + best.b.maxX) / 2, y: (best.b.minY + best.b.maxY) / 2 } });
-  }
-  function boundsAt(levelId) {
-    const rel = new Map();
-    for (const id of relNodes.keys()) { const p = places.get(id); if (p && !p.tray) rel.set(id, p); }
-    const res = fold(rel, [...edges.values()].filter((e) => relEdges.has(e.id)), { level: levelId, pinned: pinnedSet(), recent: recentSet(clock()) });
-    const b = { minX: -280, maxX: 280, minY: yOf(1) - 40, maxY: 50 };
-    const add = (x, y) => { b.minX = Math.min(b.minX, x); b.maxX = Math.max(b.maxX, x); b.minY = Math.min(b.minY, y); b.maxY = Math.max(b.maxY, y); };
-    for (const id of res.visible) {
-      const p = places.get(id); if (!p) continue;
-      if (p.kind === 'scenario' && p.w) { add(p.x - p.w / 2, p.y + p.h / 2); add(p.x + p.w / 2, p.y - p.h / 2); continue; }
-      add(p.x - GRAPH.NODE_W / 2, p.y + 30); add(p.x + GRAPH.NODE_W / 2, p.y - 30);
-    }
-    if (layoutRes?.board) {
-      const bd = layoutRes.board;
-      add(bd.x - bd.w / 2 - 120, bd.y + bd.h / 2 + 40);
-      add(bd.x + bd.w / 2 + 20, bd.y - bd.h / 2 - 20);
-    }
-    if (layoutRes?.trayBox && [...relNodes.keys()].some((id) => places.get(id)?.tray)) {
-      const tb = layoutRes.trayBox;
-      add(tb.x - tb.w / 2 - 20, tb.y + tb.h / 2 + 20);
-    }
-    return b;
+    const { z, x, y } = homeView();
+    view.rotVel = 0;
+    if (opened) { opened = null; dirty.fold = true; }
+    zoomTo(z, { cam: { x, y } });
+    view.home = true;
   }
 
   // ---- frame loop ---------------------------------------------------------------------------
@@ -1082,11 +1123,15 @@ export function createGraph(container, {
       busy = true; viewVersion++;
     } else view.camY = view.camYTarget;
 
-    const shiftTo = shiftTarget();
-    if (Math.abs(shiftTo - view.shift) > 0.4) {
-      view.shift = reduced ? shiftTo : view.shift + (shiftTo - view.shift) * (1 - Math.exp(-dt * 12));
+    const st = stance(), shiftTo = st.axis - view.w / 2;
+    if (Math.abs(shiftTo - view.shift) > 0.4 || Math.abs(st.squeeze - view.squeeze) > 0.004 || Math.abs(st.tuck - view.tuck) > 0.01) {
+      const k = reduced ? 1 : 1 - Math.exp(-dt * 12);
+      view.shift += (shiftTo - view.shift) * k;
+      view.squeeze += (st.squeeze - view.squeeze) * k;
+      view.tuck += (st.tuck - view.tuck) * k;
+      dirty.edges = dirty.guides = true;
       busy = true; viewVersion++;
-    } else view.shift = shiftTo;
+    } else { view.shift = shiftTo; view.squeeze = st.squeeze; view.tuck = st.tuck; }
 
     updateCamera();
 
@@ -1132,20 +1177,6 @@ export function createGraph(container, {
     scrCache.set(id, r);
     return r;
   }
-  function bubbleScreen(clId) {
-    cacheFresh();
-    const key = '\u0002' + clId;
-    if (scrCache.has(key)) return scrCache.get(key);
-    const w = bubbleWorld(clId, W3);
-    let r = null;
-    if (w) {
-      const q = toScreen(W3[0], W3[1], W3[2], {});
-      const alpha = !shown(w.b.root) ? 0 : w.b.badge ? (screenOf(w.b.root)?.alpha ?? 0) : 1;
-      r = { x: q.x, y: q.y, front: w.front, r: w.b.size * view.zoom * markK() + (w.b.badge ? 4 : 0), side: w.b.side || 1, alpha, badge: w.b.badge };
-    }
-    scrCache.set(key, r);
-    return r;
-  }
   const axisPx = (t) => toScreen(0, yOf(t), 0, {});
   function edgeScreen(e) {
     cacheFresh();
@@ -1163,6 +1194,8 @@ export function createGraph(container, {
   }
   function edgeMidPx(e) { const s = edgeScreen(e), i = Math.floor(s.length / 4) * 2; return { x: s[i], y: s[i + 1] }; }
 
+  /** What to call an item without a place on the axis. */
+  const undatedWord = () => (methodOf(settings).axis.kind === 'stages' ? 'unplaced' : 'undated');
   function notes() {
     const out = [];
     if (!layoutRes) return out;
@@ -1180,13 +1213,15 @@ export function createGraph(container, {
     }
     if (layoutRes.trayBox && [...relNodes.keys()].some((id) => places.get(id)?.tray)) {
       const tb = layoutRes.trayBox, q = toScreen(tb.x - tb.w / 2, tb.y + tb.h / 2, 0, {});
-      out.push({ key: 'tray', text: methodOf(settings).axis.kind === 'stages' ? 'Unplaced' : 'Undated', x: q.x + 6, y: q.y - 22, side: 1, priority: 71 });
+      const word = undatedWord();
+      out.push({ key: 'tray', text: word[0].toUpperCase() + word.slice(1), x: q.x + 6, y: q.y - 22, side: 1, priority: 71 });
     }
     return out;
   }
+  /** The marks no name may cover. While a group is open only its own count: the others have stepped back. */
   function obstacles() {
-    const out = [], sm = view.zoom * markK();
-    for (const id of vis) {
+    const out = [], sm = view.zoom * markK(), sp = spot();
+    for (const id of sp ? [sp.root, ...sp.members] : vis) {
       const q = screenOf(id);
       if (!q || q.x < -30 || q.x > view.w + 30 || q.y < -30 || q.y > view.h + 30) continue;
       const n = nodes.get(id), p = places.get(id);
@@ -1201,23 +1236,24 @@ export function createGraph(container, {
     get relNodes() { return relNodes; }, get selection() { return selection; }, get hover() { return hover; },
     get focusId() { return focusId; }, get reduced() { return reduced; }, get settings() { return settings; },
     get level() { return view.level; }, get budget() { return labelBudget(view.level); }, get vis() { return vis; },
-    get clusters() { return clusters; }, get rounds() { return rounds; }, get insets() { return insets; },
+    get clusters() { return clusters; }, get openGroup() { return openGroup; }, get spot() { return spot(); }, get insets() { return insets; },
     get morph() { return view.m; },
     get recent() { return recentSet(clock()); },
-    view, clock, markK, rulerPad, pxPerUnit: () => 1 / worldPerPx(), edgeShown, screenOf, bubbleScreen, axisPx, edgeScreen, edgeMidPx, notes, obstacles,
+    view, clock, markK, rulerPad, isSlim, stance, cellOf: (id) => (gathered?.at.has(id) ? gathered.w * view.zoom : 0), edgeShown, screenOf, axisPx, edgeScreen, notes, undatedWord, obstacles,
     birth: (id) => relNodes.get(id) ?? null,
     pulsed: (id) => { if (pulses.has(id)) { pulses.delete(id); return true; } return false; },
   };
   function renderLabels() {
     const a = annotate(ctx);
     labels.render({
-      cands: a.cands, verbs: a.verbs, ruler: { x: view.w - insets.right - rulerPad(), ticks: a.ticks },
-      size: { w: view.w, h: view.h }, obstacles: a.obstacles, brackets: a.brackets, pulse: a.pulse,
-      top: insets.top, ease: !reduced,
+      cands: a.cands, verbs: a.verbs, ruler: { x: view.w - insets.right - rulerPad(), ticks: a.ticks, inline: isSlim() ? rulerPad() : 0 },
+      size: { w: view.w, h: view.h }, obstacles: a.obstacles, pulse: a.pulse,
+      top: insets.top, bottom: insets.bottom, ease: !reduced,
     });
   }
-  const pick = (x, y) => pickAt(ctx, x, y);
+  const pick = (x, y, touch) => pickAt(ctx, x, y, touch);
 
+  /** What the arrow keys walk through, from the question down the axis. */
   function labelledIds() {
     const out = [];
     for (const id of vis) {
@@ -1225,10 +1261,9 @@ export function createGraph(container, {
       if (!n || !p) continue;
       if (!(labelPriority(n, p) > 0 || selection.has(id) || view.level !== 'overview')) continue;
       const q = screenOf(id);
-      if (!q || q.x < 0 || q.x > view.w || q.y < 0 || q.y > view.h) continue;
-      out.push({ id, x: q.x, y: q.y });
+      if (q) out.push({ id, x: q.x, y: q.y, at: p.y });
     }
-    return out;
+    return out.sort((a, b) => b.at - a.at || a.x - b.x);
   }
 
   // ---- public API ---------------------------------------------------------------------------
@@ -1255,7 +1290,7 @@ export function createGraph(container, {
       if (!hp) return;
       const q = screenOf(nid);
       const atBack = hp.r > 1 && Math.sin(hp.a - view.rot) < 0.05;
-      const x = q && q.x + (shiftTarget() - view.shift) * view.m; // where it stands once the axis has settled
+      const x = q && q.x + (stance().axis - view.w / 2 - view.shift) * view.m; // where it stands once the axis has settled
       const covered = q && (x > f.x1 - 24 || x < f.x0 + 24);
       const rot1 = atBack || covered ? view.rot + shortAngle(hp.a - FRONT_VIEW - view.rot) : view.rot;
       const pb = e && !places.has(id) ? hPlaces.get(e.to) : null;
@@ -1263,6 +1298,7 @@ export function createGraph(container, {
       const [lo, hi] = camYRange();
       const y1 = clamp(camFor(0, yc).y, lo, hi);
       if (rot1 === view.rot && Math.abs(y1 - view.camY) < 1) { invalidate(); return; }
+      view.home = false;
       if (reduced) { view.rot = rot1; view.camY = view.camYTarget = y1; view.tween = null; dirty.edges = true; dirty.guides = true; }
       else view.tween = { start: clock(), dur: 560, rot0: view.rot, rot1, y0: view.camY, y1 };
       view.rotVel = 0;
@@ -1286,6 +1322,7 @@ export function createGraph(container, {
     const dx = fitAxis(bx0, bx1, f.x0 + 20, f.x1 - 80);
     const dy = fitAxis(by0, by1, f.y0 + 56, f.y1 - 56);
     if (!dx && !dy) { invalidate(); return; }
+    view.home = false;
     const wpp = worldPerPx();
     const x1 = view.camX + dx * wpp, y1 = view.camY - dy * wpp;
     const [loY, hiY] = camYRange();
@@ -1312,28 +1349,36 @@ export function createGraph(container, {
       zoomTo(z, { to: { x: 0, y: hp.y } });
       return;
     }
-    const pt = node2DPt(id);
+    const pt = ownPt(id);
     if (!pt) return;
     zoomTo(z, { to: { x: pt[0] + 90, y: pt[1] - 20 } });
   }
 
-  function openCluster(clId) {
-    const b = bubbles.get(clId);
-    if (!b) return;
-    const i = LEVEL_IDS.indexOf(view.level);
-    const next = LEVEL_IDS[Math.min(LEVEL_IDS.length - 1, Math.max(i + 1, LEVEL_IDS.indexOf('structure')))];
-    const z = Math.max(view.zoom, LEVEL_ZOOM[next]);
+  /** Unfold one group where it stands, or fold it again. The zoom stays as it is; one group is open at a time. */
+  function toggleCluster(clId) {
+    const root = rootOf(clId);
+    if (!root) return;
+    opened = opened === root ? null : root;
+    refold();
+    if (openGroup) frameGroup([root, ...openGroup.members]);
+    invalidate();
+  }
+  /** Bring the unfolded group into view at the zoom of the moment, the item it hangs from first. */
+  function frameGroup(ids) {
+    const f = free(), z = view.zoom;
     if (isHelixTarget()) {
-      const hp = hPlaces.get(b.root);
-      if (hp && hp.r > 1) {
-        const rot1 = view.rot + shortAngle(hp.a - FRONT_VIEW - view.rot);
-        if (reduced) { view.rot = rot1; dirty.edges = true; dirty.guides = true; }
-        else view.tween = { start: clock(), dur: 460, rot0: view.rot, rot1, y0: view.camY, y1: view.camY };
-      }
-      zoomTo(z, { to: { x: 0, y: b.p3[1] } });
+      const hp = ids.map((id) => hPlaces.get(id)).filter((p) => p && p.r > 1);
+      if (!hp.length) return;
+      const a = Math.atan2(hp.reduce((s, p) => s + Math.sin(p.a), 0), hp.reduce((s, p) => s + Math.cos(p.a), 0));
+      const h = (f.y1 - f.y0 - 160) * worldPerPx(), y0 = hp[0].y;
+      const ys = hp.map((p) => p.y).filter((y) => Math.abs(y - y0) < h);
+      zoomTo(z, { to: { x: 0, y: (Math.min(...ys) + Math.max(...ys)) / 2 }, rot: view.rot + shortAngle(a - FRONT_VIEW - view.rot), dur: 520 });
       return;
     }
-    zoomTo(z, { to: { x: b.p2[0] + (b.side || 1) * 100, y: b.p2[1] } });
+    const at = [...gathered.at.values()], [x, y] = ownPt(ids[0]);
+    const x0 = Math.min(x, ...at.map((p) => p[0])) - 14 / z, x1 = Math.max(x, ...at.map((p) => p[0])) + gathered.w - 14 / z;
+    const top = y + 120 / z, low = Math.min(...at.map((p) => p[1])) - gathered.h / 2, room = (f.y1 - Math.max(52, f.y0) - 44) / z;
+    zoomTo(z, { to: { x: (x0 + x1 + rulerPad() / z) / 2, y: Math.max((top + low) / 2, top - room / 2) }, dur: 520 });
   }
 
   function project(id) {
@@ -1347,14 +1392,14 @@ export function createGraph(container, {
         const q = screenOf(id);
         if (q) res = { x: q.x, y: q.y, visible: inView(q) && q.alpha > 0.3, front: view.m < 0.5 || q.front > -0.15 };
       } else if (clusterOf.has(id)) {
-        const cl = clusterOf.get(id), b = bubbleScreen(cl);
+        const cl = clusterOf.get(id), root = rootOf(cl), b = root && screenOf(root);
         if (b) res = { x: b.x, y: b.y, visible: inView(b), front: view.m < 0.5 || b.front > -0.15, cluster: cl };
       }
     } else if (edges.has(id) && edgeShown(edges.get(id))) {
       const q = edgeMidPx(edges.get(id));
       res = { x: q.x, y: q.y, visible: inView(q), front: true };
     }
-    projCache.set(id, res);
+    if (res) projCache.set(id, res); // an item that has not appeared yet is asked for again
     return res;
   }
 
@@ -1370,7 +1415,12 @@ export function createGraph(container, {
         if (view.tween.x1 != null) view.camX = view.camXTarget = view.tween.x1;
         view.tween = null;
       }
-      if (view.morphAnim) { view.m = view.morphAnim.to; view.camY = view.camYTarget = view.morphAnim.y1; view.morphAnim = null; }
+      if (view.morphAnim) {
+        const { to, cam } = view.morphAnim;
+        view.morphAnim = null;
+        view.m = to; view.zoom = cam.z; view.camY = view.camYTarget = cam.y;
+        checkLevel();
+      }
       if (view.ztween) {
         const tw = view.ztween; view.ztween = null;
         if (tw.rot1 != null) view.rot = tw.rot1;
@@ -1386,6 +1436,7 @@ export function createGraph(container, {
 
   function pan(dxPx, dyPx) {
     markInteract();
+    view.home = false;
     const wpp = worldPerPx();
     view.camXTarget -= dxPx * wpp;
     view.camYTarget += dyPx * wpp;
@@ -1396,6 +1447,7 @@ export function createGraph(container, {
   }
   function travel(dyPx) {
     markInteract();
+    view.home = false;
     const [lo, hi] = camYRange();
     view.camYTarget = clamp(view.camYTarget - dyPx * worldPerPx(), lo, hi);
     if (reduced) view.camY = view.camYTarget;
@@ -1406,7 +1458,7 @@ export function createGraph(container, {
     view, invalidate, isReduced: () => reduced,
     mode: () => view.mode,
     onRotate: () => { markInteract(); dirty.edges = true; dirty.guides = true; invalidate(true); },
-    pick: (x, y) => pick(x, y),
+    pick,
     pan, travel,
     zoomAt: (factor, anchor) => { view.ztween = null; zoomNow(view.zoom * factor, anchor); },
     stopTweens: () => { view.tween = null; view.ztween = null; },
@@ -1420,13 +1472,17 @@ export function createGraph(container, {
       if (!h && canIdleRotate()) scheduleIdleCheck(clock());
       invalidate();
     },
-    select: (h) => { markInteract(); onSelect(h && h.kind !== 'cluster' ? h : null); },
-    openCluster,
+    // A click on the empty map lets go of what is picked, then of the group that was unfolded.
+    select: (h) => {
+      markInteract();
+      if (!h && !selection.size && opened) { opened = null; dirty.fold = true; invalidate(); }
+      onSelect(h);
+    },
+    toggleCluster,
     dblclick: (hit, p) => {
       markInteract();
       if (hit?.kind === 'node') frameDetail(hit.id);
-      else if (hit?.kind === 'cluster') openCluster(hit.id);
-      else {
+      else if (!hit) {
         const i = LEVEL_IDS.indexOf(view.level);
         const next = LEVEL_IDS[Math.min(LEVEL_IDS.length - 1, i + 1)];
         zoomTo(Math.max(view.zoom * 1.2, LEVEL_ZOOM[next]), { anchor: p });
@@ -1454,9 +1510,7 @@ export function createGraph(container, {
   resize();
   setReducedMotion(reduced);
   root.dataset.mode = view.mode;
-  canvas.setAttribute('aria-label', view.mode === 'helix'
-    ? '3D helix map of claims flowing top to bottom. Drag to rotate, scroll to move in time, Ctrl+scroll or pinch to zoom.'
-    : '2D layered graph map of claims flowing top to bottom. Drag to pan, scroll to move, Ctrl+scroll or pinch to zoom.');
+  nameMap();
 
   return {
     update,
@@ -1476,7 +1530,9 @@ export function createGraph(container, {
     setInsets({ top = 0, right = 0, bottom = 0, left = 0 } = {}) {
       const next = { top: Math.max(0, top), right: Math.max(0, right), bottom: Math.max(0, bottom), left: Math.max(0, left) };
       if (Object.keys(next).every((k) => next[k] === insets[k])) return;
-      insets = next; invalidate(true);
+      insets = next;
+      if (view.home && !selection.size) goHome();
+      invalidate(true);
     },
     dispose() {
       cancelAnimationFrame(raf); raf = 0;
@@ -1499,7 +1555,6 @@ export function createGraph(container, {
       clusters: () => clusters,
       morph: () => view.m,
       labels: (kind) => labels.count(kind),
-      rounds: () => rounds,
     },
   };
 }
