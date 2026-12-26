@@ -254,8 +254,10 @@ export class Orchestrator {
     for (const st of steps) R.planned.add(st.task);
     const tasks = steps.map((st) => this.runStep(st, R, common));
 
-    // The Critic: as soon as the first causal links exist; again on the last batch.
-    const critic = this.waitFor(R, () => R.causal.length > 0, 20000).then(async () => {
+    // The Critic: as soon as the first causal links exist; again on the last batch. Once every step is
+    // done no link can come any more: a round without one closes at once.
+    const settled = () => [...R.planned].every((t) => R.done.has(t));
+    const critic = this.waitFor(R, () => R.causal.length > 0 || settled(), 20000).then(async () => {
       if (signal.aborted || !R.causal.length) return;
       await this.sleep(this.options.criticDelayMs, signal);
       await this.critique(R, common);
@@ -419,8 +421,8 @@ export class Orchestrator {
   /** Every agent of the round failed: one sentence instead of a summary, and a way to ask once more. */
   closeUnanswered(R) {
     const text = R.kind === 'extra' ? 'The AI did not answer this time. The map stays as it was.' : 'The AI did not answer. Your question is kept.';
-    // "Ask again" is no server action: the browser sends the question once more.
-    const actions = R.kind === 'extra' ? [] : [{ kind: 'ask-again', label: 'Ask again', params: { text: R.question } }];
+    // "ask" is no server action: the browser sends the question once more.
+    const actions = R.kind === 'extra' ? [] : [{ kind: 'ask', label: 'Ask again', params: { text: R.question, selection: R.focus } }];
     this.say(text, { round: R.round, actions });
     this.emit(S2C.round, { round: R.round, state: 'done', question: R.question, summary: text });
     if (this.current === R) this.current = null;

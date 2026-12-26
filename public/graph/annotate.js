@@ -144,7 +144,7 @@ export function annotate(ctx) {
     const line = (mode === 'line' || mode === 'card') && pri < 95 && id !== 'idea';
     // In a slim column a long name would take the place of two others.
     const maxChars = mode === 'card' ? LINE_CHARS : column && column.maxW < 150 && !near.has(id) ? 50 : budget.maxChars;
-    const text = pri >= 95 || id === 'idea' ? n.text : trunc(n.text, maxChars);
+    const text = id === 'idea' ? trunc(n.text, 120) : pri >= 95 ? n.text : trunc(n.text, maxChars);
     let lineTag = line && mode !== 'card' && !(isContested(n) || isPreferred(n) || isAnchorType(n.type)) ? '' : tag;
     const inCard = !helixForm && p.kind === 'scenario' && p.w;
     const cardW = inCard ? p.w * s - 18 * s - r - 20 : 0;

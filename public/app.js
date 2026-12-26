@@ -112,7 +112,7 @@ function handle(msg) {
 }
 
 /** Does this browser keep the maps itself (Vercel), or a server of its own? */
-const keepsMaps = () => ws.mode === 'sse';
+const keepsMaps = () => ws.transport === 'sse';
 
 /** An empty map starts with the method of the address, or with a question brought from another map. */
 function beginEmpty() {
@@ -192,7 +192,7 @@ const chat = createChat($('.chat'), {
   store, keepsMaps, narrow: narrowQuery,
   onSend: sendText,
   onAction: (m, a) => {
-    if (a.kind === 'ask-again') return sendText(a.params.text);
+    if (a.kind === 'ask') { store.setSelection((a.params.selection || []).filter((id) => store.item(id))); return sendText(a.params.text); }
     const p = { ...(a.params || {}) };
     const target = p.target;
     delete p.target;

@@ -395,17 +395,25 @@ test('when every agent fails, one sentence says so, and asking again drafts the 
   let down = true;
   const llm = { streamLines: (args) => (down ? Promise.resolve({ error: 'down', text: '' }) : mock.streamLines(args)) };
   const { store, o, of } = setup({ llm });
+  const sent = Date.now();
   await o.send({ text: IDEA, actor: ANA });
   await o.idle();
+  assert.ok(Date.now() - sent < 5000, 'said as soon as it is known, without waiting for links to check');
   const last = o.messages.at(-1);
   assert.match(last.text, /^The AI did not answer\. Your question is kept\.$/);
-  assert.deepEqual(last.actions.map((a) => [a.kind, a.label, a.params.text]), [['ask-again', 'Ask again', IDEA]]);
+  assert.deepEqual(last.actions.map((a) => [a.kind, a.label, a.params.text]), [['ask', 'Ask again', IDEA]]);
   assert.equal(of(S2C.round).at(-1).state, 'done');
 
   down = false;
   await o.send({ text: IDEA, actor: ANA });
   await o.idle();
-  assert.ok([...store.nodes.values()].some((n) => n.type === 'scenario'), 'the first draft, not a short follow-up round');
+  const scenario = [...store.nodes.values()].find((n) => n.type === 'scenario');
+  assert.ok(scenario, 'the first draft, not a short follow-up round');
+
+  down = true;
+  await o.send({ text: 'Who runs this one?', selection: [scenario.id], actor: ANA });
+  await o.idle();
+  assert.deepEqual(o.messages.at(-1).actions[0].params, { text: 'Who runs this one?', selection: [scenario.id] }, 'asked again about the same item');
 });
 
 test('a long question is stored whole', async () => {

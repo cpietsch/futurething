@@ -198,6 +198,7 @@ select option { background: var(--surface); color: var(--ink); }
 
 .idea { display: flex; align-items: center; gap: 14px; margin-top: 26px; }
 .idea-text { margin: 0; flex: 1; min-width: 0; font-weight: 400; font-size: 26px; line-height: 1.2; letter-spacing: -0.015em; animation: arrive .35s var(--ease) both; }
+.idea-text.is-long { font-size: 19px; line-height: 1.32; letter-spacing: 0; }
 
 .port { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dim); transition: transform .15s var(--ease); }
 .port.hot { width: 7px; height: 7px; background: var(--hot); }

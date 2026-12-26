@@ -396,7 +396,7 @@ export function createChat(root, o) {
     if (!last) return { text: 'Your turn. Ask the next question.' };
     const { kind } = last.actions[0];
     if (kind === 'keep' && !keptOf(last)) return { text: 'Your turn. Choose which version to keep.' };
-    return { text: kind === 'ask-again' ? 'No answer came. You can ask again.' : 'Your turn. Pick a question or ask one.' };
+    return { text: kind === 'ask' ? 'No answer came. You can ask again.' : 'Your turn. Pick a question or ask one.' };
   }
 
   /** The newest round while the agents are still at it, else null. */
@@ -441,7 +441,7 @@ export function createChat(root, o) {
     ideaMsgId = ideaMsg?.id || null;
     const idea = ideaMsg?.text || s.nodes.get('idea')?.text || s.pendingIdea?.text;
     ideaBox.hidden = !idea;
-    if (idea && ideaText.textContent !== idea) ideaText.textContent = idea;
+    if (idea && ideaText.textContent !== idea) { ideaText.textContent = idea; ideaText.classList.toggle('is-long', idea.length > 160); }
     ideaBox.dataset.msg = ideaMsgId || '';
 
     const seen = new Set();
