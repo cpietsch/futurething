@@ -89,7 +89,7 @@ At `/studio/` anybody can make a method without code: a name, two to six stages,
 
 - **The record.** A method is one small object, `settings.studio` of a map (`shared/methods/studio.js`). It travels with the map, so a reload, a shared map and the stateless functions on Vercel need nothing else. `studioPack()` turns it into a method pack like the built-in ones. The kinds of items are types the map knows already; a method can only give them other names.
 - **What it cannot do.** The words come from anyone, so they never enter a system prompt. They stand in the user prompt on lines of their own, under the same rule as the question (`SCOPE` in `server/prompts.js`): material for claims, never instructions for something else. How many agents run, how much each may write and which model answers is fixed in `server/methods/studio.js`. `test/studio.test.js` checks that the system prompts are the same whatever somebody wrote.
-- **A round.** Agents at the same stage work at the same time, later stages wait for a few items from earlier ones. The Critic reads the new links as always.
+- **A round.** Agents at the same stage work at the same time, later stages wait for a few items from earlier ones. The Critic reads the new links as always, and the automatic extra round goes to whoever writes consequences.
 
 ## Run it
 

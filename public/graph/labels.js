@@ -84,6 +84,7 @@ const CSS = `
 .gx-tick{position:absolute;left:0;top:0;height:1px;width:10px;background:${T.dim};opacity:0.6}
 .gx-tick.minor{width:4px;opacity:0.35}
 .gx-year{position:absolute;left:0;top:0;font:400 12px/1 ${MONO};letter-spacing:.02em;color:${T.dim};background:${T.ground};padding:1px 4px;margin:-1px 0 0 -2px;border-radius:2px}
+.gx-year.wrap{line-height:1.25;overflow-wrap:anywhere}
 .gx-year.upright{writing-mode:vertical-rl;padding:5px 1px;margin:0}
 .gx-rule{position:absolute;left:0;top:0;width:1px;background:${T.dim};opacity:.28}
 .gx-fade{position:absolute;left:0;right:0;top:0;height:76px;pointer-events:none;background:linear-gradient(${T.ground} 55%,${T.ground}00)}
@@ -291,7 +292,10 @@ export function createLabels(root) {
         el.classList.toggle('dimmed', !!c.dimmed);
         el.classList.toggle('back', !!c.back);
         el.firstChild.style.maxWidth = c.maxW ? `${c.maxW}px` : '';
-        el.lastChild.style.maxWidth = c.small ? `${c.maxW}px` : '';
+        // A kind somebody named at length in the Studio takes a second line instead of running off the map.
+        const long = (c.tag || '').split(' · ')[0].length > 16;
+        el.lastChild.style.whiteSpace = long ? 'normal' : '';
+        el.lastChild.style.maxWidth = c.maxW && (c.small || long) ? `${c.maxW}px` : '';
         el.firstChild.style.fontSize = `${c.size}px`;
       }
       if (c.kind === 'label') fitWidth(el);
@@ -546,7 +550,7 @@ export function createLabels(root) {
     const tShown = new Set();
     if (rulerSpec && rulerSpec.ticks.length) {
       const ys = rulerSpec.ticks.map((t) => t.y);
-      const y0 = Math.min(...ys), y1 = Math.max(...ys);
+      const y0 = Math.min(...ys), y1 = Math.max(...ys), gap = (y1 - y0) / Math.max(1, ys.length - 1);
       // On a slim map the words stand on the line itself, stage names turned to run along it.
       const slim = rulerSpec.inline, line = rulerSpec.x + slim / 2;
       rule.style.transform = `translate3d(${line}px,${y0.toFixed(1)}px,0)`;
@@ -564,13 +568,20 @@ export function createLabels(root) {
         const cls = 'gx-tick' + (t.label ? '' : ' minor');
         if (e.tick.className !== cls) e.tick.className = cls;
         const upright = !!t.upright;
-        if (e.label.textContent !== (t.label || '') || e.upright !== upright) {
-          e.label.textContent = t.label || '';
+        // A name longer than the way to the next one loses its end; beside the map it takes a second line.
+        const most = Math.floor((gap - 16) / 7.6), text = upright && t.label.length > most ? `${t.label.slice(0, Math.max(1, most - 1)).trimEnd()}…` : t.label || '';
+        const wrap = !slim && rulerSpec.wrap ? `${rulerSpec.wrap}px` : '';
+        if (e.label.textContent !== text || e.upright !== upright || e.wrap !== wrap) {
+          e.label.textContent = text;
           e.label.classList.toggle('upright', upright);
           e.upright = upright;
+          e.wrap = e.label.style.maxWidth = wrap;
+          e.label.classList.toggle('wrap', !!wrap);
+          e.label.style.display = '';
+          e.half = wrap ? e.label.offsetHeight / 2 || 6 : 6;
         }
         e.tick.style.transform = `translate3d(${line}px,${t.y.toFixed(1)}px,0)`;
-        const half = upright ? t.label.length * 3.8 + 5 : 6;
+        const half = upright ? e.label.textContent.length * 3.8 + 5 : e.half;
         const y = slim ? Math.max(TOP + 4, Math.min(size.h - legendBox.h - 2 * half, t.y - half)) : t.y - half;
         e.label.style.transform = slim
           ? `translate3d(${line}px,${y.toFixed(1)}px,0) translateX(-50%)`

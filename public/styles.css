@@ -144,6 +144,8 @@ select option { background: var(--surface); color: var(--ink); }
 .method-offer p { flex: 1 0 100%; margin: 0 0 4px; font-size: 16px; line-height: 1.4; }
 .chat-head { position: relative; z-index: 5; display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 36px; container-type: inline-size; }
 .head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.head-left > .brand { flex: none; }
+.head-left > .method-select { min-width: 0; text-overflow: ellipsis; }
 .brand { color: var(--ink); font-weight: 500; letter-spacing: 0.01em; }
 .method-select { height: 28px; padding: 0 26px 0 9px; }
 .app[data-started="false"] .method-select,

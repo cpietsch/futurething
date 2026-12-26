@@ -18,7 +18,7 @@ import {
 } from './graph/look.js';
 import { attachControls } from './graph/controls.js';
 import { annotate, pickAt } from './graph/annotate.js';
-import { helixColumns } from './graph/columns.js';
+import { helixColumns, stageWidth } from './graph/columns.js';
 import { gather } from './graph/group.js';
 import { LEVELS, LEVEL_ZOOM, levelFor, fold, labelBudget } from './view/zoom.js';
 
@@ -186,7 +186,8 @@ export function createGraph(container, {
   /** Room for the axis at the right edge. On a slim map its words stand on the line instead of beside it. */
   const rulerPad = () => {
     const stages = methodOf(settings).axis.kind === 'stages';
-    return isSlim() ? (stages ? 30 : 42) : stages ? 124 : 64;
+    if (isSlim()) return stages ? 30 : 42;
+    return stages ? stageWidth(methodOf(settings).axis.stops) : 64;
   };
   /** Where the helix stands, how wide it is drawn, and which columns of names it has beside it. */
   function stance(z = view.zoom, level = view.level) {
@@ -1249,7 +1250,7 @@ export function createGraph(container, {
   function renderLabels() {
     const a = annotate(ctx);
     labels.render({
-      cands: a.cands, verbs: a.verbs, ruler: { x: view.w - insets.right - rulerPad(), ticks: a.ticks, inline: isSlim() ? rulerPad() : 0 },
+      cands: a.cands, verbs: a.verbs, ruler: { x: view.w - insets.right - rulerPad(), ticks: a.ticks, inline: isSlim() ? rulerPad() : 0, wrap: !isSlim() && methodOf(settings).axis.kind === 'stages' ? rulerPad() - 20 : 0 },
       size: { w: view.w, h: view.h }, obstacles: a.obstacles, pulse: a.pulse,
       top: insets.top, bottom: insets.bottom, ease: !reduced,
     });

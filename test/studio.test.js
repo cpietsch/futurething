@@ -103,11 +103,28 @@ for (const t of TEMPLATES) {
     const later = t.team.findIndex((a) => a.stage === Math.max(...t.team.map((x) => x.stage)));
     assert.match(seen.find((c) => c.agent === `member${later + 1}:work`).user, /^FOCUS: n_/m, 'the last stage builds on what is there');
     assert.ok(seen.length <= 9, `${seen.length} model calls`);
+    assert.deepEqual([...new Set(snap.nodes.map((n) => n.author.id))].filter((id) => !['p_ana', 'orchestrator', 'critic', ...t.team.map((_, i) => `member${i + 1}`)].includes(id)), [], 'nobody joins whom the method does not name');
     // A map that comes back from a browser goes on with the same method.
     const again = GraphStore.fromSnapshot({ ...JSON.parse(JSON.stringify(snap)), session: 's_again' });
     assert.deepEqual(again.settings, snap.settings);
   });
 }
+
+test('the extra round of a draft goes to whoever writes consequences', async () => {
+  const { store, o, set, seen } = setup(TEMPLATES[1]);
+  set();
+  o.settings({ mode: 'draft' }, ANA);
+  await o.send({ text: TEMPLATES[1].examples[0], actor: ANA });
+  await o.idle();
+  const at = TEMPLATES[1].team.findIndex((a) => a.makes === 'consequence') + 1;
+  const extra = seen.filter((c) => c.agent === `member${at}:work`).at(-1);
+  assert.match(extra.user, /one step further/);
+  assert.match(extra.user, /^FOCUS: n_/m);
+  assert.match(extra.user, /^JOB: /m);
+  assert.ok(!seen.some((c) => c.agent.startsWith('systems')), 'and not to an agent the method does not have');
+  assert.ok([...store.nodes.values()].every((n) => n.author.id !== 'systems'));
+  assert.deepEqual([...new Set([...store.nodes.values()].filter((n) => n.author.id === `member${at}` && n.type !== 'assumption').map((n) => n.type))], ['consequence']);
+});
 
 test('nothing anybody wrote enters a system prompt', async () => {
   const mark = 'ZEBRA';

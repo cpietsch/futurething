@@ -74,16 +74,23 @@ function planOf({ team, names }) {
   });
 }
 
+/** The automatic extra round goes on from the last consequences, with whoever wrote them: nobody joins whom the group did not ask. */
+function extraOf({ team }, plan) {
+  const i = team.findIndex((a) => a.makes === 'consequence');
+  return i < 0 ? {} : { extra: { ...plan[i], limit: 3, wait: undefined, focus: 'frontier', ask: `${plan[i].ask} Go one step further from the items in FOCUS, with what nobody has said yet.` } };
+}
+
 const servers = new WeakMap();
 
 /** The server method of a studio pack, with the same fields as server/methods/research.js. */
 export function studioServer(pack) {
   if (servers.has(pack)) return servers.get(pack);
-  const { team } = pack.spec;
+  const { team } = pack.spec, plan = planOf(pack.spec);
   const server = {
     id: STUDIO,
     context: () => 'This session uses a method the group made for itself: its stages are named at STAGES. Several perspectives each add one kind of item; people decide.',
-    plan: [{ task: 'orchestrator:frame', ask: 'Frame this question.', limit: 2, followup: true }, ...planOf(pack.spec)],
+    plan: [{ task: 'orchestrator:frame', ask: 'Frame this question.', limit: 2, followup: true }, ...plan],
+    ...extraOf(pack.spec, plan),
     replier: Object.fromEntries([...team].map((a, i) => [a.makes, STUDIO_AGENTS[i].id]).reverse()),
     actions: {},
     prompts: {

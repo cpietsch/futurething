@@ -9,6 +9,12 @@ const PAIR_MIN = 130;     // two columns need this much each, otherwise one wide
 const COLUMN_MIN = 214;   // below this a name turns into a tower of single words: the helix gives up width instead
 const SLIMMEST = 26;      // px from the axis to the rails' outer ring, however narrow the map
 
+/** Room for the names of stages at the right edge, in px: the longest word fits on a line, longer names take several. */
+export function stageWidth(stops = []) {
+  const longest = Math.max(0, ...stops.join(' ').split(/\s+/).map((w) => w.length));
+  return Math.min(190, Math.max(124, Math.ceil(longest * 7.5) + 30));
+}
+
 /**
  * Where the helix stands, which sides carry a column of names, and how wide the helix is drawn. With
  * room on both sides it stands in the middle; on a narrower map it moves left and one column on the

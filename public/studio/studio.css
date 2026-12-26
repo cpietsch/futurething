@@ -64,11 +64,11 @@
 
 /* the picture */
 .picture { position: relative; border: 1px solid var(--line); border-radius: var(--radius-lg); background: radial-gradient(120% 80% at 30% 30%, #17130f, var(--ground) 70%); padding: 18px 16px; overflow: hidden; }
-.picture svg { position: absolute; left: 116px; top: 22px; width: 64px; height: calc(100% - 44px); fill: none; }
+.picture svg { position: absolute; left: 134px; top: 22px; width: 64px; height: calc(100% - 44px); fill: none; }
 .picture .strand { stroke: var(--soft); stroke-width: 1.4; opacity: 0.55; vector-effect: non-scaling-stroke; }
 .picture .strand.is-ground { stroke: var(--gold); opacity: 0.45; }
 .picture ol { position: relative; list-style: none; margin: 0; padding: 0; display: grid; grid-auto-rows: minmax(62px, auto); }
-.picture li { display: grid; grid-template-columns: 92px 80px minmax(0, 1fr); align-items: center; gap: 4px; }
+.picture li { display: grid; grid-template-columns: 110px 80px minmax(0, 1fr); align-items: center; gap: 4px; }
 .pic-stage { color: var(--soft); text-align: right; overflow-wrap: anywhere; padding-right: 6px; }
 .pic-ring { height: 20px; border: 1px solid var(--border-strong); border-radius: 50%; display: grid; place-items: center; }
 .pic-items { display: grid; gap: 8px; padding: 6px 0; }
