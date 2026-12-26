@@ -17,6 +17,7 @@ uniform float uDpr;
 uniform float uDim;
 uniform float uHelix;
 uniform float uCenterZ;
+uniform float uSqueeze;
 varying float vAcross;
 varying float vHalf;
 varying float vDist;
@@ -46,7 +47,7 @@ void main() {
   vDist = mix(aRange.z, aRange.w, position.x);
   vU = mix(aRange.x, aRange.y, position.x);
   float mz = mix(mva.z, mvb.z, position.x) - uCenterZ;
-  float front = smoothstep(-140.0, 90.0, mz);
+  float front = smoothstep(-140.0, 90.0, mz / uSqueeze);
   float depthK = mix(1.0, mix(0.28, 1.0, front), uHelix * (1.0 - aHl));
   float dimK = mix(1.0, 0.22, uDim * (1.0 - aHl));
   float groupK = aMeta.y > 0.5 ? mix(0.28, 1.0, aHl) : 1.0;
@@ -88,6 +89,7 @@ uniform float uDim;
 uniform float uTime;
 uniform float uHelix;
 uniform float uCenterZ;
+uniform float uSqueeze;
 varying vec2 vLocal;
 varying float vAlpha;
 varying vec3 vColor;
@@ -111,7 +113,7 @@ void main() {
   ct.xy += offset * ct.w / (uRes * 0.5);
   gl_Position = ct;
   vLocal = vec2(lx, ly);
-  float front = smoothstep(-140.0, 90.0, mvTip.z - uCenterZ);
+  float front = smoothstep(-140.0, 90.0, (mvTip.z - uCenterZ) / uSqueeze);
   float depthK = mix(1.0, mix(0.28, 1.0, front), uHelix * (1.0 - hl));
   float dimK = mix(1.0, 0.22, uDim * (1.0 - hl));
   float groupK = aMeta.w > 0.5 ? mix(0.28, 1.0, hl) : 1.0;
@@ -209,6 +211,7 @@ export function createEdges({ renderOrder = 1 } = {}) {
       uDim: { value: 0 },
       uHelix: { value: 0 },
       uCenterZ: { value: 0 },
+      uSqueeze: { value: 1 },
     },
     transparent: true,
     depthWrite: false,
@@ -254,6 +257,7 @@ export function createEdges({ renderOrder = 1 } = {}) {
       uDim: { value: 0 },
       uHelix: { value: 0 },
       uCenterZ: { value: 0 },
+      uSqueeze: { value: 1 },
     },
     transparent: true,
     depthWrite: false,
@@ -364,11 +368,12 @@ export function createEdges({ renderOrder = 1 } = {}) {
     group, begin, add, end, setHighlight,
     get count() { return eN; },
     get arrowCount() { return aN; },
-    setDepth(helix, centerZ) {
-      eMat.uniforms.uHelix.value = helix;
-      eMat.uniforms.uCenterZ.value = centerZ;
-      aMat.uniforms.uHelix.value = helix;
-      aMat.uniforms.uCenterZ.value = centerZ;
+    setDepth(helix, centerZ, squeeze) {
+      for (const { uniforms } of [eMat, aMat]) {
+        uniforms.uHelix.value = helix;
+        uniforms.uCenterZ.value = centerZ;
+        uniforms.uSqueeze.value = squeeze;
+      }
     },
     setDim(v) {
       eMat.uniforms.uDim.value = v;

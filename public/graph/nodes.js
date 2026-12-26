@@ -5,7 +5,6 @@
 //   1: double-ringed bright disc (root idea)
 //   2: diamond (assumptions / premises)
 //   3: rounded square (signals, drivers, stakeholders, criteria)
-//   4: cluster bubble (hollow circle + dashed outer ring)
 
 import * as THREE from 'three';
 import { rgb, TOKENS } from './look.js';
@@ -21,6 +20,7 @@ uniform float uTime;
 uniform float uMotion;
 uniform float uHelix;
 uniform float uCenterZ;
+uniform float uSqueeze;
 varying vec2 vP;
 varying float vSize;
 varying float vKind;
@@ -38,7 +38,7 @@ void main() {
   float ext = max(aShape.x * 1.45, aRingR.x) + 4.0;
   vP = position.xy * ext;
   vec4 mv = modelViewMatrix * vec4(aPos, 1.0);
-  float front = smoothstep(-140.0, 90.0, mv.z - uCenterZ);
+  float front = smoothstep(-140.0, 90.0, (mv.z - uCenterZ) / uSqueeze);
   vDepth = mix(1.0, mix(0.32, 1.0, front), uHelix * (1.0 - aMeta.y));
   mv.xy += vP * max(g * aMeta.w, 0.001);
   mv.z += aShape.w;
@@ -121,7 +121,7 @@ void main() {
     alpha = max(alpha, inside * 0.96);
     col = mix(col, vColor.rgb, ring * vColor.a);
     alpha = max(alpha, ring * vColor.a);
-  } else if (vKind < 3.5) {
+  } else {
     float d = sdRoundBox(vP, vec2(vSize * 0.92), vSize * 0.28);
     float dpx = d / fw;
     float inside = clamp(0.5 - dpx, 0.0, 1.0);
@@ -131,19 +131,6 @@ void main() {
     alpha = max(alpha, inside * 0.96);
     col = mix(col, vColor.rgb, ring * vColor.a);
     alpha = max(alpha, ring * vColor.a);
-  } else {
-    float d = length(vP) - vSize;
-    float dpx = d / fw;
-    float inside = clamp(0.5 - dpx, 0.0, 1.0);
-    float ring = clamp(0.75 * uDpr + 0.5 - abs(dpx), 0.0, 1.0);
-    float outer = clamp(0.55 * uDpr + 0.5 - abs((length(vP) - (vSize + 4.5)) / fw), 0.0, 1.0);
-    outer *= step(0.45, fract(atan(vP.y, vP.x) * 10.0 / 6.2831853));
-    col = mix(col, uGround, inside * 0.92);
-    alpha = max(alpha, inside * 0.92);
-    col = mix(col, vColor.rgb, ring * vColor.a);
-    alpha = max(alpha, ring * vColor.a);
-    col = mix(col, vColor.rgb, outer * 0.45);
-    alpha = max(alpha, outer * 0.45);
   }
 
   if (vRing.a > 0.0) {
@@ -195,6 +182,7 @@ export function createNodes({ renderOrder = 3 } = {}) {
       uDim: { value: 0 },
       uHelix: { value: 0 },
       uCenterZ: { value: 0 },
+      uSqueeze: { value: 1 },
       uGround: { value: new THREE.Color().fromArray(rgb(TOKENS.ground)) },
       uSurface: { value: new THREE.Color().fromArray(rgb(TOKENS.surface)) },
     },
@@ -263,9 +251,10 @@ export function createNodes({ renderOrder = 3 } = {}) {
   return {
     mesh, begin, add, end, setHighlight, place,
     get count() { return n; },
-    setDepth(helix, centerZ) {
+    setDepth(helix, centerZ, squeeze) {
       mat.uniforms.uHelix.value = helix;
       mat.uniforms.uCenterZ.value = centerZ;
+      mat.uniforms.uSqueeze.value = squeeze;
     },
     setDim(v) { mat.uniforms.uDim.value = v; },
     setTime(ms) { mat.uniforms.uTime.value = ms; },

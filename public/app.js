@@ -188,7 +188,7 @@ const chat = createChat($('.chat'), {
   },
   onFocusMessage: (id) => store.setFocusMessage(id),
   onShowOnMap: (id) => { showPane('map'); graph?.frame(id); },
-  onSelectItem: (id) => { showPane('map'); select([id]); },
+  onSelectItem: (id) => { showPane('map'); select([id]); followSelection(id, 0); },
   onSettings: settings,
   onStartTour: () => wizard.open(0),
 });
@@ -210,7 +210,7 @@ $('.guide-btn')?.addEventListener('click', () => wizard.open(0));
 const inspector = createInspector(mapEl, {
   store, action, op,
   onClose: () => closeCard(),
-  onSelect: (id) => select([id]),
+  onSelect: (id) => { select([id]); followSelection(id, 0); },
   onConnect: (id) => startConnect(id),
   onShowInChat: (id) => inspectorShowInChat(id),
   onFrame: (id) => graph?.frame(id),
@@ -478,7 +478,7 @@ store.subscribe((changes) => {
     $('.presence').title = others.length ? `${others.length === 1 ? 'One other person is' : `${others.length} others are`} here: ${others.map((p) => p.name).join(', ')}` : '';
   }
   appEl.dataset.started = String(s.messages.length > 0 || s.nodes.size > 0 || !!s.pendingIdea);
-  if (graph && (changes.has('graph') || changes.has('settings') || changes.has('selection') || changes.has('focus') || changes.has('branches') || changes.has('rounds'))) pushToGraph(changes);
+  if (graph && (changes.has('graph') || changes.has('settings') || changes.has('selection') || changes.has('focus') || changes.has('branches'))) pushToGraph(changes);
   if (changes.has('selection') && s.session) ws.send({ t: C2S.presence, selection: s.selection }); // never in the history
   if (changes.has('selection') || changes.has('graph') || changes.has('settings')) {
     const last = s.selection[s.selection.length - 1];
@@ -516,25 +516,12 @@ function highlightIds() {
   return [...ids];
 }
 
-/** Round summaries for the left margin: the graph pins each at the horizon its items discuss. */
-function roundsForGraph() {
-  const s = store.state;
-  const out = [];
-  for (const r of s.rounds.values()) {
-    if (!r.summary && !r.question) continue;
-    const contributions = [];
-    for (const m of s.messages) if (m.round === r.round) for (const id of m.contributions || []) if (store.item(id)) contributions.push(id);
-    out.push({ round: r.round, state: r.state, question: r.question || '', summary: r.summary || '', focus: r.focus ?? null, contributions });
-  }
-  return out.sort((a, b) => a.round - b.round);
-}
-
 function pushToGraph(changes) {
   const s = store.state;
   const sel = highlightIds();
-  if (changes.has('graph') || changes.has('settings') || changes.has('branches') || changes.has('rounds')) {
+  if (changes.has('graph') || changes.has('settings') || changes.has('branches')) {
     const { nodes, edges } = store.liveGraph();
-    graph.update({ nodes, edges, settings: s.settings, selection: sel, rounds: roundsForGraph() });
+    graph.update({ nodes, edges, settings: s.settings, selection: sel });
     mapEl.classList.toggle('has-graph', nodes.length > 0);
     paneCount.textContent = nodes.length ? String(nodes.length) : '';
   } else graph.select(sel);

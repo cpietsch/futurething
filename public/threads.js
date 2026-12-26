@@ -1,9 +1,9 @@
 // Threads: faint curves from chat ports to the graph, redrawn every animation frame.
 // The newest lines whose items are in view keep a thread that fades with age; pointing at a line (or
-// opening it) shows its own threads and hides the others, so the map stays readable. Threads
-// converge on a shared route just right of the divider and fan out toward their targets; what the
-// newest lines added outside the view becomes a count at the map edge.
-// A target folded into a cluster (semantic zoom) lands on the cluster's bubble.
+// opening it) shows its own threads and hides the others, so the map stays readable; those of its
+// items that are outside the view become a count at the map edge. Threads converge on a shared route
+// just right of the divider and fan out toward their targets.
+// A target folded into a group (semantic zoom) lands on the item the group hangs from.
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const AT_REST = 3; // how many of the newest lines keep a thread while nothing is pointed at
@@ -40,13 +40,13 @@ export function createThreads(svg, o) {
         .map((r) => ({ l: r.left - base.left, t: r.top - base.top, r: r.right - base.left, b: r.bottom - base.top }));
       const links = [];
       let drawn = 0; // lines with a thread so far
-      for (const [i, p] of ports.entries()) {
+      for (const p of ports) {
         if (!focused.length && drawn >= AT_REST) break;
-        const counted = focused.length > 0 || i < AT_REST, before = links.length;
+        const before = links.length;
         p.age = drawn;
         const r = p.el.getBoundingClientRect();
         const s = { x: r.left + r.width / 2 - base.left, y: r.top + r.height / 2 - base.top };
-        // A folded item projects onto its cluster bubble: several targets in one cluster share one
+        // A folded item projects onto the item its group hangs from: several targets in one group share one
         // thread (hot if any of them is), and count once when off screen.
         const landed = new Map(); // landing key -> link | null (off screen)
         for (const id of p.targets) {
@@ -54,7 +54,7 @@ export function createThreads(svg, o) {
           if (!q) continue;
           const land = q.cluster ? `cl:${q.cluster}` : id;
           if (landed.has(land)) { const l = landed.get(land); if (l && o.isHot(id)) l.hotAny = true; continue; }
-          if (!q.visible) { landed.set(land, null); if (counted) { if (q.y < map.height / 2) above++; else below++; } continue; }
+          if (!q.visible) { landed.set(land, null); if (focused.length) { if (q.y < map.height / 2) above++; else below++; } continue; }
           const t = { x: map.left - base.left + q.x, y: map.top - base.top + q.y };
           if (t.x - s.x < 60) { landed.set(land, null); continue; } // stacked layout: target not to the right of the port
           if (occ.some((r) => t.x > r.l - 4 && t.x < r.r + 4 && t.y > r.t - 4 && t.y < r.b + 4)) { landed.set(land, null); continue; }
@@ -93,8 +93,8 @@ export function createThreads(svg, o) {
       lastCounts = counts;
       const el = o.offscreenEl;
       el.textContent = '';
-      if (above) el.append(tag(`↑ ${above} linked above`, 'top: 64px'));
-      if (below) el.append(tag(`↓ ${below} linked below`, 'bottom: 56px; top: auto'));
+      if (above) el.append(tag(`↑ ${above} of these further up`, 'top: 64px'));
+      if (below) el.append(tag(`↓ ${below} of these further down`, 'bottom: 56px; top: auto'));
       el.style.top = '0'; el.style.bottom = '0';
     }
   }

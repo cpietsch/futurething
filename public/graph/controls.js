@@ -10,7 +10,7 @@ export function attachControls(root, canvas, api) {
   const pointers = new Map();
 
   const local = (ev) => { const r = root.getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top }; };
-  const labelTarget = (ev) => ev.target?.closest?.('.gx-label,.gx-card,.gx-count');
+  const labelTarget = (ev) => ev.target?.closest?.('.gx-more,.gx-label,.gx-card,.gx-count');
   const isHelix = () => api.mode() === 'helix';
 
   function onDown(ev) {
@@ -94,8 +94,8 @@ export function attachControls(root, canvas, api) {
         ? { kind: 'cluster', id: st.down.cluster }
         : st.down.label
           ? { kind: 'node', id: st.down.label }
-          : api.pick(p.x, p.y);
-      if (hit?.kind === 'cluster') api.openCluster(hit.id);
+          : api.pick(p.x, p.y, st.down.type === 'touch');
+      if (hit?.kind === 'cluster') api.toggleCluster(hit.id);
       else api.select(hit);
       view.rotVel = 0;
       view.velX = 0;
@@ -172,12 +172,6 @@ export function attachControls(root, canvas, api) {
         break;
       case 'ArrowUp': case 'ArrowLeft':
         if (list.length) { api.setFocus(list[i < 0 ? 0 : Math.max(0, i - 1)]); ev.preventDefault(); }
-        break;
-      case 'Tab':
-        if (ev.shiftKey ? i > 0 : i < list.length - 1) {
-          api.setFocus(list[ev.shiftKey ? i - 1 : i + 1]);
-          ev.preventDefault();
-        } else api.setFocus(null);
         break;
       case 'Enter': case ' ':
         if (cur) { api.select({ kind: 'node', id: cur }); ev.preventDefault(); }

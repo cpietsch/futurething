@@ -425,11 +425,15 @@ select option { background: var(--surface); color: var(--ink); }
   .pause { padding: 0; width: 36px; }
   .pause-label { display: none; }
 }
-@media (max-width: 1000px) {
+@media (max-width: 1060px) {
   .phase-nav { gap: 6px; }
   .outline-toggle { padding: 0; width: 36px; justify-content: center; }
-  .outline-toggle span, .view-switch button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .outline-toggle svg, .view-switch button svg { width: 15px; height: 15px; }
+  .outline-toggle span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .outline-toggle svg { width: 15px; height: 15px; }
+}
+@media (max-width: 1000px) {
+  .view-switch button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .view-switch button svg { width: 15px; height: 15px; }
 }
 @media (max-width: 860px) { .phase-nav { top: 10px; right: 12px; } }
 

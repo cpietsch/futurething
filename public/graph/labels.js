@@ -1,7 +1,7 @@
 // HTML overlay layer over the Three.js graph canvas:
 //   - Node labels: two tidy columns beside the helix, or beside the marker in the graph
 //   - Detail cards at the closest zoom level
-//   - Cluster count pills, round marks, board axis notes
+//   - Counts of folded groups, board axis notes
 //   - Edge verb labels aligned beside curves
 //   - Right-edge time/stage axis ruler
 //   - Compact bottom-left semantic marker legend
@@ -19,8 +19,8 @@ const CSS = `
 .gx-root>canvas:focus-visible{box-shadow:inset 0 0 0 2px ${T.line}}
 .gx-layer{position:absolute;inset:0;z-index:3;pointer-events:none;font-family:Newsreader,Georgia,serif}
 .gx-layer svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
-.gx-label,.gx-card,.gx-count,.gx-round,.gx-note{position:absolute;left:0;top:0;opacity:0;visibility:hidden;transition:opacity .12s ease,visibility 0s linear .12s;pointer-events:none;will-change:transform}
-.gx-label.on,.gx-card.on,.gx-count.on,.gx-round.on,.gx-note.on{opacity:1;visibility:visible;transition:opacity .2s ease}
+.gx-label,.gx-card,.gx-count,.gx-note{position:absolute;left:0;top:0;opacity:0;visibility:hidden;transition:opacity .12s ease,visibility 0s linear .12s;pointer-events:none;will-change:transform}
+.gx-label.on,.gx-card.on,.gx-count.on,.gx-note.on{opacity:1;visibility:visible;transition:opacity .2s ease}
 .gx-label.on,.gx-card.on,.gx-count.on{pointer-events:auto;cursor:pointer}
 .gx-label{width:max-content;padding:3px 8px 4px;border-radius:6px;background:rgba(15,13,11,0.92);border:1px solid transparent}
 .gx-label.on:hover{background:#1D1915;border-color:#413930}
@@ -28,17 +28,18 @@ const CSS = `
 .gx-label.sel{border-color:#6B5F50;background:#1D1915}
 .gx-label.hot{border-color:rgba(255,107,94,0.45)}
 .gx-label.gold{border-color:rgba(242,201,76,0.45)}
-.gx-label.dimmed{opacity:0.35}
-.gx-label.back .gx-text{color:#B9B0A1}
-.gx-label.back .gx-tag{opacity:.8}
+.gx-label.dimmed{opacity:0.62}
+.gx-label.back:not(.dimmed) .gx-text{color:#B9B0A1}
+.gx-label.back:not(.dimmed) .gx-tag{opacity:.8}
 .gx-label.mid{text-align:center}
 .gx-label.col{box-shadow:0 0 0 4px rgba(15,13,11,0.92)}
 .gx-card.back{opacity:0.7}
 .gx-label.left{text-align:right}
 .gx-label.left .gx-text{margin-left:auto}
-.gx-label.small .gx-text{font-size:13px}
-.gx-label.small .gx-tag{font-size:11px;margin-top:2px}
-.gx-text{display:block;font-size:15px;line-height:1.24;color:${T.soft};text-wrap:balance}
+.gx-label.small{padding:2px 4px 3px}
+.gx-label.small .gx-tag{font-size:11px;white-space:normal}
+.gx-label.small .gx-more{margin-left:5px;padding:1px 5px}
+.gx-text{display:block;font-size:15px;line-height:1.24;color:${T.soft};text-wrap:balance;overflow-wrap:anywhere}
 .gx-label.line .gx-text{white-space:nowrap;max-width:none;overflow:hidden;text-overflow:ellipsis}
 .gx-label.strong .gx-text{color:${T.ink}}
 .gx-label.focus .gx-text{text-decoration:underline;text-decoration-color:${T.dim};text-underline-offset:3px}
@@ -69,14 +70,13 @@ const CSS = `
 .gx-card-actions button{font:500 11.5px/1 ${MONO};letter-spacing:.02em;color:${T.soft};background:#201C18;border:1px solid #2E2822;border-radius:6px;padding:5px 9px;cursor:pointer;transition:background-color .15s,border-color .15s,color .15s}
 .gx-card-actions button:hover{color:${T.ink};background:#2A251F;border-color:#413930}
 .gx-count{font:500 11.5px/1 ${MONO};letter-spacing:.02em;color:${T.soft};background:rgba(15,13,11,0.92);border:1px solid rgba(241,234,221,0.14);border-radius:10px;padding:3px 6px;white-space:nowrap}
-.gx-count .gx-count-tag{color:${T.dim};margin-left:6px}
-.gx-count.hot{color:${T.hotText};border-color:rgba(255,107,94,0.45)}
-.gx-count.pulse{animation:gx-pulse .7s ease-out}
+.gx-more{display:inline-block;margin:-1px 0 -1px 8px;font:500 11.5px/1 ${MONO};color:${T.soft};background:${T.surface};border:1px solid rgba(241,234,221,0.2);border-radius:9px;padding:2px 6px}
+.gx-count:hover,.gx-more:hover{color:${T.ink};background:#2A251F;border-color:#6B5F50}
+.gx-count.hot,.gx-more.hot{color:${T.hotText};border-color:rgba(255,107,94,0.45)}
+.gx-count.pulse,.gx-label.pulse .gx-more{animation:gx-pulse .7s ease-out}
 @keyframes gx-pulse{0%{color:${T.ink};border-color:${T.ink}}100%{}}
-.gx-round{font:500 11.5px/1 ${MONO};color:${T.dim};background:rgba(15,13,11,0.9);padding:3px 4px;border-radius:3px}
-.gx-round.on{pointer-events:auto;cursor:help}
-.gx-round.on:hover{color:${T.ink}}
 .gx-note{font:500 11.5px/1.3 ${MONO};letter-spacing:.02em;color:${T.dim};background:rgba(15,13,11,0.88);padding:2px 6px;border-radius:3px;white-space:nowrap}
+.gx-note.word{line-height:1;padding:1px 4px}
 .gx-note.axis{max-width:240px;white-space:normal;font:400 13px/1.25 Newsreader,Georgia,serif;font-style:italic;color:${T.soft}}
 .gx-verb{position:absolute;left:0;top:0;font-style:italic;font-size:13px;line-height:1.1;padding:2px 5px;border-radius:3px;color:${T.dim};background:rgba(15,13,11,0.92);border:1px solid rgba(40,35,29,0.9);white-space:nowrap;opacity:0;transition:opacity .2s}
 .gx-verb.on{opacity:1}
@@ -84,12 +84,12 @@ const CSS = `
 .gx-tick{position:absolute;left:0;top:0;height:1px;width:10px;background:${T.dim};opacity:0.6}
 .gx-tick.minor{width:4px;opacity:0.35}
 .gx-year{position:absolute;left:0;top:0;font:400 12px/1 ${MONO};letter-spacing:.02em;color:${T.dim};background:${T.ground};padding:1px 4px;margin:-1px 0 0 -2px;border-radius:2px}
+.gx-year.upright{writing-mode:vertical-rl;padding:5px 1px;margin:0}
 .gx-rule{position:absolute;left:0;top:0;width:1px;background:${T.dim};opacity:.28}
 .gx-fade{position:absolute;left:0;right:0;top:0;height:76px;pointer-events:none;background:linear-gradient(${T.ground} 55%,${T.ground}00)}
 .gx-legend{position:absolute;left:12px;right:12px;bottom:0;z-index:4;display:flex;flex-wrap:wrap;gap:5px 14px;padding:10px 8px 14px;background:linear-gradient(${T.ground}00,${T.ground}e6 35%);font:500 11.5px/1.2 ${MONO};letter-spacing:.01em;color:${T.dim};pointer-events:none}
 .gx-legend-item{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .gx-swatch{display:inline-block;width:9px;height:9px;flex:none;box-sizing:border-box}
-.gx-swatch.is-idea{border-radius:50%;margin:0 2px;background:${T.ink};box-shadow:0 0 0 2px ${T.ground},0 0 0 3px ${T.ink}}
 .gx-swatch.is-context{border-radius:2px;border:1.5px solid ${T.context};background:${T.surface}}
 .gx-swatch.is-open{border-radius:2px;border:1.5px dashed ${T.context};background:${T.surface}}
 .gx-swatch.is-premise{border:1.5px solid ${T.premise};background:${T.surface};transform:rotate(45deg) scale(0.85)}
@@ -97,13 +97,16 @@ const CSS = `
 .gx-swatch.is-hot{border-radius:50%;border:1.5px solid ${T.hot};background:${T.surface}}
 .gx-swatch.is-gold{border-radius:50%;border:1.5px solid ${T.gold};background:${T.surface}}
 .gx-swatch.is-line{width:16px;height:0;border-top:1.5px solid ${T.soft};opacity:.8}
-.gx-swatch.is-line.is-rests{border-top:1.5px dashed ${T.premise}}
+.gx-swatch.is-rests{border-top:1.5px dashed ${T.premise}}
+.gx-swatch.is-evidence{border-color:${T.context}}
+.gx-swatch.is-against{border-top:1.5px dashed ${T.hot}}
 .gx-legend-sep{width:1px;align-self:stretch;background:${T.line}}
-.gx-legend-links{display:contents}
-.gx-legend.is-compact .gx-legend-sep,.gx-legend.is-compact .gx-legend-links{display:none}
-.gx-reduced .gx-label,.gx-reduced .gx-label.on,.gx-reduced .gx-verb,.gx-reduced .gx-card,.gx-reduced .gx-card.on,.gx-reduced .gx-count,.gx-reduced .gx-round,.gx-reduced .gx-note{transition:none}
-.gx-reduced .gx-count.pulse{animation:none}
+.gx-legend [hidden],.gx-legend.is-tight .gx-legend-aside,.gx-legend.is-compact :is(.gx-legend-aside,.gx-legend-sep,.gx-legend-extra){display:none}
+.gx-reduced .gx-label,.gx-reduced .gx-label.on,.gx-reduced .gx-verb,.gx-reduced .gx-card,.gx-reduced .gx-card.on,.gx-reduced .gx-count,.gx-reduced .gx-note{transition:none}
+.gx-reduced .gx-count.pulse,.gx-reduced .gx-label.pulse .gx-more{animation:none}
 .gx-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media (prefers-contrast:more){.gx-label.dimmed{opacity:1}.gx-label.back .gx-text{color:${T.soft}}}
+@media (forced-colors:active){.gx-root,.gx-legend{forced-color-adjust:none}.gx-root>canvas:focus-visible{outline:2px solid Highlight;outline-offset:-2px}.gx-label.sel,.gx-label.focus,.gx-card.sel{outline:2px solid Highlight}}
 `;
 
 const TOP_SAFE = 52;
@@ -118,17 +121,18 @@ function injectStyle() {
   styleInjected = true;
 }
 
+// key, look, words, an aside that shows where there is room. From `leads` on they are links.
 const LEGEND = [
-  ['is-idea', 'Idea'],
-  ['is-context', 'Context'],
-  ['is-open', 'Unverified'],
-  ['is-premise', 'Assumption'],
-  ['is-claim', 'Claim'],
-  ['is-hot', 'Contested'],
-  ['is-gold', 'Preferred'],
-  null, // links from here on
-  ['is-line', 'Leads to'],
-  ['is-line is-rests', 'Rests on'],
+  ['context', 'is-context', 'Context', ' (signals, people, trends)'],
+  ['open', 'is-open', 'Unverified'],
+  ['premise', 'is-premise', 'Assumption'],
+  ['claim', 'is-claim', 'Claim'],
+  ['hot', 'is-hot', 'Contested'],
+  ['gold', 'is-gold', 'Preferred'],
+  ['leads', 'is-line', 'Leads to'],
+  ['rests', 'is-line is-rests', 'Rests on'],
+  ['evidence', 'is-line is-evidence', 'Evidence for'],
+  ['against', 'is-line is-against', 'Speaks against'],
 ];
 
 export function createLabels(root) {
@@ -144,14 +148,8 @@ export function createLabels(root) {
   leaders.setAttribute('stroke-width', '1');
   const faint = leaders.cloneNode(); // leaders of names that step back while something is selected
   faint.setAttribute('stroke-opacity', '0.13');
-  const brackets = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  brackets.setAttribute('fill', 'none');
-  brackets.setAttribute('stroke', T.soft);
-  brackets.setAttribute('stroke-opacity', '0.45');
-  brackets.setAttribute('stroke-width', '1');
   svg.appendChild(faint);
   svg.appendChild(leaders);
-  svg.appendChild(brackets);
   layer.appendChild(svg);
 
   const fade = document.createElement('div');
@@ -169,31 +167,42 @@ export function createLabels(root) {
   const legend = document.createElement('div');
   legend.className = 'gx-legend';
   legend.setAttribute('aria-hidden', 'true');
-  let legendTo = legend;
-  for (const entry of LEGEND) {
-    if (!entry) {
-      const sep = document.createElement('span'); sep.className = 'gx-legend-sep'; legend.appendChild(sep);
-      legendTo = document.createElement('span'); legendTo.className = 'gx-legend-links'; legend.appendChild(legendTo);
-      continue;
-    }
-    const [cls, label] = entry;
-    const item = document.createElement('span');
-    item.className = 'gx-legend-item';
-    const sw = document.createElement('span');
-    sw.className = `gx-swatch ${cls}`;
-    item.append(sw, document.createTextNode(label));
-    legendTo.appendChild(item);
-  }
+  const legendItems = LEGEND.map(([key, look, words, aside]) => {
+    if (key === 'leads') { const sep = document.createElement('span'); sep.className = 'gx-legend-sep'; legend.append(sep); }
+    const item = document.createElement('span'), sw = document.createElement('span'), text = document.createElement('span');
+    item.className = 'gx-legend-item' + (look.startsWith('is-line') && key !== 'against' ? ' gx-legend-extra' : '');
+    item.hidden = true;
+    sw.className = `gx-swatch ${look}`;
+    text.textContent = words;
+    if (aside) { const more = document.createElement('span'); more.className = 'gx-legend-aside'; more.textContent = aside; text.append(more); }
+    item.append(sw, text);
+    legend.append(item);
+    return { key, item };
+  });
   root.appendChild(legend);
   root.appendChild(layer);
-  // On a narrow map the link entries drop out so the legend stays one row clear of the axis ruler.
+  // One row where it fits: the aside goes first, then every link but the one that disagrees.
   // Labels keep clear of its measured box (measured on resize, never per frame).
   let legendBox = { w: 560, h: 44 };
   const measureLegend = () => {
-    legend.classList.toggle('is-compact', root.clientWidth > 0 && root.clientWidth < 820);
-    if (legend.offsetWidth) legendBox = { w: legend.offsetWidth + 24, h: legend.offsetHeight + 4 };
+    const fits = () => legend.offsetHeight < 44;
+    legend.classList.remove('is-tight', 'is-compact');
+    if (!fits()) legend.classList.add('is-tight');
+    if (!fits()) legend.classList.add('is-compact');
+    const last = legendItems.findLast((l) => l.item.offsetWidth)?.item;
+    legendBox = last ? { w: fits() ? last.offsetLeft + last.offsetWidth + 36 : legend.offsetWidth + 24, h: legend.offsetHeight + 4 } : { w: 0, h: 0 };
   };
-  if (typeof ResizeObserver === 'function') { const ro = new ResizeObserver(measureLegend); ro.observe(root); ro.observe(legend); }
+  if (typeof ResizeObserver === 'function') new ResizeObserver(measureLegend).observe(root);
+  let legendHas = '';
+  /** Show only what is on the map. */
+  function setLegend(keys) {
+    const has = legendItems.filter((l) => keys.has(l.key)).map((l) => l.key).join();
+    if (has === legendHas) return;
+    legendHas = has;
+    for (const l of legendItems) l.item.hidden = !keys.has(l.key);
+    legend.querySelector('.gx-legend-sep').hidden = !has;
+    measureLegend();
+  }
 
   const pool = new Map();
   const verbs = new Map();
@@ -202,17 +211,16 @@ export function createLabels(root) {
   let lastShown = new Set();
   const columnAt = new Map(); // label key -> { side, y } of the names standing in a column
   if (typeof document !== 'undefined' && document.fonts) {
-    document.fonts.ready.then(() => { measureGen++; });
+    document.fonts.ready.then(() => { measureGen++; measureLegend(); });
   }
 
   function make(c) {
     const el = document.createElement('div');
     el._kind = c.kind;
     if (c.kind === 'card') el.className = 'gx-card';
-    else if (c.kind === 'count') { el.className = 'gx-count'; el.innerHTML = '<span></span><span class="gx-count-tag"></span>'; }
-    else if (c.kind === 'round') el.className = 'gx-round';
+    else if (c.kind === 'count') el.className = 'gx-count';
     else if (c.kind === 'note') el.className = 'gx-note';
-    else { el.className = 'gx-label'; el.innerHTML = '<span class="gx-text"></span><span class="gx-tag"></span>'; }
+    else { el.className = 'gx-label'; el.innerHTML = '<span class="gx-text" dir="auto"></span><span class="gx-tag"></span>'; }
     el.setAttribute('aria-hidden', 'true');
     if (c.id) el.dataset.id = c.id;
     if (c.cluster) el.dataset.cluster = c.cluster;
@@ -242,10 +250,9 @@ export function createLabels(root) {
     if (!el) el = make(c);
     let sig;
     if (c.kind === 'card') sig = `${c.model.sig}|${c.sel ? 1 : 0}`;
-    else if (c.kind === 'count') sig = `${c.text}|${c.tag || ''}|${c.tone || ''}`;
-    else if (c.kind === 'round') sig = `${c.round}|${c.text}`;
+    else if (c.kind === 'count') sig = `${c.text}|${c.title}|${c.hot ? 1 : 0}`;
     else if (c.kind === 'note') sig = `${c.text}|${c.cls || ''}|${c.maxW || ''}`;
-    else sig = `${c.text}|${c.tag}|${c.tone}|${c.accent || ''}|${c.strong}|${c.line ? 1 : 0}|${c.maxW || ''}|${c.small ? 1 : 0}|${c.sel ? 1 : 0}|${c.dimmed ? 1 : 0}|${c.back ? 1 : 0}`;
+    else sig = `${c.text}|${c.tag}|${c.tone}|${c.accent || ''}|${c.strong}|${c.line ? 1 : 0}|${c.maxW || ''}|${c.size}|${c.more ? c.more.text + c.more.title + c.more.hot : ''}|${c.sel ? 1 : 0}|${c.dimmed ? 1 : 0}|${c.back ? 1 : 0}`;
     if (el._sig !== sig || el._gen !== measureGen) {
       if (c.kind === 'card') {
         fillCard(el, c.model);
@@ -253,13 +260,9 @@ export function createLabels(root) {
         el.classList.toggle('hot', !!c.model.hot);
         el.classList.toggle('gold', !!c.model.gold);
       } else if (c.kind === 'count') {
-        el.firstChild.textContent = c.text;
-        el.lastChild.textContent = c.tag || '';
-        el.lastChild.style.display = c.tag ? '' : 'none';
-        el.classList.toggle('hot', c.tone === 'hot');
-      } else if (c.kind === 'round') {
-        el.textContent = c.round;
-        el.title = c.text;
+        el.textContent = c.text;
+        el.title = c.title;
+        el.classList.toggle('hot', !!c.hot);
       } else if (c.kind === 'note') {
         el.textContent = c.text;
         el.className = 'gx-note' + (c.cls ? ' ' + c.cls : '') + (el.classList.contains('on') ? ' on' : '');
@@ -270,7 +273,15 @@ export function createLabels(root) {
         // The tag line carries the colour of the marker, so a name tells its kind without a box.
         const tone = c.tone && c.tone !== 'dim' ? c.tone : c.accent;
         el.lastChild.className = 'gx-tag' + (tone ? ' ' + tone : '');
-        el.lastChild.style.display = c.tag ? '' : 'none';
+        if (c.more) {
+          const more = document.createElement('span');
+          more.className = 'gx-more' + (c.more.hot ? ' hot' : '');
+          more.textContent = c.more.text;
+          more.title = c.more.title;
+          more.dataset.cluster = c.more.id;
+          el.lastChild.append(more);
+        }
+        el.lastChild.style.display = c.tag || c.more ? '' : 'none';
         el.classList.toggle('strong', !!c.strong);
         el.classList.toggle('line', !!c.line);
         el.classList.toggle('small', !!c.small);
@@ -280,9 +291,10 @@ export function createLabels(root) {
         el.classList.toggle('dimmed', !!c.dimmed);
         el.classList.toggle('back', !!c.back);
         el.firstChild.style.maxWidth = c.maxW ? `${c.maxW}px` : '';
+        el.lastChild.style.maxWidth = c.small ? `${c.maxW}px` : '';
+        el.firstChild.style.fontSize = `${c.size}px`;
       }
       if (c.kind === 'label') fitWidth(el);
-      if (c.kind === 'count') el.title = `${c.text.slice(1)} more here, folded. Click to open.`;
       el._sig = sig;
       el._gen = measureGen;
       el._w = el.offsetWidth;
@@ -310,19 +322,20 @@ export function createLabels(root) {
   }
 
   function render(spec) {
-    const { cands, verbs: verbList = [], ruler: rulerSpec = null, size, obstacles = [], brackets: bracketD = '', pulse = null } = spec;
+    const { cands, verbs: verbList = [], ruler: rulerSpec = null, size, obstacles = [], pulse = null } = spec;
     const TOP = Math.max(TOP_SAFE, spec.top || 0);
     const fh = spec.top ? `${Math.round(spec.top + 18)}px` : '0px';
     if (fade.style.height !== fh) fade.style.height = fh;
     const grid = makeGrid();
     const fixtures = [{ x: 0, y: Math.max(0, size.h - legendBox.h), w: Math.min(size.w, legendBox.w), h: legendBox.h }];
+    if (spec.bottom) fixtures.push({ x: 0, y: size.h - spec.bottom, w: size.w, h: spec.bottom }); // a card along the bottom
     if (rulerSpec) fixtures.push({ x: rulerSpec.x - 6, y: 0, w: size.w, h: size.h });
     for (const r of fixtures) grid.add(r);
     for (const o of obstacles) grid.add(o);
 
     const shown = new Set();
     let d = '', dFaint = '';
-    const rank = (c) => c.priority + (c.priority < 95 && lastShown.has(c.key) ? 3 : 0);
+    const rank = (c) => c.priority + (c.priority < 95 && lastShown.has(c.key) ? 1 : 0); // among equals, whoever is there stays
     cands.sort((a, b) => rank(b) - rank(a));
     const vShown = new Set();
 
@@ -337,28 +350,31 @@ export function createLabels(root) {
     }
 
     // Names of the helix: one stack per side, each as close to its marker as the stack allows.
-    const FIRST_LINE = 13; // from the top of a label to the middle of its first line
+    const firstLine = (c) => 4 + c.size * 0.62; // from the top of a label to the middle of its first line
     const moving = { on: false };
-    const placeColumn = (side) => {
+    const fill = (side) => {
       const list = cands.filter((c) => c.columns && c.side === side);
-      if (!list.length) return;
-      const { x: colX, end } = list[0].columns[side];
+      if (!list.length) return [];
+      const { x: colX, end, maxShift } = list[0].columns[side];
       const x0 = Math.min(colX, end), x1 = Math.max(colX, end);
       let lo = TOP + 6;
       if (ideaRect && ideaRect.x < x1 && ideaRect.x + ideaRect.w > x0 && ideaRect.y < size.h / 2) lo = Math.max(lo, ideaRect.y + ideaRect.h + 8);
-      const hi = size.h - (x0 < legendBox.w ? legendBox.h : 0) - 8;
+      const hi = size.h - Math.max(spec.bottom || 0, x0 < legendBox.w ? legendBox.h : 0) - 8;
       const items = list.map((c) => {
         const el = elFor(c);
-        return { c, el, y: c.y, h: el._h, want: c.y - FIRST_LINE, rank: c.priority >= 95 ? 1000 + c.priority : rank(c) };
+        return { c, el, y: c.y, h: el._h, want: c.y - firstLine(c), rank: rank(c) };
       }).filter((it) => it.y > TOP - 30 && it.y < size.h + 10);
-      for (const { item, top } of fillColumn(items, lo, hi)) {
-        const { c, el } = item, w = el._w, h = el._h;
+      return fillColumn(items, lo, hi, { maxShift });
+    };
+    const placeColumn = (side, placed) => {
+      for (const { item, top } of placed) {
+        const { c, el } = item, w = el._w, h = el._h, { x: colX, limit } = c.columns[side];
         // A marker that stands further out than the column pushes the name past it, if there is room.
         let edge = colX;
         for (const o of obstacles) {
           if (o.y > top + h || o.y + o.h < top) continue;
           const out = side > 0 ? o.x + o.w + 7 : o.x - 7;
-          if (side > 0 ? out > edge && o.x < edge + w && out + w <= end + 6 : out < edge && o.x + o.w > edge - w && out - w >= end - 6) edge = out;
+          if (side > 0 ? out > edge && o.x < edge + w && out + w <= limit : out < edge && o.x + o.w > edge - w && out - w >= limit) edge = out;
         }
         // Names glide to a new place instead of jumping while someone reads them.
         let y = top;
@@ -371,7 +387,7 @@ export function createLabels(root) {
         const rect = { x: side > 0 ? edge : edge - w, y, w, h, side };
         grid.add(rect);
         show(c, el, rect);
-        const px = c.x + side * (c.r + 4), ly = y + FIRST_LINE, lx = edge - side * 1;
+        const px = c.x + side * (c.r + 4), ly = y + firstLine(c), lx = edge - side * 1;
         if ((lx - px) * side > 6) {
           const path = `M${px.toFixed(1)} ${c.y.toFixed(1)}L${(lx - side * Math.min(16, (lx - px) * side / 2)).toFixed(1)} ${ly.toFixed(1)}H${lx.toFixed(1)}`;
           if (c.dimmed) dFaint += path; else d += path;
@@ -389,17 +405,18 @@ export function createLabels(root) {
         if (!c.force && grid.hits(r)) return;
         grid.add(r); show(c, el, r); return;
       }
-      const top = c.kind === 'card' ? c.y - 16 : c.topAlign ? c.y - 10 : c.y - th / 2 - (c.tag ? 10 : 4);
+      const top = c.root ? c.y - h / 2 : c.kind === 'card' ? c.y - 16 : c.topAlign ? c.y - 10 : c.y - th / 2 - (c.tag ? 10 : 4);
       const tryRect = (side, dy) => {
-        const gap = c.r + (c.kind === 'count' ? 6 : 9);
+        const gap = c.r + (c.kind === 'count' ? 6 : c.small ? 5 : 9);
         const x0 = side > 0 ? c.x + gap : c.x - gap - w;
         const lead = dy ? (side > 0 ? x0 : x0 + w) : null;
-        return { x: x0, y: top + dy, w, h, side, lead, dy };
+        const y = c.id === 'idea' && c.y > TOP ? Math.max(TOP + 2, top + dy) : top + dy; // a tall question grows down, not off the map
+        return { x: x0, y, w, h, side, lead, dy };
       };
-      const pad = c.kind === 'card' ? 6 : 4;
+      const pad = c.kind === 'card' ? 6 : c.small ? 0 : 4;
       const sides = c.oneSide ? [c.side] : [c.side, -c.side];
       const below = c.kind === 'card' ? c.r + 26 : 0;
-      const shifts = c.kind === 'count' || c.kind === 'round'
+      const shifts = c.root
         ? [0]
         : c.kind === 'card'
           ? [0, below, -44, 44, -96, 96, below + 60, 40 - h] // the last one stands on the marker's height
@@ -414,16 +431,19 @@ export function createLabels(root) {
         }
         return null;
       };
-      let rect = search((r) => grid.hits(r));
-      // The card someone picked is what they want to read: in a crowd it covers its neighbours.
-      if (!rect && c.kind === 'card' && c.sel) rect = search((r) => fixtures.some((o) => overlaps(r, o)));
+      const over = () => {
+        const x = Math.max(6, Math.min(size.w - 6 - w, c.x - w / 2)), y = c.y - c.r - 7 - h;
+        const r = { x, y, w, h, side: 0, lead: null, dy: 0 };
+        return y >= TOP && !grid.hits(r) ? r : null;
+      };
+      // The items of an unfolded group stand below the one they hang from: its name makes room for them.
+      let rect = (c.above && over()) || search((r) => grid.hits(r));
+      // The question, and whatever someone picked, is what they want to read: in a crowd it covers its neighbours.
+      if (!rect && (c.sel || c.id === 'idea')) rect = search((r) => fixtures.some((o) => overlaps(r, o)));
       // No room beside the marker (a chain running sideways): stand under or over it.
-      if (!rect && c.kind === 'label' && !c.oneSide && !c.line) {
-        for (const y of [c.y + c.r + 7, c.y - c.r - 7 - h]) {
-          const r = { x: Math.max(6, Math.min(size.w - 6 - w, c.x - w / 2)), y, w, h, side: 0, lead: null, dy: 0 };
-          if (y < TOP || y + h > size.h - 4) continue;
-          if (!grid.hits(r)) { rect = r; break; }
-        }
+      if (!rect && (c.kind === 'label' || c.kind === 'note') && !c.oneSide && !c.line) {
+        const r = { x: Math.max(6, Math.min(size.w - 6 - w, c.x - w / 2)), y: c.y + c.r + 7, w, h, side: 0, lead: null, dy: 0 };
+        rect = r.y >= TOP && r.y + h <= size.h - 4 && !grid.hits(r) ? r : over();
       }
       if (!rect) { if (c.alt) placeLabel(c.alt); return; }
       grid.add(rect);
@@ -481,10 +501,22 @@ export function createLabels(root) {
     }
     for (const c of cands) if (!c.columns && (c.priority >= 95 || c.id === 'idea')) placeLabel(c);
     for (const v of verbList) if (v.strong) placeVerb(v);
-    placeColumn(-1);
-    placeColumn(1);
-    for (const c of cands) if (!c.columns && c.priority < 95 && c.id !== 'idea') placeLabel(c);
+    // Where one side has no room for all options, scenarios or the answer, the other side names them.
+    let left = fill(-1), right = fill(1);
+    const cross = (from, placed) => {
+      const there = new Set(placed.map((p) => p.item.c));
+      const over = cands.filter((c) => c.must && c.columns?.[-from] && c.side === from && !there.has(c));
+      for (const c of over) c.side = -from;
+      return over.length > 0;
+    };
+    if (cross(-1, left)) right = fill(1);
+    else if (cross(1, right)) left = fill(-1);
+    placeColumn(-1, left);
+    placeColumn(1, right);
+    for (const c of cands) if (!c.columns && !c.root && c.priority < 95 && c.id !== 'idea') placeLabel(c);
     for (const v of verbList) if (!v.strong) placeVerb(v);
+    // An item without a name on the map right now keeps its count, or its one word, beside the marker.
+    for (const c of cands) if (c.root && !shown.has(c.root) && !shown.has('card:' + c.root)) placeLabel(c);
 
     for (const [key, el] of pool) {
       if (shown.has(key)) continue;
@@ -495,7 +527,6 @@ export function createLabels(root) {
     api.moving = moving.on;
     leaders.setAttribute('d', d);
     faint.setAttribute('d', dFaint);
-    brackets.setAttribute('d', bracketD);
     lastShown = shown;
 
     for (const [key, el] of verbs) {
@@ -508,7 +539,9 @@ export function createLabels(root) {
     if (rulerSpec && rulerSpec.ticks.length) {
       const ys = rulerSpec.ticks.map((t) => t.y);
       const y0 = Math.min(...ys), y1 = Math.max(...ys);
-      rule.style.transform = `translate3d(${rulerSpec.x}px,${y0.toFixed(1)}px,0)`;
+      // On a slim map the words stand on the line itself, stage names turned to run along it.
+      const slim = rulerSpec.inline, line = rulerSpec.x + slim / 2;
+      rule.style.transform = `translate3d(${line}px,${y0.toFixed(1)}px,0)`;
       rule.style.height = `${Math.max(0, y1 - y0)}px`;
       rule.style.display = '';
       for (const t of rulerSpec.ticks) {
@@ -522,12 +555,21 @@ export function createLabels(root) {
         }
         const cls = 'gx-tick' + (t.label ? '' : ' minor');
         if (e.tick.className !== cls) e.tick.className = cls;
-        if (e.label.textContent !== (t.label || '')) e.label.textContent = t.label || '';
-        e.tick.style.transform = `translate3d(${rulerSpec.x}px,${t.y.toFixed(1)}px,0)`;
-        e.label.style.transform = `translate3d(${rulerSpec.x + 16}px,${(t.y - 6).toFixed(1)}px,0)`;
+        const upright = !!t.upright;
+        if (e.label.textContent !== (t.label || '') || e.upright !== upright) {
+          e.label.textContent = t.label || '';
+          e.label.classList.toggle('upright', upright);
+          e.upright = upright;
+        }
+        e.tick.style.transform = `translate3d(${line}px,${t.y.toFixed(1)}px,0)`;
+        const half = upright ? t.label.length * 3.8 + 5 : 6;
+        const y = slim ? Math.max(TOP + 4, Math.min(size.h - legendBox.h - 2 * half, t.y - half)) : t.y - half;
+        e.label.style.transform = slim
+          ? `translate3d(${line}px,${y.toFixed(1)}px,0) translateX(-50%)`
+          : `translate3d(${line + 16}px,${y.toFixed(1)}px,0)`;
         const inView = t.y > -10 && t.y < size.h + 10;
-        e.tick.style.display = inView ? '' : 'none';
-        e.label.style.display = inView && t.y > TOP + 8 && (t.y < size.h - legendBox.h + 4 || rulerSpec.x > legendBox.w) ? '' : 'none';
+        e.tick.style.display = inView && !(slim && t.label) ? '' : 'none';
+        e.label.style.display = inView && t.y > TOP + (slim ? -half : 8) && (t.y < size.h - legendBox.h + 4 || rulerSpec.x > legendBox.w) ? '' : 'none';
         tShown.add(t.key);
       }
     } else rule.style.display = 'none';
@@ -543,7 +585,7 @@ export function createLabels(root) {
   }
 
   const api = {
-    layer, render, drop,
+    layer, render, drop, setLegend,
     moving: false, // names are still gliding to their place: the map draws another frame
     keys: () => pool.keys(),
     count: (kind) => {

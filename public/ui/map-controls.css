@@ -1,4 +1,4 @@
-/* Map zoom control (− / four stops / + / level name / Fit), top left of the map. */
+/* Map zoom control (− / four reading levels / + / Fit), top left of the map. */
 
 .zoom-ctl {
   position: absolute; top: 16px; left: 20px; z-index: 9;
@@ -6,7 +6,7 @@
   display: inline-flex; flex-direction: row; align-items: center; gap: 2px;
   background: var(--surface, #171411);
   border: 1px solid var(--border, #2E2822); border-radius: var(--radius-md, 8px);
-  font: 500 12px/1 var(--mono, 'DM Mono', ui-monospace, monospace); letter-spacing: .02em;
+  font: 500 12px/1 var(--mono, 'DM Mono', ui-monospace, monospace); letter-spacing: .015em;
   color: var(--dim, #9C9385);
   white-space: nowrap;
   user-select: none; -webkit-user-select: none;
@@ -14,22 +14,13 @@
 .zoom-ctl[hidden] { display: none; }
 
 .zc-btn {
-  width: 28px; height: 28px; display: grid; place-items: center; padding: 0; flex: none;
+  position: relative; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; flex: none;
   border: 1px solid transparent; border-radius: 6px;
   background: none; cursor: pointer; color: var(--soft, #D2CABB);
   font: 500 15px/1 var(--mono, 'DM Mono', ui-monospace, monospace);
   transition: background-color .15s, border-color .15s, color .15s;
 }
 .zc-btn:hover { background: var(--surface-3, #2A251F); border-color: var(--border-strong, #413930); color: var(--ink, #F1EADD); }
-.zc-btn:disabled { opacity: .35; cursor: default; }
-
-.zc-level-label {
-  min-width: 78px; text-align: center; padding: 0 6px;
-  font: 500 12px/1 var(--mono, 'DM Mono', ui-monospace, monospace);
-  color: var(--ink, #F1EADD);
-  border-left: 1px solid var(--border, #2E2822);
-  margin-left: 2px;
-}
 
 .zc-fit {
   width: auto; height: 28px; padding: 0 9px; margin-left: 0;
@@ -38,33 +29,68 @@
 }
 .zc-fit:hover { border-left-color: var(--border-strong, #413930); }
 
-.zc-track { position: relative; width: 104px; height: 28px; margin: 0 2px; cursor: pointer; border-radius: 6px; flex: none; }
+/* the levels by name, in the shape of the Graph / Helix switch */
+.zc-track { position: relative; display: flex; gap: 2px; border-radius: 6px; flex: none; }
 .zc-track:focus { outline: none; }
 .zc-track:focus-visible { box-shadow: 0 0 0 2px rgba(241, 234, 221, 0.22); }
-.zc-track::before { content: ''; position: absolute; left: 6px; right: 6px; top: 50%; height: 1px; background: var(--border-strong, #413930); }
-.zc-stop { position: absolute; top: 0; width: 20px; height: 28px; transform: translateX(-50%); }
-.zc-stop::before {
-  content: ''; position: absolute; left: 50%; top: 50%; width: 1px; height: 9px; margin-top: -4.5px;
-  background: var(--dim, #9C9385); transition: height .2s, margin .2s, background-color .2s;
+.zc-stop {
+  position: relative; height: 28px; padding: 0 10px; display: flex; align-items: center; border-radius: 6px; cursor: pointer;
+  transition: background-color .15s, color .15s;
 }
-.zc-stop:hover::before { background: var(--soft, #D2CABB); }
-.zc-stop.is-current::before { height: 14px; margin-top: -7px; background: var(--ink, #F1EADD); }
-.zc-name {
-  position: absolute; left: 50%; top: calc(100% + 7px); transform: translateX(-50%); white-space: nowrap; pointer-events: none;
-  padding: 4px 8px; border-radius: 6px;
-  background: rgba(20, 17, 14, 0.96); border: 1px solid var(--border-strong, #413930);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
-  opacity: 0; color: var(--ink, #F1EADD); transition: opacity .15s;
-}
-.zc-stop:hover .zc-name { opacity: 1; }
-.zc-thumb {
-  position: absolute; top: 50%; left: 0; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%;
-  background: var(--ink, #F1EADD); pointer-events: none; will-change: transform;
-}
+.zc-stop:hover { color: var(--soft, #D2CABB); }
+.zc-stop.is-current { background: var(--surface-3, #2A251F); color: var(--ink, #F1EADD); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+.zc-level-label { display: none; }
 
-@media (max-width: 1120px) { .zc-level-label { display: none; } }
+/* the same levels as marks on a line, where the names would not fit: a dot on the current one */
+@media (max-width: 1239px) {
+  .zc-track { gap: 0; }
+  .zc-track::before { content: ''; position: absolute; left: 13px; right: 13px; top: 50%; height: 1px; background: var(--border-strong, #413930); }
+  .zc-stop { width: 28px; padding: 0; }
+  .zc-stop.is-current { background: none; box-shadow: none; }
+  .zc-stop::before {
+    content: ''; position: absolute; left: 50%; top: 50%; width: 1px; height: 9px; transform: translate(-50%, -50%);
+    background: var(--dim, #9C9385); transition: background-color .15s;
+  }
+  .zc-stop:hover::before { background: var(--ink, #F1EADD); }
+  .zc-stop.is-current::before { width: 9px; border-radius: 50%; background: var(--ink, #F1EADD); }
+  .zc-name {
+    position: absolute; left: 50%; top: calc(100% + 7px); transform: translateX(-50%); pointer-events: none;
+    padding: 6px 8px; border-radius: 6px;
+    background: rgba(20, 17, 14, 0.96); border: 1px solid var(--border-strong, #413930);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    opacity: 0; color: var(--ink, #F1EADD); transition: opacity .15s;
+  }
+  .zc-stop:hover .zc-name { opacity: 1; }
+  .zc-level-label {
+    display: block; min-width: 78px; text-align: center; padding: 0 6px; margin-left: 2px;
+    color: var(--ink, #F1EADD); border-left: 1px solid var(--border, #2E2822);
+  }
+}
 @media (max-width: 860px) { .zoom-ctl { top: 10px; left: 12px; } }
-@media (max-width: 520px) { .zc-track { display: none; } }
+@media (max-width: 520px) { .zc-track, .zc-level-label { display: none; } }
+
+/* Fingers get 44 px to hit; the buttons keep their size and only stand a little further apart. */
+@media (pointer: coarse) {
+  .zc-btn::after, .zc-stop::after, .view-switch button::after, .outline-toggle::after, .pause::after {
+    content: ''; position: absolute; inset: -8px 0;
+  }
+  .outline-toggle, .pause, .view-switch button { position: relative; }
+  .outline-toggle::after, .pause::after { inset: -4px; }
+}
+@media (pointer: coarse) and (min-width: 350px) {
+  .zc-btn:not(.zc-fit), .view-switch button { min-width: 44px; justify-content: center; }
+}
+@media (hover: none) { .zc-stop:hover .zc-name { opacity: 0; } }
+
 @media (prefers-reduced-motion: reduce) {
-  .zc-btn, .zc-stop::before, .zc-name { transition: none; }
+  .zc-btn, .zc-stop, .zc-stop::before, .zc-name { transition: none; }
+}
+/* Windows contrast themes paint over background colours: say the current choice with the system's own. */
+@media (forced-colors: active) {
+  .zc-stop.is-current, .view-switch button[aria-checked="true"], .outline-toggle[aria-pressed="true"], .pause[aria-pressed="true"] {
+    forced-color-adjust: none; background: Highlight; color: HighlightText;
+  }
+  .zc-stop::before, .zc-track::before { background: CanvasText; }
+  .zc-stop.is-current::before { background: Highlight; }
+  .zc-track:focus-visible { outline: 2px solid Highlight; }
 }
