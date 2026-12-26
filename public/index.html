@@ -37,7 +37,7 @@
     asked = $('composer-input').value.trim();
     if (asked) say('Starting…', true);
   }
-  function failed(ev) { if (/\/app\.js$/.test(ev.target.src)) say('This page did not load completely. Reload it to try again.', false); }
+  function failed(ev) { if (/\/app[-\w]*\.js$/.test(ev.target.src)) say('This page did not load completely. Reload it to try again.', false); }
   ['submit', 'click', 'keydown'].forEach(function (type) { document.addEventListener(type, take); });
   document.addEventListener('error', failed, true);
   window.ftEarly = function () {

@@ -61,7 +61,9 @@ async function visitor(address = url, { init, ...options } = {}) {
 const steps = {
   async early() {
     const v = await visitor(null);
-    await v.page.route('**/app.js', async (r) => { await new Promise((ok) => setTimeout(ok, 1200)); await r.continue(); });
+    let files = 0;
+    v.page.on('request', () => { files++; });
+    await v.page.route(/\/app[-\w]*\.js$/, async (r) => { await new Promise((ok) => setTimeout(ok, 1200)); await r.continue(); });
     await v.go(url);
     await v.page.getByRole('heading', { level: 1 }).waitFor({ timeout: 1000 });
     check('early: the start page is there before the app', await v.id('starter-prompt').count() === 3 && !await v.page.evaluate(() => !!window.__fs));
@@ -70,6 +72,7 @@ const steps = {
     check('early: a question is taken before the app is there', /Starting/.test(await v.id('agents-line').textContent()));
     await v.shot('early');
     await v.nodes(3);
+    check(`early: the public build asks for few files (${files})`, files < 20);
     check('early: and answered without a reload or a trace in the address', await v.page.evaluate(() => window.__same) && !/library/.test(v.page.url())
       && (await v.id('idea').textContent()).includes(QUESTION) && await v.id('composer-input').inputValue() === '');
     return v;

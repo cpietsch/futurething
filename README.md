@@ -155,7 +155,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 
 ## Deploy to Vercel
 
-Import this GitHub repository in Vercel (zero config — `vercel.json` builds static assets into `dist/` and deploys `api/health.js` + streaming `api/run.js`).
+Import this GitHub repository in Vercel (zero config — `vercel.json` runs `scripts/build.mjs`, which joins the scripts and stylesheets into a few files in `dist/` with esbuild, and deploys `api/health.js` + streaming `api/run.js`).
 
 In Vercel **Settings → Environment Variables**, set:
 

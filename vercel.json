@@ -10,7 +10,7 @@
   },
   "headers": [
     {
-      "source": "/fonts/(.*)",
+      "source": "/(fonts|assets)/(.*)",
       "headers": [
         {
           "key": "cache-control",
