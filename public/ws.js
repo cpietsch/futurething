@@ -46,8 +46,10 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
   let sseSeq = 0;
   const streams = new Set(); // requests being answered: { run, frame, asks, since, ctl, work, news }
   let tabs = null;      // the other tabs with this map, or null where they cannot be reached
+  let meeting = false;  // they were asked for the map as it is now, and nothing goes out before they answer
   let behind = false;   // they have a map this tab could not show yet
   let version = null;   // of the kept map, as this tab last read or wrote it
+  let full = false;     // the last change could not be kept: the kept map is older than the one here
   let offline = false;
   let offlineTimer = null;
   let saveTimer = null;
@@ -119,8 +121,10 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
   function save() {
     clearTimeout(saveTimer);
     saveTimer = null;
-    version = shortId('v');
-    const ok = saveMap(sseSession, { ...currentMap(), ...(tabs ? { version } : {}) });
+    const next = tabs ? shortId('v') : undefined;
+    const ok = saveMap(sseSession, { ...currentMap(), ...(next && { version: next }) });
+    full = !ok;
+    version = ok ? next : loadMap(sseSession)?.version;
     // The address names a map only once this browser has it: else a reload would ask for one that never was.
     if (ok) writeSessionToUrl(sseSession); else unkept();
   }
@@ -152,12 +156,12 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
     sseYou = { kind: 'person', id: pid, name };
 
     tellCut(open(saved)); // the page was left or reloaded in the middle of it
-    meetTabs();
+    meetTabs(!!saved && !how);
     onState('open');
     if (how) onArrival(how);
     if (saved && !id) unkept();
 
-    while (queue.length) sendSse(queue.shift());
+    if (!meeting) met();
   }
 
   /** Show a kept map, or an empty one; or, while others are at work on it, the map as it is in another tab. */
@@ -188,27 +192,37 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
 
   /** The kept map went on without this page (a tab that cannot talk, or one that is closed by now): show it as it is now. */
   function follow() {
-    if (mode !== 'sse' || closed || streams.size) return;
-    const map = loadMap(sseSession);
-    if (map) open(map);
+    const map = mode === 'sse' && !closed && !streams.size && loadMap(sseSession);
+    return map ? open(map) : [];
   }
 
   const busy = (agent) => [...streams].some((s) => s.work.isBusy(agent)) || !!tabs?.isBusy(agent);
-  function meetTabs() {
+  /** @param {boolean} known  other tabs may have this map: it is not new */
+  function meetTabs(known) {
     tabs = joinTabs(sseSession, {
       show, busy, stop, give: currentMap,
-      alone() { if (loadMap(sseSession)?.version !== version) follow(); },
+      alone() { if (!saveTimer && loadMap(sseSession)?.version !== version) tellCut(follow()); }, // waiting to be kept: this one is newer
       running: () => [...streams].map(({ run, work }) => ({ run, msgs: work.open })),
       take(map, running) {
-        if (streams.size) { behind = true; return false; } // it would take away what is just arriving here
+        if (streams.size) { add(map); behind = true; return false; } // it would take away what is just arriving here
         const cut = unfinishedDraft(open(map, true));
         if (cut && !running.some((m) => m.t === S2C.round && m.round === cut.round)) tellCut(map.messages);
         scheduleSave();
         return true;
       },
     });
-    tabs?.ask();
+    meeting = known && !!tabs;
+    if (meeting) tabs.ask().then(met);
   }
+  /** Of a map from another tab only what is not here at all: nothing is ever deleted, so this tab has missed it. */
+  function add(map) {
+    const here = currentMap(), missed = (list, known) => list.filter((x) => x.state !== 'streaming' && !known.some((y) => y.id === x.id)); // a line still being written comes whole later
+    const changes = Object.fromEntries(['nodes', 'edges', 'branches'].map((k) => [k, missed(map.snapshot[k], here.snapshot[k]).map((item) => ({ id: item.id, item }))]));
+    show({ t: S2C.ops, batch: [{ opId: shortId('op'), actor: sseYou, branch: 'main', at: nowIso(), changes }] });
+    for (const message of missed(map.messages, here.messages)) show({ t: S2C.message, message });
+  }
+  /** This tab has the map as it is now: what was sent meanwhile goes out with it. */
+  function met() { meeting = false; while (queue.length) sendSse(queue.shift()); }
 
   /** Something that happened on the map, from a request of this tab or of another one. */
   function show(msg) {
@@ -297,11 +311,12 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
 
   async function sendSse(frame) {
     if (frame.t === C2S.presence) return;
-    // Pause is a mark on the map, which this browser keeps: nothing to ask the server, only what is on its way must stop.
-    if (frame.t === C2S.pause || frame.t === C2S.resume) {
-      const paused = frame.t === C2S.pause;
-      if (paused) { stop('agents'); tabs?.stop('agents'); }
-      pass({ t: S2C.ops, batch: [{ opId: shortId('op'), actor: sseYou, branch: 'main', at: nowIso(), changes: { settings: { fields: { paused: [!paused, paused] }, lists: {} } } }] });
+    // Settings and Pause are marks on the map, which this browser keeps: nothing to ask the server, only what is on its way must stop.
+    if ([C2S.settings, C2S.pause, C2S.resume].includes(frame.t)) {
+      const patch = frame.patch || { paused: frame.t === C2S.pause };
+      if (patch.paused) { stop('agents'); tabs?.stop('agents'); }
+      const fields = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, [undefined, v]])); // a person's change counts, whatever was there
+      pass({ t: S2C.ops, batch: [{ opId: shortId('op'), actor: sseYou, branch: 'main', at: nowIso(), changes: { settings: { fields, lists: {} } } }] });
       return;
     }
     const asks = frame.t === C2S.send && !onOneLink(frame);
@@ -363,7 +378,7 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
   function send(obj) {
     if (mode === 'ws') {
       if (welcomed && sock.readyState === WebSocket.OPEN) rawWs(obj); else queue.push(obj);
-    } else if (mode === 'sse') {
+    } else if (mode === 'sse' && !meeting) {
       sendSse(obj);
     } else {
       queue.push(obj);
@@ -397,7 +412,7 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
   window.addEventListener('online', lookAgain);
   // A map without a version comes from a tab that cannot talk to this one.
   window.addEventListener('storage', (ev) => { if (ev.key === `ft-session:${sseSession}` && !loadMap(sseSession)?.version) follow(); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !streams.size) tabs?.ask(); }); // a phone puts hidden tabs to sleep
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !streams.size && !meeting) tabs?.ask(); }); // a phone puts hidden tabs to sleep
   // Leaving the page must not lose the last lines that arrived, nor leave the other tabs waiting for more.
   window.addEventListener('pagehide', () => {
     for (const s of [...streams]) { s.ctl.abort(); finish(s, {}); }
@@ -405,7 +420,7 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
     tabs?.close();
     tabs = null;
   });
-  window.addEventListener('pageshow', (ev) => { if (ev.persisted && mode === 'sse') { follow(); meetTabs(); } });
+  window.addEventListener('pageshow', (ev) => { if (ev.persisted && mode === 'sse') { const v = loadMap(sseSession)?.version; if (v !== version || (!v && !full)) tellCut(follow()); meetTabs(true); } });
 
   return { send, rehello, close, get transport() { return mode; } };
 }

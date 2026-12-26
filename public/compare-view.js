@@ -112,7 +112,7 @@ export function createCompareView(mapEl, o) {
             h('ol', {}, rewritten.length ? rewritten.map((it) => card(it, c.pairs, true)) : h('li', { class: 'mono dim' }, c.state === 'ready' ? 'No new claims.' : 'Waiting for the first new claim…'))) : null,
           group('review', groups.review, settled),
           held(groups.holds, settled)));
-      renderFoot(b, settled);
+      renderFoot(b, c.state === 'ready'); // on Vercel a claim written later would not know of the choice
     });
     body.scrollTop = scrollTop;
     if (cursor && document.activeElement?.dataset.for) document.activeElement.setSelectionRange(...cursor);

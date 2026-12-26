@@ -108,6 +108,37 @@ test('a tab with the same map is left as it is, and one alone finds out', async 
   assert.notEqual(digest(a.give()), digest({ ...a.give(), messages: [] }));
 });
 
+test('two tabs that both ask do not confirm each other: only one that knows answers', async (t) => {
+  const b = tab(t, ['question']), c = tab(t, ['question']), a = tab(t, ['question', 'newer']); // a hears them last
+  b.tabs.ask(); c.tabs.ask();
+  await wait(30);
+  assert.deepEqual([b.lines, c.lines], [['question', 'newer'], ['question', 'newer']]);
+});
+
+test('an answer that comes late still counts, with what happened since', async (t) => {
+  const b = tab(t, ['question']);
+  const asked = b.tabs.ask();
+  await asked; // nobody in time: it goes on by itself
+  assert.equal(b.left, 1);
+  b.tabs.tell(line('mine'));
+  b.lines.push('mine');
+  const late = new BroadcastChannel('ft-map:s_test');
+  t.after(() => late.close());
+  late.postMessage({ kind: 'map', from: 't_slow', to: b.tabs.id, map: { snapshot: map([]), messages: [{ id: 'question', text: 'question' }, { id: 'missed', text: 'missed' }] }, at: [] });
+  await wait(30);
+  assert.deepEqual(b.lines, ['question', 'missed', 'mine']);
+});
+
+test('an agent at work in two tabs is at rest once both are done', async (t) => {
+  const a = tab(t), b = tab(t);
+  a.tabs.tell({ t: 'agent', agent: 'systems', state: 'writing' }, 'r1');
+  await wait(20);
+  assert.ok(b.tabs.isBusy('systems'));
+  a.tabs.end('r1'); // stopped, but it did not say idle: b had the same agent at work
+  await wait(20);
+  assert.deepEqual([b.lines, b.tabs.isBusy('systems')], [['systems writing', 'systems idle'], false]);
+});
+
 test('a tab that goes silent leaves nothing at work in the others', async (t) => {
   const a = tab(t), b = tab(t);
   mock.timers.enable({ apis: ['setTimeout'] });

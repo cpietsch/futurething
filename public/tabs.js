@@ -6,6 +6,7 @@ import { openWork } from './settle.js';
 
 const SILENCE_MS = 40000; // longer than a tab waits for the server (ws.js), so that it can say itself that it was cut off
 const ANSWER_MS = 500;
+const LATE_MS = 10000;
 
 /** Two tabs with equal digests show the same map. */
 export const digest = ({ snapshot: s, messages }) => [
@@ -30,15 +31,17 @@ export function joinTabs(session, o) {
   const id = shortId('t');
   const channel = new BroadcastChannel(`ft-map:${session}`);
   const runs = new Map(); // what other tabs have at work: run -> { from, work, timer }
-  let asking = null;      // since this tab asked for the map: { timer, heard: what was said meanwhile, here too }
+  let asking = null;      // since this tab asked for the map: { timer, met, late, heard: what was said meanwhile, here too }
   const say = (kind, more) => channel.postMessage({ kind, from: id, ...more });
 
   function forget(run) { clearTimeout(runs.get(run)?.timer); runs.delete(run); }
+  /** What it left open ends here: all of it after a crash, else only an agent that was at work in two tabs. */
+  function over(run) { const r = runs.get(run); forget(run); r?.work.close(o.busy).forEach(o.show); }
   /** A tab that crashed or sleeps says nothing more: then what it had at work is over here. */
   function follow(run, from) {
     const r = runs.get(run) || { from, work: openWork() };
     clearTimeout(r.timer);
-    r.timer = setTimeout(() => { runs.delete(run); r.work.close(o.busy).forEach(o.show); }, SILENCE_MS);
+    r.timer = setTimeout(over, SILENCE_MS, run);
     runs.set(run, r);
     return r;
   }
@@ -50,32 +53,41 @@ export function joinTabs(session, o) {
   const on = {
     news(d) { asking?.heard.push(d); hear(d); },
     alive(d) { follow(d.run, d.from); },
-    end(d) { asking?.heard.push(d); forget(d.run); },
+    end(d) { asking?.heard.push(d); over(d.run); },
     stop(d) { o.stop(d.what, d.since); },
     hello(d) {
+      if (asking && !asking.late) return; // this tab does not know yet itself
       const map = o.give(), at = [...o.running().map((r) => ({ ...r, from: id })), ...[...runs].map(([run, r]) => ({ run, from: r.from, msgs: r.work.open }))];
       const same = at.every((r) => r.from === d.from || d.runs.includes(r.run)) && digest(map) === d.digest;
       if (same) say('same', { to: d.from }); else say('map', { to: d.from, map, at });
     },
-    same(d) { if (d.to === id) answered(); },
+    same(d) { if (d.to === id) answered()?.met(); },
     map(d) {
       if (d.to !== id || !asking) return; // the first answer counts
-      const { heard } = answered(), at = d.at.filter((r) => r.from !== id);
+      const { heard, met } = answered(), at = d.at.filter((r) => r.from !== id);
+      met();
       if (!o.take(d.map, at.flatMap((r) => r.msgs))) return;
       for (const { run, from, msgs } of at) { follow(run, from); for (const msg of msgs) hear({ run, from, msg }); }
-      for (const n of heard) if (n.from !== d.from) { if (n.kind === 'news') hear(n); else forget(n.run); } // it may not have reached the tab that answered
+      for (const n of heard) if (n.from !== d.from) { if (n.kind === 'news') hear(n); else over(n.run); } // it may not have reached the tab that answered
     },
   };
+  /** Then this tab goes on by itself. But one that is only slow may still answer, and it can know more. */
+  function alone() {
+    Object.assign(asking, { late: true, timer: setTimeout(answered, LATE_MS) });
+    asking.met();
+    o.alone();
+  }
   function answered() { const was = asking; clearTimeout(was?.timer); asking = null; return was; }
   channel.onmessage = ({ data }) => on[data.kind]?.(data);
 
   return {
     id,
-    /** Is the map here still the one the others have? */
+    /** Is the map here still the one the others have? Resolves when it is, or nobody has answered. */
     ask() {
       answered();
-      asking = { heard: [], timer: setTimeout(() => { asking = null; o.alone(); }, ANSWER_MS) };
+      const met = new Promise((ok) => { asking = { heard: [], met: ok, timer: setTimeout(alone, ANSWER_MS) }; });
       say('hello', { digest: digest(o.give()), runs: [...runs.keys()] });
+      return met;
     },
     /** @param {string} [run]  the request it belongs to */
     tell(msg, run) { say('news', { msg, run }); asking?.heard.push({ kind: 'news', from: id, msg }); },

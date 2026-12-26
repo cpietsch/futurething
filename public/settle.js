@@ -2,17 +2,20 @@
 // the time limit, a reload): chat lines still being written, agents at work, a round, a Compare. The
 // server closes them itself where it can. On Vercel nobody is left to do it, so the browser does, in
 // the server's own words: nothing may look busy when nothing is running.
-import { S2C, nowIso, shortId } from '/shared/protocol.js';
+import { S2C, nowIso } from '/shared/protocol.js';
 
 const BUSY = new Set(['thinking', 'writing']);
 const RUNNING = new Set(['started', 'closing']);
 const ended = (m) => ({ ...m, state: 'cancelled', text: m.text || 'Stopped.' });
 
+/** The id of the line with this choice: the same in every tab, and gone when the Compare goes on after all. */
+export const stoppedOffer = (branch) => `m_stopped_${branch}`;
+
 /** The choice a cut-off Compare still owes: it stands with what was rewritten so far. */
 function keepOffer(branch, round, anchor) {
   const keep = (label, which) => ({ kind: 'keep', label, params: { branch, keep: which } });
   return {
-    id: shortId('m'), role: 'orchestrator', author: { kind: 'agent', id: 'orchestrator', name: 'FutureThing' }, state: 'done',
+    id: stoppedOffer(branch), role: 'orchestrator', author: { kind: 'agent', id: 'orchestrator', name: 'FutureThing' }, state: 'done',
     text: 'Stopped before every claim was rewritten. Both versions stay on the map until you choose.',
     actions: [keep('Keep both', 'both'), keep('Keep the original', 'original'), keep('Keep the change', 'variant')],
     contributions: [], at: nowIso(), ...(round === undefined ? {} : { round }), ...(anchor ? { anchor } : {}),

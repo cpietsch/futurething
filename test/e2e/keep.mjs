@@ -429,6 +429,54 @@ const steps = {
     return v;
   },
 
+  /** What a review of these tabs found: a full storage, one agent in both, what is picked before a question. */
+  async beyond() {
+    const v = await visitor(url, { init: () => { // sessionStorage and the rest of the page as they are; only maps are refused, once the test says so
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k, x) { if (window.name === 'full' && k.startsWith('ft-session:')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, x); };
+    } });
+    await v.open();
+    await v.id('method-decision').click();
+    await v.page.waitForURL(/\?s=/);
+    const other = await v.tab();
+    await other.id('method-research').click();
+    await v.until(() => window.__fs.store.state.settings.method === 'research', undefined, 4000).then(() => check('beyond: a method picked in one tab is picked in the other', true), () => check('beyond: a method picked in one tab is picked in the other', false));
+    await other.ask('Why do people stop using tool libraries?');
+    await other.nodes(5);
+    await other.finished();
+    await Promise.all([v.calm(), other.calm()]);
+    await v.page.waitForTimeout(400);
+    check('beyond: and the question is answered with it in both', alike(await v.content(), await other.content()) && await v.page.evaluate(() => [...window.__fs.store.state.nodes.values()].some((n) => n.type === 'hypothesis')));
+
+    await slowly(2, async () => {
+      const ids = await v.page.evaluate(() => [...window.__fs.store.state.nodes.values()].filter((n) => n.type === 'hypothesis').map((n) => n.id));
+      for (const [t, x] of [[v, ids[0]], [other, ids[1]]]) { await t.page.evaluate((i) => window.__fs.store.setSelection([i]), x); await t.id('ctl-expand').click(); }
+      await v.until(() => window.__fs.store.state.agents.systems?.state === 'writing');
+      await v.page.waitForTimeout(500);
+      await v.id('pause').click();
+      await v.page.waitForTimeout(700);
+      check('beyond: Pause ends one agent at work in both tabs', !(await v.busy()).length && !(await other.busy()).length, [...await v.busy(), ...await other.busy()].join());
+      await v.id('pause').click();
+    });
+    await other.page.close();
+
+    await v.page.evaluate(() => { window.name = 'full'; });
+    const kept = await v.page.evaluate(() => window.__fs.store.state.nodes.size);
+    await v.ask('What about tools that need a licence?');
+    await v.nodes(kept + 3);
+    await v.calm();
+    await v.line('This browser does not keep the map');
+    const before = await v.content();
+    await v.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); // as after a look at another tab
+    await v.page.waitForTimeout(900);
+    check('beyond: with a full storage a look at another tab takes nothing away', alike(before, await v.content()), `${before.length} -> ${(await v.content()).length}`);
+    await v.page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    await v.page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    await v.page.waitForTimeout(900);
+    check('beyond: nor does Back', alike(before, await v.content()), `${before.length} -> ${(await v.content()).length}`);
+    return v;
+  },
+
   /** A tap opens the card under the finger; the click the browser sends after it must not press what is there now. */
   async tap() {
     const v = await visitor(url, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });

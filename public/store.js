@@ -3,6 +3,7 @@
 import { DEFAULT_SETTINGS, familyOf } from '/shared/protocol.js';
 import { methodOf } from '/shared/methods/index.js';
 import { changed } from './changes.js';
+import { stoppedOffer } from './settle.js';
 
 const HIDDEN_STATUSES = new Set(['superseded', 'held']);
 
@@ -72,6 +73,7 @@ export function createStore() {
     // Whoever is still at work says so again; what ended meanwhile would look busy for ever.
     state.agents = {};
     for (const [n, r] of state.rounds) if (r.state === 'started' || r.state === 'closing') state.rounds.delete(n);
+    for (const [id, c] of state.compares) if (c.state !== 'ready') state.compares.delete(id); // the view then works it out from the map
     state.presence = (w.presence && w.presence.people) || w.presence || [];
     // Drop selections that point at nothing.
     state.selection = state.selection.filter((id) => state.nodes.has(id) || state.edges.has(id));
@@ -111,12 +113,10 @@ export function createStore() {
     return { gap: false };
   }
 
-  function getItem(kind, id) { return kind === 'edge' ? state.edges.get(id) : state.nodes.get(id); }
-  function setItem(kind, item) { (kind === 'edge' ? state.edges : state.nodes).set(item.id, item); }
   function kindOf(id) { return state.edges.has(id) ? 'edge' : state.nodes.has(id) ? 'node' : null; }
 
-  // The server attaches `effects` (full post-op copies of every touched record) to each envelope.
-  // Not in the protocol, but exact: prefer it, and fall back to re-deriving the op locally.
+  // The server attaches `effects` (full post-op copies of every touched record) to each envelope: the rules of
+  // an op are its business alone.
   function applyEffects(env) {
     const fx = env.effects;
     for (const n of fx.nodes || []) {
@@ -154,100 +154,7 @@ export function createStore() {
     if (settings) { state.settings = changed(state.settings, settings, byPerson); notify('settings'); }
   }
 
-  function applyOp(env) {
-    if (env.changes) return applyChanges(env);
-    if (env.effects && typeof env.effects === 'object') return applyEffects(env);
-    const op = env.op || {};
-    const actor = env.actor;
-    const at = env.at;
-    switch (op.type) {
-      case 'add_node': {
-        const n = withDefaults({ branch: env.branch || 'main', author: actor, prompt: env.prompt, ...op.node });
-        n._seq = env.seq;
-        state.nodes.set(n.id, n);
-        ensureBranch(n.branch);
-        if (n.id === 'idea') state.pendingIdea = null;
-        break;
-      }
-      case 'add_edge': {
-        const e = withDefaults({ assumptions: [], evidence: [], branch: env.branch || 'main', author: actor, prompt: env.prompt, ...op.edge });
-        e._seq = env.seq;
-        state.edges.set(e.id, e);
-        ensureBranch(e.branch);
-        break;
-      }
-      case 'update_node':
-      case 'update_edge': {
-        const kind = op.type === 'update_edge' ? 'edge' : 'node';
-        const cur = getItem(kind, op.id);
-        if (!cur) break;
-        const next = { ...cur, ...op.patch, version: (cur.version || 1) + 1 };
-        if (actor && actor.kind === 'person') next.protected = true;
-        setItem(kind, next);
-        break;
-      }
-      case 'object': {
-        const t = op.target || {};
-        const kind = t.kind || kindOf(t.id);
-        const cur = getItem(kind, t.id);
-        if (!cur) break;
-        const objection = { by: actor, at, ...op.objection };
-        const status = cur.status === 'superseded' || cur.status === 'held' ? cur.status : 'contested';
-        setItem(kind, { ...cur, status, objections: [...(cur.objections || []), objection] });
-        break;
-      }
-      case 'prefer': {
-        const cur = state.nodes.get(op.id);
-        if (!cur) break;
-        const prefs = (cur.prefs || []).filter((p) => p.by?.id !== actor?.id);
-        if (op.on) prefs.push({ by: actor, at });
-        state.nodes.set(cur.id, { ...cur, prefs });
-        break;
-      }
-      case 'move_band': {
-        const cur = state.nodes.get(op.id);
-        if (!cur) break;
-        state.nodes.set(cur.id, {
-          ...cur, band: op.band, bandReason: op.reason ?? cur.bandReason,
-          bandMoves: [...(cur.bandMoves || []), { by: actor, at, band: op.band, reason: op.reason }],
-        });
-        break;
-      }
-      case 'supersede': {
-        const kind = op.kind || kindOf(op.id);
-        const cur = getItem(kind, op.id);
-        if (!cur || cur.status === 'superseded') break;
-        setItem(kind, { ...cur, status: 'superseded', supersededBy: actor, replacedBy: op.by, prevStatus: cur.status });
-        break;
-      }
-      case 'restore': {
-        const kind = op.kind || kindOf(op.id);
-        const cur = getItem(kind, op.id);
-        if (!cur) break;
-        setItem(kind, { ...cur, status: cur.prevStatus || (cur.author?.kind === 'person' ? 'accepted' : 'proposed'), supersededBy: undefined, replacedBy: undefined });
-        break;
-      }
-      case 'set_settings':
-        state.settings = { ...state.settings, ...op.patch };
-        notify('settings');
-        break;
-      case 'branch': {
-        const b = op.branch || {};
-        state.branches.set(b.id, normBranch(b, state.branches.get(b.id)));
-        notify('branches');
-        break;
-      }
-      case 'resolve_branch': {
-        const id = typeof op.branch === 'string' ? op.branch : op.branch?.id;
-        const cur = state.branches.get(id) || { id };
-        state.branches.set(id, { ...cur, resolved: op.keep });
-        notify('branches');
-        break;
-      }
-      default:
-        console.warn('[store] unknown op', op.type);
-    }
-  }
+  function applyOp(env) { if (env.changes) applyChanges(env); else applyEffects(env); }
 
   // ---- messages -------------------------------------------------------------------------------
 
@@ -296,7 +203,8 @@ export function createStore() {
   function setRound(r) { state.rounds.set(r.round, { ...state.rounds.get(r.round), ...r }); notify('rounds'); }
   function setCompare(c) {
     const prev = state.compares.get(c.branch) || {};
-    state.compares.set(c.branch, { ...prev, ...c, regenerated: c.regenerated || prev.regenerated || [] });
+    if (!c.stopped) removeMessage(stoppedOffer(c.branch)); // the tab at work only slept, and goes on
+    state.compares.set(c.branch, { ...prev, ...c, stopped: c.stopped, regenerated: c.regenerated || prev.regenerated || [] });
     // Which claim was written for which is only in this message: keep it with the branch, for a reopened Compare.
     const b = state.branches.get(c.branch);
     if (b && c.pairs) state.branches.set(c.branch, { ...b, pairs: c.pairs });

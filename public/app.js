@@ -271,7 +271,7 @@ function settings(patch) {
     if (!phases.includes(store.state.settings.phase)) local.phase = phases[0];
   }
   store.setSettingsLocal(local); // optimistic; the server's set_settings op confirms
-  ws.send({ t: C2S.settings, patch });
+  ws.send({ t: C2S.settings, patch: local });
 }
 
 // ---- chat -------------------------------------------------------------------------------------------
@@ -562,9 +562,10 @@ let stoppedTimer = 0;
 let stoppedLine = null;
 function watchForStopped() {
   clearTimeout(stoppedTimer);
-  if (stoppedLine && !stoppedQuestion(store.state)) { store.removeMessage(stoppedLine); stoppedLine = null; } // asked again, perhaps in another tab
+  if (stoppedLine && [...store.state.rounds.values()].some((r) => r.state === 'started')) { store.removeMessage(stoppedLine); stoppedLine = null; } // asked again, perhaps in another tab
   stoppedTimer = setTimeout(() => { // a moment later: between two rounds nothing runs either
     const s = store.state, q = stoppedQuestion(s);
+    if (!q && s.messages.some((m) => m._local || m.state === 'streaming')) return; // too early to tell: it may be about something else
     const id = q && `stopped-${q.id}`;
     if (stoppedLine && stoppedLine !== id) store.removeMessage(stoppedLine);
     stoppedLine = id;
