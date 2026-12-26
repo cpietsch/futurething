@@ -267,5 +267,5 @@ export function writeSessionToUrl(id) {
   const u = new URL(location.href);
   if (u.searchParams.get('s') === id) return;
   u.searchParams.set('s', id);
-  history.replaceState(null, '', u);
+  history.replaceState(history.state, '', u);
 }

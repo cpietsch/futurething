@@ -267,6 +267,9 @@ export function createStore() {
   function setCompare(c) {
     const prev = state.compares.get(c.branch) || {};
     state.compares.set(c.branch, { ...prev, ...c, regenerated: c.regenerated || prev.regenerated || [] });
+    // Which claim was written for which is only in this message: keep it with the branch, for a reopened Compare.
+    const b = state.branches.get(c.branch);
+    if (b && c.pairs) state.branches.set(c.branch, { ...b, pairs: c.pairs });
     notify('compare');
   }
   function setMetrics(m) { state.metrics = { ...state.metrics, ...m }; notify('metrics'); }

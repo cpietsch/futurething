@@ -339,6 +339,69 @@ async function cardAction(page) {
   return { ...btn, routed, sent: res.sent.map((o) => o.t + ':' + (o.kind || o.op?.type)) };
 }
 
+/** Pick an item or a link in the Outline, the way a reader would: an item's links are folded until opened. */
+async function pickInOutline(page, id) {
+  if (!await page.locator('[data-testid=outline]').count()) await page.click('[data-testid=outline-toggle]');
+  await page.waitForSelector('[data-testid=outline] [data-testid=outline-item]');
+  const edge = page.locator(`[data-testid=outline-edge][data-id="${id}"]`);
+  if (!await edge.count()) return page.click(`[data-testid=outline-item][data-id="${id}"] [data-testid=outline-open]`);
+  if (!await edge.isVisible()) await page.locator('[data-testid=outline-item]', { has: edge }).locator('[data-testid=outline-links]').click();
+  await edge.locator('.verb').click();
+}
+
+/** The card and the panels: mistakes can be undone, the keyboard keeps its place, a phone's Back closes a panel. */
+async function panels(page, browser, branch) {
+  const has = (sel) => page.locator(sel).count().then((n) => n > 0);
+  const status = (id) => page.evaluate((id) => (window.__fs.store.item(id) || {}).status, id);
+  const until = (fn, arg, ms = 4000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true).catch(() => false);
+  const id = await page.evaluate(() => {
+    const s = window.__fs.store.state;
+    return [...s.nodes.values()].find((n) => n.branch === 'main' && n.type === 'consequence' && n.status === 'proposed')?.id;
+  });
+  if (!id) { warn('no claim to try the card on'); return; }
+
+  // Remove, Undo; Remove, and put it back from the Outline.
+  await page.evaluate((id) => window.__fs.store.setSelection([id]), id);
+  await page.click('[data-testid=ctl-more]');
+  await page.click('[data-testid=ctl-remove]');
+  if (!await until((id) => window.__fs.store.item(id).status === 'superseded', id)) fail('Remove from map did not remove the item');
+  await page.click('[data-testid=notice-action]');
+  if (!await until((id) => window.__fs.store.item(id).status !== 'superseded', id)) fail('Undo did not bring the item back');
+  await page.click('[data-testid=ctl-more]');
+  await page.click('[data-testid=ctl-remove]');
+  await until((id) => window.__fs.store.item(id).status === 'superseded', id);
+  await page.click('[data-testid=outline-toggle]');
+  await page.click(`[data-testid=outline-restore][data-key="restore:${id}"]`);
+  if (!await until((id) => window.__fs.store.item(id).status !== 'superseded', id)) fail(`Put back on the map did not restore the item (${await status(id)})`);
+
+  // The keyboard goes into the card and comes back to the row it left.
+  await page.focus(`[data-testid=outline-item][data-id="${id}"] [data-testid=outline-open]`);
+  await page.keyboard.press('Enter');
+  if (!await until(() => document.querySelector('[data-testid=inspector]').contains(document.activeElement))) fail('opening an item with the keyboard did not move the focus to its card');
+  await page.keyboard.press('Escape');
+  if (!await until((id) => document.activeElement?.dataset.key === id, id)) fail('closing the card did not bring the focus back to its row');
+  await page.keyboard.press('Escape');
+  if (await has('[data-testid=outline]')) fail('Escape did not close the Outline');
+
+  // On a phone: the comparison closed before a reload can be opened again, and Back closes a panel.
+  const phone = await browser.newContext({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+  const p = await phone.newPage();
+  p.on('pageerror', (e) => report.consoleErrors.push(`pageerror (phone): ${e.message}`));
+  await p.goto(page.url());
+  await p.waitForFunction(() => window.__fs?.store.state.nodes.size > 5 && window.__fs.graph, null, { timeout: 10000 });
+  await p.evaluate((b) => window.__fs.openCompare(b), branch);
+  await p.waitForSelector('[data-testid=compare-regenerated] [data-testid=compare-card]', { timeout: 4000 }).catch(() => fail('a comparison opened after a reload lost the claims written for the change'));
+  await p.goBack();
+  await p.waitForSelector('[data-testid=compare-view]', { state: 'detached', timeout: 4000 }).catch(() => fail('Back did not close Compare'));
+  if (!await p.evaluate(() => !!window.__fs)) fail('Back left the page');
+  // The actions of the card stay in view above the switch, however much there is to read.
+  await p.evaluate((id) => window.__fs.store.setSelection([id]), id);
+  await p.waitForSelector('[data-testid=inspector]:not([hidden])');
+  const fits = await p.evaluate(() => { const b = document.querySelector('[data-testid=ctl-object]').getBoundingClientRect(); return b.height > 0 && b.bottom <= document.querySelector('[data-testid=pane-switch]').getBoundingClientRect().top; });
+  if (!fits) fail('on a phone the actions of the card are out of view');
+  await phone.close();
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   step(`starting server (${report.mode})`);
@@ -427,8 +490,7 @@ async function main() {
     });
     if (link) {
       step(`bringing link ${link} into the chat`);
-      await page.click('[data-testid=outline-toggle]');
-      await page.click(`[data-testid=outline-edge][data-id="${link}"] .verb`);
+      await pickInOutline(page, link);
       await page.waitForSelector('[data-testid=chip]');
       const before = await page.locator('[data-testid=orchestrator-message], [data-testid=agent-line]').count();
       const onSelBefore = await page.locator('[data-testid=person-message].on-sel').count(); // the objection made earlier is one
@@ -473,10 +535,7 @@ async function main() {
     if (!target) throw new Error('nothing to compare: no contested link and no assumption on the map');
     report.compare.target = target;
     step(`selecting ${target.kind} ${target.id}`);
-    await page.click('[data-testid=outline-toggle]');
-    await page.waitForSelector('[data-testid=outline] [data-testid=outline-item]');
-    if (target.kind === 'node') await page.click(`[data-testid=outline-item][data-id="${target.id}"] > button`);
-    else await page.click(`[data-testid=outline-edge][data-id="${target.id}"] .verb`);
+    await pickInOutline(page, target.id);
     await page.waitForSelector('[data-testid=inspector]:not([hidden])');
     await sleep(400);
     await shot('inspector');
@@ -523,6 +582,9 @@ async function main() {
     const selAfter = await page.evaluate(() => window.__fs.store.state.selection);
     if (!selAfter.includes(target.id)) warn('selection changed while comparing');
     await shot('back-to-graph');
+
+    step('undo, put back, keyboard and phone');
+    await panels(page, browser, branch);
 
     // ---- people steer: Pause -----------------------------------------------------------------------
     step('pause and resume');

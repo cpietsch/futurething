@@ -230,6 +230,8 @@ export function attachControls(root, canvas, api) {
   canvas.addEventListener('blur', onBlur);
 
   return {
+    /** The keyboard comes back to the map, to the item it left it at. */
+    focusItem(id) { canvas.focus({ preventScroll: true }); if (id) api.setFocus(id); },
     get dragging() { return st.dragging || !!st.pinch; },
     get pendingHover() { return st.pendingHover; },
     flushHover() {

@@ -17,6 +17,7 @@ import { attachMapKeys } from './ui/map-keys.js';
 import { createWizard } from './ui/wizard.js';
 import { createGate } from './ui/gate.js';
 import { createNotice } from './ui/notice.js';
+import { linksToRestore } from './item.js';
 import { local as kept, session as tab } from './ui/storage.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -32,6 +33,7 @@ const params = new URLSearchParams(location.search);
 const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const narrowQuery = matchMedia('(max-width: 860px)');   // one pane at a time: Chat | Map
 const touchQuery = matchMedia('(pointer: coarse)');
+const besideQuery = matchMedia('(min-width: 1240px)');  // room for the card beside the outline
 
 const store = createStore();
 const marks = {};                 // first-minute marks in performance.now() ms, read by the e2e
@@ -101,7 +103,7 @@ function handle(msg) {
       break;
     case S2C.error:
       console.warn('[server]', msg.message);
-      giveBack(msg.clientId);
+      giveBack(msg.clientId, msg.message);
       store.upsertMessage({ id: `err-${msg.opId || msg.clientId || Date.now()}`, role: 'system', state: 'error', text: msg.message, contributions: [], _synthetic: true });
       break;
     default:
@@ -137,11 +139,13 @@ function action(kind, target, params = {}) {
   asked.set(id, { kind, target, params });
   if (asked.size > 20) asked.delete(asked.keys().next().value);
   ws.send({ t: C2S.action, kind, ...(target !== undefined ? { target } : {}), params, clientId: id });
+  return id;
 }
 
 /** The server refused this request (too many at once, a full map): put what was typed back. */
-function giveBack(id) {
+function giveBack(id, why) {
   if (!id) return;
+  inspector.refuse(id, why);
   const m = store.dropLocalMessage(id);
   if (m) { chat.restore(m.text); if (m.selection?.length && !store.state.selection.length) store.setSelection(m.selection); }
   const a = asked.get(id);
@@ -153,7 +157,7 @@ function giveBack(id) {
   // Never over something being typed there now: then it waits in the composer.
   if (compare.isOpen || inspector.typing) { chat.restore(a.params.text || a.params.replacement); return; }
   select([a.target]);
-  queueMicrotask(() => inspector.openForm(a.kind, a.params)); // after the card shows the item
+  queueMicrotask(() => inspector.openForm(a.kind, { ...a.params, why })); // after the card shows the item
 }
 
 function op(o) {
@@ -190,7 +194,8 @@ const chat = createChat($('.chat'), {
   onShowOnMap: (id) => { showPane('map'); graph?.frame(id); },
   onSelectItem: (id) => { showPane('map'); select([id]); },
   onSettings: settings,
-  onStartTour: () => wizard.open(0),
+  onStartTour: () => wizard.open(),
+  onOpenCompare: (branch) => reopenCompare(branch),
 });
 
 // ---- one pane at a time on a narrow screen ----------------------------------------------------------
@@ -198,99 +203,211 @@ const notice = createNotice($('.mode-hint'), { announce: (text) => chat.announce
 const paneSwitch = $('.pane-switch');
 const paneCount = $('.pane-count');
 function showPane(pane) {
+  if (pane === 'chat' && connectFrom) cancelConnect();
   appEl.dataset.pane = pane;
   for (const b of paneSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.pane === pane));
 }
 paneSwitch.addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) showPane(b.dataset.pane); });
 
-const wizard = createWizard({ onStep: (step) => { if (step.pane) showPane(step.pane); }, onClose: () => { if (!store.state.messages.length) showPane('chat'); } });
-$('.guide-btn')?.addEventListener('click', () => wizard.open(0));
+const wizard = createWizard({
+  hasMap: () => store.state.nodes.size > 0,
+  touch: () => touchQuery.matches,
+  premise: premiseSpot,
+  onStep: (step) => { if (step.pane) showPane(step.pane); },
+  onClose: () => { if (!store.state.messages.length) showPane('chat'); },
+});
+$('.guide-btn')?.addEventListener('click', () => wizard.open());
+
+/** The gold diamond nearest to the middle of the map, for the tour to point at. */
+function premiseSpot() {
+  const m = mapEl.getBoundingClientRect();
+  const off = (q) => Math.hypot(q.x - m.width / 2, q.y - m.height / 2);
+  const q = store.liveGraph().nodes.filter((n) => n.type === 'assumption').map((n) => inFreeArea(n.id)).filter(Boolean)
+    .sort((a, b) => off(a) - off(b))[0];
+  return q ? new DOMRect(m.left + q.x - 12, m.top + q.y - 12, 24, 24) : null;
+}
 
 // ---- map panels -------------------------------------------------------------------------------------
+let byKeyboard = false;    // the last thing used was a key: then the focus goes along, and comes back
+window.addEventListener('keydown', () => { byKeyboard = true; }, true);
+window.addEventListener('pointerdown', () => { byKeyboard = false; }, true);
+let cardOpener = null;
+let panelOpener = null;
+
 const inspector = createInspector(mapEl, {
-  store, action, op,
-  onClose: () => closeCard(),
+  store, action, op, canRestore,
+  onClose: () => { endConnect(); closeCard(); },
   onSelect: (id) => select([id]),
   onConnect: (id) => startConnect(id),
+  onRemove: removeItem,
+  onRestore: restoreItem,
+  onMoved: (id) => followSelection(id, 600),
   onShowInChat: (id) => inspectorShowInChat(id),
-  onFrame: (id) => graph?.frame(id),
+  onReadMessage: showMessage,
+  onFrame: (id) => { if (outline.isOpen) closeOutline(); graph?.frame(id); },
 });
 
 /** Close the card of the selected item. It stays picked for the next message, but nothing on the map steps back for it. */
 function closeCard() {
+  const id = inspector.id;
   inspectorDismissed = store.state.selection.join();
   inspector.hide();
   graph?.select(highlightIds());
+  if (!byKeyboard) return;
+  if (outline.isOpen) return outline.focusItem(id);
+  cardOpener?.focus({ preventScroll: true });
+  if (document.activeElement !== cardOpener || cardOpener.matches('canvas')) graph?.focusItem(store.item(id)?.from || id);
 }
 
 function inspectorShowInChat(id) {
   const m = store.messageFor(id);
-  if (!m) return notice.show('No chat message produced this item.');
-  store.setFocusMessage(m.id);
+  if (m) showMessage(m.id); else notice.show('No chat message produced this item.');
+}
+function showMessage(id) {
+  store.setFocusMessage(id);
   showPane('chat');
-  chat.scrollToMessage(m.id);
+  chat.scrollToMessage(id);
+}
+
+// ---- taking something off the map, and putting it back ------------------------------------------------
+function removeItem(id) {
+  const kind = store.kindOf(id);
+  op({ type: 'supersede', id, kind });
+  closeCard();
+  store.setSelection([]);
+  notice.show(kind === 'edge' ? 'Link removed from the map.' : 'Removed from the map.', { action: { label: 'Undo', run: () => { op({ type: 'restore', id, kind }); select([id]); } } });
+}
+
+/** Not what belongs to a change that was not kept, nor a link that has lost one of its ends. */
+function canRestore(id) {
+  const it = store.item(id);
+  if (it?.status !== 'superseded' || store.state.branches.get(it.branch)?.resolved === 'original') return false;
+  return !it.from || [it.from, it.to].every((end) => !['superseded', 'held'].includes(store.item(end)?.status));
+}
+function restoreItem(id) {
+  const kind = store.kindOf(id);
+  const links = kind === 'node' ? linksToRestore(id, [...store.state.edges.values()], store.item) : [];
+  op({ type: 'restore', id, kind });
+  for (const e of links) op({ type: 'restore', id: e, kind: 'edge' });
+  notice.show('Back on the map.', outline.isOpen ? { action: { label: 'Show', run: () => { closeOutline(); select([id]); graph?.frame(id); } } } : {});
 }
 
 const compare = createCompareView(mapEl, {
   store, action,
   onKeep: (branch, keep) => action('keep', undefined, { branch, keep }),
-  onClose: () => { closedCompares.add(compare.branch); compare.close(); syncPanels(); },
-  onSelect: (id) => store.setSelection([id]),
+  onClose: () => closeCompare(),
+  onSelect: (id) => {
+    const { branch } = compare;
+    closeCompare(); select([id]); graph?.frame(id);
+    notice.show('Selected on the map.', { ms: 12000, action: { label: 'Back to Compare', run: () => reopenCompare(branch) } });
+  },
 });
 
 function openCompare(branch) {
   outline.close();
+  if (!compare.isOpen) panelOpener = document.activeElement;
   compare.open(branch);
   if (askedCompare) { askedCompare = false; showPane('map'); }
   syncPanels();
 }
+/** The reader asks for a comparison closed earlier, or from before a reload. */
+function reopenCompare(branch) {
+  closedCompares.delete(branch);
+  openCompare(branch);
+  showPane('map');
+}
+function closeCompare() { closedCompares.add(compare.branch); compare.close(); leavePanel(); }
 
 const outline = createOutline(mapEl, {
-  store,
+  store, canRestore,
+  onRestore: restoreItem,
   onSelect: (id) => {
-    if (connectFrom) { if (id !== connectFrom) finishConnect(id); return; }
-    outline.close(); syncPanels(); select([id]); graph?.frame(id);
+    if (id === connectFrom) return;
+    if (!besideQuery.matches) { outline.close(); syncPanels(); }
+    if (connectFrom) return finishConnect(id);
+    select([id]); graph?.frame(id);
   },
-  onClose: () => { outline.close(); syncPanels(); },
+  onClose: () => closeOutline(),
 });
+function openOutline() { panelOpener = document.activeElement; outline.open(); syncPanels(); }
+function closeOutline() { outline.close(); leavePanel(); }
+
+function leavePanel() {
+  syncPanels();
+  if (byKeyboard) for (const el of [panelOpener, inspector.el, outlineBtn]) {
+    el?.focus?.({ preventScroll: true });
+    if (el && el !== document.body && document.activeElement === el) break;
+  }
+  panelOpener = null;
+}
 
 function syncPanels() {
-  appEl.classList.toggle('panel-open', compare.isOpen || outline.isOpen);
+  const open = compare.isOpen || outline.isOpen;
+  appEl.classList.toggle('panel-open', open);
+  appEl.dataset.panel = compare.isOpen ? 'compare' : outline.isOpen ? 'outline' : '';
   outlineBtn.setAttribute('aria-pressed', String(outline.isOpen));
   syncInsets();
+  syncHistory();
 }
+
+// On a narrow screen Outline and Compare look like pages: they take one entry in the history, so that
+// the phone's Back closes them instead of leaving the site.
+function syncHistory() {
+  const open = compare.isOpen || outline.isOpen;
+  if (open && narrowQuery.matches && !history.state?.panel) history.pushState({ panel: true }, '');
+  else if (!open && history.state?.panel) history.back();
+}
+window.addEventListener('popstate', () => { if (!history.state?.panel) closePanel(); });
+function closePanel() { if (compare.isOpen) closeCompare(); else if (outline.isOpen) closeOutline(); }
 
 // ---- selection & connect ----------------------------------------------------------------------------
 function select(ids) {
   inspectorDismissed = null;
   // Picking the item already selected (after Escape closed its card) brings the card back.
-  if (ids.join() === store.state.selection.join()) { const last = ids[ids.length - 1]; if (last) { inspector.show(last); graph?.select(highlightIds()); } return; }
-  store.setSelection(ids);
+  if (ids.join() !== store.state.selection.join()) store.setSelection(ids);
+  else if (ids.length) { inspector.show(ids.at(-1)); graph?.select(highlightIds()); }
+  if (byKeyboard) queueMicrotask(enterCard); // after the card shows the item
+}
+
+/** Opened from the keyboard: the card is the next thing to read, and to tab through. */
+function enterCard() {
+  if (inspector.el.hidden || inspector.el.contains(document.activeElement)) return;
+  cardOpener = document.activeElement;
+  inspector.el.focus({ preventScroll: true });
 }
 
 function startConnect(id) {
   connectFrom = id;
-  notice.show('Pick a second item, on the map or in the outline, to connect the two.', { hold: true, action: { label: 'Cancel', run: endConnect } });
+  if (narrowQuery.matches) closeCard(); // the map is free for the second tap
+  notice.show(touchQuery.matches ? 'Tap the item to connect it with.' : 'Pick a second item, on the map or in the outline, to connect the two.',
+    { hold: true, action: { label: 'Cancel', run: cancelConnect } });
 }
 function endConnect() { connectFrom = null; if (notice.held) notice.hide(); }
+function cancelConnect() {
+  const id = connectFrom;
+  endConnect();
+  select([id]);
+}
 
 function finishConnect(id) {
-  action('connect', [connectFrom, id]);
+  const from = connectFrom;
   connectFrom = null;
+  inspector.track(from, 'connect', action('connect', [from, id]));
   notice.show('Asked how the two are connected. The answer arrives as a link you can question.');
+  select([from]); // its card says how it goes
 }
 
 function onGraphSelect(sel) {
-  if (connectFrom) { if (sel && sel.id !== connectFrom) finishConnect(sel.id); return; }
+  if (connectFrom) { if (!sel) cancelConnect(); else if (sel.id !== connectFrom) finishConnect(sel.id); return; }
   if (!sel) { store.setSelection([]); return; }
   if (shiftDown) { inspectorDismissed = null; store.toggleSelection(sel.id); } else select([sel.id]);
 }
 
 // ---- nav -------------------------------------------------------------------------------------------
 outlineBtn.addEventListener('click', () => {
-  if (compare.isOpen) { closedCompares.add(compare.branch); compare.close(); outline.open(); }
-  else outline.toggle();
-  syncPanels();
+  if (outline.isOpen) return closeOutline();
+  if (compare.isOpen) { closedCompares.add(compare.branch); compare.close(); }
+  openOutline();
 });
 pauseBtn.addEventListener('click', () => {
   const paused = !store.state.settings.paused;
@@ -384,7 +501,7 @@ function onMapAction({ kind, id } = {}) {
     case 'expand': case 'critique': case 'tangible': case 'backcast':
     case 'premortem': case 'options': case 'weigh': case 'recommend':
     case 'hypotheses': case 'design-test': case 'synthesise': case 'scenarios':
-      action(kind, id); break;
+      inspector.track(id, kind, action(kind, id)); break;
     case 'prefer': {
       const mine = (it.prefs || []).some((p) => p.by?.id === store.state.you?.id);
       op({ type: 'prefer', id, on: !mine }); break;
@@ -414,9 +531,9 @@ function syncInsets() {
   const m = mapEl.getBoundingClientRect();
   if (!m.width) return;
   const ins = { top: 0, right: 0, bottom: 0, left: 0 };
-  // On a phone the card is a sheet along the bottom: it covers height, not width.
+  // On a phone, and on a tablet held upright, the card is a sheet along the bottom: it covers height, not width.
   const ir = inspector.el.hidden ? null : inspector.el.getBoundingClientRect();
-  if (ir && ir.width > m.width * 0.8 && ir.top - m.top > m.height * 0.2) ins.bottom = Math.ceil(m.bottom - ir.top) + 8;
+  if (ir && ir.width > m.width * 0.6 && ir.top - m.top > m.height * 0.2) ins.bottom = Math.ceil(m.bottom - ir.top) + 8;
   const nav = mapEl.querySelector(':scope > .phase-nav');
   if (nav && !nav.hidden) {
     const r = nav.getBoundingClientRect();
@@ -440,27 +557,20 @@ function keepSelectionClear() {
   const id = inspector.id;
   if (!id || inspector.el.hidden || clearedFor === id || !graph) return;
   clearedFor = id;
-  requestAnimationFrame(() => {
-    const q = projectAny(id);
-    const r = inspector.el.getBoundingClientRect(), m = mapEl.getBoundingClientRect();
-    if (!q || !q.visible) return;
-    const x = m.left + q.x, y = m.top + q.y;
-    if (x > r.left - 16 && x < r.right + 16 && y > r.top - 16 && y < r.bottom + 16) graph.frame(id);
-  });
+  requestAnimationFrame(() => { if (inspector.id === id && !inFreeArea(id)) graph.frame(id); });
 }
 new ResizeObserver(() => syncInsets()).observe(inspector.el);
 
 // Capture phase: Escape leaves Connect mode before any panel sees it.
 window.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && connectFrom) { ev.stopPropagation(); ev.preventDefault(); endConnect(); }
+  if (ev.key === 'Escape' && connectFrom) { ev.stopPropagation(); ev.preventDefault(); cancelConnect(); }
 }, true);
 window.addEventListener('keydown', (ev) => {
   if (ev.key === 'Shift') shiftDown = true;
   if (ev.key !== 'Escape' || ev.defaultPrevented) return;
   if (wizard.isOpen) return wizard.close();
-  if (connectFrom) return endConnect();
-  if (compare.isOpen) { closedCompares.add(compare.branch); compare.close(); return syncPanels(); }
-  if (outline.isOpen) { outline.close(); return syncPanels(); }
+  const beside = outline.isOpen && besideQuery.matches && inspector.id;
+  if (mapPanelOpen() && !beside) return closePanel();
   if (inspector.id) closeCard();
 });
 window.addEventListener('keyup', (ev) => { if (ev.key === 'Shift') shiftDown = false; });
@@ -486,7 +596,7 @@ store.subscribe((changes) => {
     else if (!last) inspector.hide();
     if (!last) clearedFor = '';
     syncInsets();
-  }
+  } else if (changes.has('messages')) inspector.render(); // comments, and how an agent is getting on
   if (compare.isOpen) compare.render();
   if (outline.isOpen) outline.render();
   markFirstMinute();
@@ -510,7 +620,7 @@ function renderSettings() {
 
 function highlightIds() {
   const s = store.state;
-  const ids = new Set(s.selection.join() === inspectorDismissed ? [] : s.selection);
+  const ids = new Set(s.selection.join() === inspectorDismissed && !connectFrom ? [] : s.selection);
   const fm = s.focusMessage && s.messages.find((m) => m.id === s.focusMessage);
   if (fm) for (const id of [...(fm.contributions || []), ...(fm.selection || [])]) ids.add(id);
   return [...ids];
@@ -608,7 +718,8 @@ pollFirstOnMap();
 
 renderSettings();
 chat.render();
+syncHistory(); // after a reload no panel is open, whatever the history says
 
 // Debug/test handle. Not an API: the e2e reads marks and store state through it.
-window.__fs = { store, marks, get graph() { return graph; }, chat, threads, ws, agents: AGENTS, phases: PHASES,
+window.__fs = { store, marks, openCompare: reopenCompare, get graph() { return graph; }, chat, threads, ws, agents: AGENTS, phases: PHASES,
   view: { get mode() { return viewMode; }, setMode: setViewMode, get zoom() { return { ...zoomState }; }, get insets() { return lastInsets ? JSON.parse(lastInsets) : null; } } };

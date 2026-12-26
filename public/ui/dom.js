@@ -1,4 +1,5 @@
 // Tiny DOM helpers. Text always goes in through textContent, never innerHTML.
+import { familyOf } from '/shared/protocol.js';
 import { typeInfo } from '/shared/methods/index.js';
 
 /**
@@ -32,6 +33,22 @@ export function clear(el) { while (el.firstChild) el.removeChild(el.firstChild);
 
 /** Visible type names: follows the session method when given (e.g. 'signal' -> 'evidence' in decision). */
 export const typeLabel = (t, method) => (method ? typeInfo(t, method).label.toLowerCase() : (t || '').replace(/_/g, ' '));
+
+/** The item's symbol on the map, small: a diamond, a square or a circle in the colour of its state. */
+export function itemGlyph(it) {
+  const shape = it.type === 'assumption' ? 'diamond' : familyOf(it.type) === 'context' ? 'square' : 'circle';
+  const tone = it.status === 'contested' ? 'contested' : (it.prefs || []).length ? 'preferred' : { diamond: 'premise', square: 'context', circle: 'claim' }[shape];
+  return h('span', { class: `c-glyph is-${shape} tone-${tone}`, 'aria-hidden': 'true' });
+}
+
+/** Rebuild part of the page without losing the reader's place: the control with the same data-key gets the focus back. */
+export function keepFocus(root, rebuild) {
+  const had = root.contains(document.activeElement) ? document.activeElement : null;
+  const key = had?.dataset.key;
+  rebuild();
+  if (!had || had.isConnected) return;
+  ((key && [...root.querySelectorAll('[data-key]')].find((el) => el.dataset.key === key)) || root).focus({ preventScroll: true });
+}
 
 /** Cut to n characters, at the end of a word where there is one. */
 export function truncate(s, n) {

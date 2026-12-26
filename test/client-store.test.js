@@ -134,3 +134,11 @@ test('subscribers hear once per microtask with the kinds that changed', async ()
   await tick();
   assert.equal(calls.length, 1);
 });
+
+test('which claim was written for which stays with the branch, for a comparison opened again later', async () => {
+  const s = welcomed([{ id: 'a', type: 'consequence', text: 'A', status: 'proposed', version: 1, branch: 'main' }], [], 1);
+  s.applyOps([env(2, { type: 'branch', branch: { id: 'b1', changed: 'a', replacement: 'Not A' } })]);
+  s.setCompare({ branch: 'b1', state: 'ready', groups: { holds: [], review: [], fails: ['a'] }, pairs: { a: 'x' } });
+  await tick();
+  assert.deepEqual(s.state.branches.get('b1').pairs, { a: 'x' });
+});

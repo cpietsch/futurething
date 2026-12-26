@@ -1461,6 +1461,7 @@ export function createGraph(container, {
   return {
     update,
     select: setSelection,
+    focusItem: (id) => controls.focusItem(nodes.has(id) ? id : null),
     frame,
     project,
     setReducedMotion,

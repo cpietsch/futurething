@@ -39,8 +39,7 @@
 .zc-fit:hover { border-left-color: var(--border-strong, #413930); }
 
 .zc-track { position: relative; width: 104px; height: 28px; margin: 0 2px; cursor: pointer; border-radius: 6px; flex: none; }
-.zc-track:focus { outline: none; }
-.zc-track:focus-visible { box-shadow: 0 0 0 2px rgba(241, 234, 221, 0.22); }
+.zc-track:focus:not(:focus-visible) { outline: none; }
 .zc-track::before { content: ''; position: absolute; left: 6px; right: 6px; top: 50%; height: 1px; background: var(--border-strong, #413930); }
 .zc-stop { position: absolute; top: 0; width: 20px; height: 28px; transform: translateX(-50%); }
 .zc-stop::before {
