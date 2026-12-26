@@ -562,6 +562,7 @@ let stoppedTimer = 0;
 let stoppedLine = null;
 function watchForStopped() {
   clearTimeout(stoppedTimer);
+  if (stoppedLine && !stoppedQuestion(store.state)) { store.removeMessage(stoppedLine); stoppedLine = null; } // asked again, perhaps in another tab
   stoppedTimer = setTimeout(() => { // a moment later: between two rounds nothing runs either
     const s = store.state, q = stoppedQuestion(s);
     const id = q && `stopped-${q.id}`;

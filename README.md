@@ -176,6 +176,8 @@ On Vercel the browser automatically detects `api/health` (`transport: "sse"`), s
 
 Nothing on the server can tidy up after a stream that ends early (Pause, a newer question, a lost connection, the time limit, a reload), so the browser does it: `settle.js` closes what was left open, and the chat offers to ask again.
 
+The same map can be open in several tabs, with agents at work in more than one. Each tab passes on what its own requests bring (`tabs.js`, over a BroadcastChannel), and a tab that opens later or was asleep asks the others for the whole, so whichever tab saves last has all of it. The server answers from the map as it was at Send; `changes.js` takes only the difference from that answer. As in one tab, a new question replaces the one before.
+
 ## Code map
 
 - `shared/protocol.js` — the contract: node types, verbs, ops, envelopes, chat and WebSocket messages, agent NDJSON lines.
@@ -188,7 +190,7 @@ Nothing on the server can tidy up after a stream that ends early (Pause, a newer
 - `server/orchestrator.js`, `server/actions.js` — method-driven rounds (perspectives in parallel, Critic, hand-back), core and method branch actions, pause, first-minute metrics. A chat message about one link is treated as a challenge to it, unless it is a question.
 - `server/agents.js`, `server/prompts.js`, `server/methods/*` — per-agent tasks, method prompt fragments and topic-aware mocks; turns each streamed NDJSON line into store ops.
 - `server/llm.js`, `server/mock-llm.js` — streaming Fireworks client (retry, stall fallback, abort) and the deterministic mock.
-- `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect, or one stream per request on Vercel, where `settle.js` ends what a stream leaves open. The page can be read and asked before any of it has loaded (`index.html`), and the drawing with Three.js comes last.
+- `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect, or one stream per request on Vercel, where `settle.js` ends what a stream leaves open, `changes.js` finds what an answer changed and `tabs.js` tells the other tabs. The page can be read and asked before any of it has loaded (`index.html`), and the drawing with Three.js comes last.
 - `public/share.js`, `public/ui/share-panel.js`, `public/saved.js` — the link that carries a map, the map as text, and the maps this browser keeps (`copyMap()` adds one from elsewhere).
 - `public/chat.js`, `threads.js` — start page (examples, kept maps), conversation column, method picker and the thin threads from chat lines to the map. `ui/offers.js` words the buttons under a message.
 - `shared/questions.js` — a changed assumption put as a question, and the method a question asks for.

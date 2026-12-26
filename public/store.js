@@ -2,6 +2,7 @@
 // Items are replaced, never mutated, so the graph view (and anyone else) can diff by reference.
 import { DEFAULT_SETTINGS, familyOf } from '/shared/protocol.js';
 import { methodOf } from '/shared/methods/index.js';
+import { changed } from './changes.js';
 
 const HIDDEN_STATUSES = new Set(['superseded', 'held']);
 
@@ -136,7 +137,25 @@ export function createStore() {
     if (fx.settings) { state.settings = { ...state.settings, ...fx.settings }; notify('settings'); }
   }
 
+  // Where the browser keeps the map, it goes on while the server answers: ws.js then sends only what changed.
+  function applyChanges(env) {
+    const { settings, ...lists } = env.changes, byPerson = env.actor?.kind === 'person';
+    for (const [kind, list] of Object.entries(lists)) {
+      for (const c of list) {
+        const prev = state[kind].get(c.id), placeholder = kind === 'branches' && !prev?.state;
+        if (prev && !placeholder ? c.item : !c.item) continue; // already here, or not known here
+        const next = c.item ? { ...c.item, _seq: env.seq } : changed(prev, c, byPerson);
+        state[kind].set(c.id, kind === 'branches' ? normBranch(next, prev) : withDefaults(next));
+        if (kind !== 'branches') ensureBranch(next.branch);
+        if (c.id === 'idea') state.pendingIdea = null;
+      }
+    }
+    if (lists.branches?.length) notify('branches');
+    if (settings) { state.settings = changed(state.settings, settings, byPerson); notify('settings'); }
+  }
+
   function applyOp(env) {
+    if (env.changes) return applyChanges(env);
     if (env.effects && typeof env.effects === 'object') return applyEffects(env);
     const op = env.op || {};
     const actor = env.actor;

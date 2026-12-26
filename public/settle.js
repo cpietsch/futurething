@@ -31,7 +31,9 @@ export function openWork() {
       if (msg.t === S2C.round) keep(rounds, msg.round, msg, RUNNING.has(msg.state));
       if (msg.t === S2C.compare) keep(compares, msg.branch, msg, msg.state !== 'ready');
     },
-    get isOpen() { return !!(lines.size || agents.size || rounds.size || compares.size); },
+    /** The latest word on everything that is still at work. */
+    get open() { return [...rounds.values(), ...agents.values(), ...compares.values(), ...[...lines.values()].map((message) => ({ t: S2C.message, message }))]; },
+    get isOpen() { return this.open.length > 0; },
     isBusy: (agent) => agents.has(agent),
     /** @param {(agent: string) => boolean} busyElsewhere  another stream has this agent at work */
     close(busyElsewhere = () => false) {

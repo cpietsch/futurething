@@ -27,12 +27,28 @@ const { url, drop, close } = await serveVercel();
 async function visitor(address = url, { init, ...options } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'], ...options });
   if (init) await context.addInitScript(init);
-  const page = await context.newPage();
-  const errors = [];
+  const v = onPage(await context.newPage(), context, []);
+  if (address) await v.go(address);
+  return v;
+}
+
+/** What a step does and reads in one tab. */
+function onPage(page, context, errors) {
   page.on('pageerror', (e) => errors.push(e.message));
   const id = (x) => page.getByTestId(x);
-  const v = {
+  return {
     page, context, errors, id,
+    /** The same map in one more tab. */
+    tab: async () => { const t = onPage(await context.newPage(), context, errors); await t.go(page.url()); await t.open(); return t; },
+    /** The map and its chat, without what only this tab knows. */
+    content: () => page.evaluate(() => {
+      const s = window.__fs.store.state, sorted = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().filter((k) => k !== '_seq' && x[k] !== undefined).map((k) => [k, sorted(x[k])])) : Array.isArray(x) ? x.map(sorted) : x);
+      const list = (l) => [...l].map((x) => JSON.stringify(sorted(x))).sort();
+      return [...list(s.nodes.values()), ...list(s.edges.values()), ...list(s.messages.filter((m) => !m._synthetic && !m._local)), JSON.stringify(sorted(s.settings))];
+    }),
+    calm: (timeout = 40000) => page.waitForFunction(() => { const s = window.__fs.store.state; // nobody at work
+      return !s.messages.some((m) => m.state === 'streaming' || m._local) && !Object.values(s.agents).some((a) => a.state === 'thinking' || a.state === 'writing')
+        && ![...s.rounds.values()].some((r) => r.state === 'started' || r.state === 'closing') && ![...s.compares.values()].some((c) => c.state !== 'ready'); }, null, { timeout }),
     go: (to) => page.goto(to, { waitUntil: 'commit' }),
     open: () => page.waitForFunction(() => window.__fs?.store.state.connection === 'open', null, { timeout: 10000 }),
     ask: async (text) => { await id('composer-input').fill(text); await page.keyboard.press('Enter'); },
@@ -54,9 +70,9 @@ async function visitor(address = url, { init, ...options } = {}) {
     line: (text) => page.waitForFunction((t) => window.__fs?.store.state.messages.some((m) => m._synthetic && m.text.includes(t)), text, { timeout: 8000 }),
     shot: async (name) => { if (SHOTS) { fs.mkdirSync(OUT, { recursive: true }); await page.waitForTimeout(500); await page.screenshot({ path: path.join(OUT, `keep-${name}.png`) }); } },
   };
-  if (address) await v.go(address);
-  return v;
 }
+const slowly = async (speed, run) => { process.env.FS_MOCK_SPEED = String(speed); try { return await run(); } finally { process.env.FS_MOCK_SPEED = '0.3'; } };
+const alike = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 const steps = {
   async early() {
@@ -328,6 +344,88 @@ const steps = {
     await v.page.reload();
     await v.nodes(before);
     check('tabs: a click in the other tab loses nothing', await size(v.page) === after, `${await size(v.page)} of ${after}`);
+    return v;
+  },
+
+  /** Agents at work in two tabs of one map at the same moment: both tabs, and what is kept, have all of it. */
+  async both() {
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.finished();
+    const other = await v.tab();
+    await other.nodes(5);
+    // Everything that was ever there: a tab that takes over the other's map would hide what got lost.
+    const note = () => { const s = window.__fs.store; window.__seen = new Set(); s.subscribe(() => { for (const x of [...s.state.nodes.keys(), ...s.state.edges.keys(), ...s.state.messages.filter((m) => !m._local && !m._synthetic).map((m) => m.id)]) window.__seen.add(x); }); };
+    const targets = await v.page.evaluate(() => [...window.__fs.store.state.nodes.values()].filter((n) => n.type === 'consequence').slice(0, 3).map((n) => n.id));
+    await slowly(2, async () => {
+      await Promise.all([v, other].map((t) => t.page.evaluate(note)));
+      await Promise.all([v, other].map(async (t, i) => {
+        await t.page.evaluate((x) => window.__fs.store.setSelection([x]), targets[i]);
+        await t.id('ctl-expand').click();
+      }));
+      await v.page.waitForTimeout(1200);
+      // A person's edit in one tab, while the other tab's agents answer from the map before it.
+      await other.page.evaluate((x) => window.__fs.store.setSelection([x]), targets[2]);
+      await other.id('ctl-more').click();
+      await other.id('ctl-remove').click();
+      await v.until((x) => window.__fs.store.state.nodes.get(x).status === 'superseded', targets[2]);
+      check('both: each tab shows the other’s agents at work', (await v.busy()).length > 0 && (await other.busy()).length > 0, `${(await v.busy()).join()} / ${(await other.busy()).join()}`);
+      await Promise.all([v.calm(), other.calm()]);
+    });
+    await v.page.waitForTimeout(700);
+    const [one, two] = [await v.content(), await other.content()];
+    const seen = new Set([...await v.page.evaluate(() => [...window.__seen]), ...await other.page.evaluate(() => [...window.__seen])]);
+    const missing = (list) => [...seen].filter((x) => !list.some((l) => l.includes(`"id":"${x}"`)));
+    check(`both: two tabs at work end with the same map, and all of it (${seen.size})`, alike(one, two) && !missing(one).length, `${missing(one).length} lost, ${one.filter((x) => !two.includes(x)).length} differ: ${one.find((x) => !two.includes(x))}`);
+    await other.page.close();
+    await v.page.reload();
+    await v.nodes(5);
+    check('both: and all of it is kept', alike(await v.content(), one), `${missing(await v.content()).length} lost`);
+    return v;
+  },
+
+  /** A tab opened, paused, closed or asked in while another one is at work. */
+  async together() {
+    const v = await visitor();
+    await v.open();
+    await slowly(2, async () => {
+      await v.ask(QUESTION);
+      await v.nodes(5);
+      const other = await v.tab();
+      await other.nodes(5);
+      await other.page.waitForTimeout(400);
+      check('together: a tab opened during a draft shows it going on', (await other.busy()).length > 0 && !(await other.lines()).length, (await other.lines()).join(' | '));
+      const before = (await other.content()).length;
+      await other.page.waitForTimeout(1500);
+      check('together: and what is added to it', (await other.content()).length > before);
+      await other.id('pause').click();
+      await v.line('The first draft was stopped');
+      await v.calm(3000);
+      check('together: Pause in one tab stops the other', !(await other.busy()).length && await v.page.evaluate(() => window.__fs.store.state.settings.paused) && alike(await v.content(), await other.content()), (await other.busy()).join());
+      await other.id('pause').click();
+      await v.until(() => !window.__fs.store.state.settings.paused);
+      await v.id('action-ask').click();
+      await other.until(() => [...window.__fs.store.state.rounds.values()].some((r) => r.state === 'started'));
+      await other.page.waitForTimeout(700);
+      check('together: asking again in one tab takes the offer away in the other', !(await other.lines()).length, (await other.lines()).join(' | '));
+      const third = await other.tab();
+      await third.page.waitForTimeout(400);
+      await v.page.close({ runBeforeUnload: true }); // as a person closes it
+      await other.line('was stopped before');
+      await third.line('was stopped before');
+      check('together: closing the tab that asked leaves nothing at work in the others', !(await other.busy()).length && !(await third.busy()).length, [...await other.busy(), ...await third.busy()].join());
+      await other.id('action-ask').click();
+      await third.until(() => [...window.__fs.store.state.rounds.values()].some((r) => r.state === 'started'));
+      await other.page.waitForTimeout(500);
+      await third.ask('What about tools that need a licence?');
+      await other.until(() => window.__fs.store.state.messages.some((m) => m.text === 'What about tools that need a licence?'));
+      await Promise.all([other.calm(), third.calm()]);
+      await other.page.waitForTimeout(700);
+      const [one, two] = [await other.content(), await third.content()];
+      check('together: a newer question in another tab takes over, and both show the same', alike(one, two) && (await third.page.evaluate(() => [...window.__fs.store.state.rounds.values()].map((r) => r.state))).at(-1) === 'done', `${one.filter((x) => !two.includes(x)).length} differ: ${one.find((x) => !two.includes(x))}`);
+      v.page = other.page;
+    });
     return v;
   },
 

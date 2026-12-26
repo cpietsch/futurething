@@ -1,9 +1,11 @@
 // Client transport: uses WebSocket (/ws) when running the Node server, or streaming SSE
 // (/api/run) automatically when deployed on Vercel (detected via /api/health).
-import { C2S, S2C, shortId } from '/shared/protocol.js';
+import { C2S, S2C, nowIso, shortId } from '/shared/protocol.js';
+import { serverView } from './changes.js';
 import { copyMap, loadMap, saveMap } from './saved.js';
 import { unpackMap } from './share.js';
 import { openWork, settledMessages, unfinishedDraft } from './settle.js';
+import { joinTabs } from './tabs.js';
 
 // Close codes from server/index.js: the page's address is not the server's, the passcode is missing
 // or old, this copy is not open, or it has no room right now (the reason says why).
@@ -42,7 +44,10 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
   let sseSession = null;
   let sseYou = null;
   let sseSeq = 0;
-  const streams = new Set(); // requests being answered: { frame, ctl, work }
+  const streams = new Set(); // requests being answered: { run, frame, asks, since, ctl, work, news }
+  let tabs = null;      // the other tabs with this map, or null where they cannot be reached
+  let behind = false;   // they have a map this tab could not show yet
+  let version = null;   // of the kept map, as this tab last read or wrote it
   let offline = false;
   let offlineTimer = null;
   let saveTimer = null;
@@ -114,13 +119,14 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
   function save() {
     clearTimeout(saveTimer);
     saveTimer = null;
-    const cur = snapshot();
-    const ok = saveMap(sseSession, {
-      snapshot: { seq: sseSeq, settings: cur.settings, nodes: cur.nodes, edges: cur.edges, branches: cur.branches },
-      messages: cur.messages || [],
-    });
+    version = shortId('v');
+    const ok = saveMap(sseSession, { ...currentMap(), ...(tabs ? { version } : {}) });
     // The address names a map only once this browser has it: else a reload would ask for one that never was.
     if (ok) writeSessionToUrl(sseSession); else unkept();
+  }
+  function currentMap() {
+    const { messages, ...cur } = snapshot();
+    return { snapshot: { ...cur, seq: sseSeq }, messages: messages || [] };
   }
   function unkept() { if (!refused) { refused = true; onUnkept(); } }
 
@@ -145,8 +151,8 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
     const name = typeof h.name === 'string' && h.name.trim() ? h.name.trim().slice(0, 60) : 'Guest';
     sseYou = { kind: 'person', id: pid, name };
 
-    const messages = open(saved);
-    tellCut(messages); // the page was left or reloaded in the middle of it
+    tellCut(open(saved)); // the page was left or reloaded in the middle of it
+    meetTabs();
     onState('open');
     if (how) onArrival(how);
     if (saved && !id) unkept();
@@ -154,11 +160,12 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
     while (queue.length) sendSse(queue.shift());
   }
 
-  /** Show a kept map, or an empty one. */
-  function open(saved) {
+  /** Show a kept map, or an empty one; or, while others are at work on it, the map as it is in another tab. */
+  function open(saved, inProgress = false) {
+    if (!inProgress) version = saved?.version;
     const savedSnap = saved?.snapshot || {};
     sseSeq = Number.isInteger(savedSnap.seq) && savedSnap.seq >= 0 ? savedSnap.seq : 0;
-    const messages = saved ? settledMessages(saved) : [];
+    const messages = !saved ? [] : inProgress ? saved.messages : settledMessages(saved);
 
     onMessage({
       t: S2C.welcome,
@@ -179,11 +186,43 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
     return messages;
   }
 
-  /** The kept map went on without this page (another tab, or Back to a page from before): show it as it is now. */
+  /** The kept map went on without this page (a tab that cannot talk, or one that is closed by now): show it as it is now. */
   function follow() {
     if (mode !== 'sse' || closed || streams.size) return;
     const map = loadMap(sseSession);
     if (map) open(map);
+  }
+
+  const busy = (agent) => [...streams].some((s) => s.work.isBusy(agent)) || !!tabs?.isBusy(agent);
+  function meetTabs() {
+    tabs = joinTabs(sseSession, {
+      show, busy, stop, give: currentMap,
+      alone() { if (loadMap(sseSession)?.version !== version) follow(); },
+      running: () => [...streams].map(({ run, work }) => ({ run, msgs: work.open })),
+      take(map, running) {
+        if (streams.size) { behind = true; return false; } // it would take away what is just arriving here
+        const cut = unfinishedDraft(open(map, true));
+        if (cut && !running.some((m) => m.t === S2C.round && m.round === cut.round)) tellCut(map.messages);
+        scheduleSave();
+        return true;
+      },
+    });
+    tabs?.ask();
+  }
+
+  /** Something that happened on the map, from a request of this tab or of another one. */
+  function show(msg) {
+    if (msg.t === S2C.ops) for (const env of msg.batch) env.seq = ++sseSeq;
+    onMessage(msg);
+    scheduleSave();
+  }
+  /** The same, from this tab: the others show it too. */
+  function pass(msg, run) { tabs?.tell(msg, run); show(msg); }
+
+  /** Stop what agents do for this tab: everything, or the questions asked before `since`. */
+  function stop(what, since) {
+    const older = ([at, tab]) => at < since[0] || (at === since[0] && tab < since[1]);
+    for (const s of streams) if (what === 'asks' ? s.asks && older(s.since) : usesAgents(s.frame)) s.ctl.abort();
   }
 
   // Nothing holds a connection open here, so the first request that fails tells. Then look again now and then.
@@ -207,31 +246,26 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
   }
 
   /** One request with the map as it is now: the server keeps nothing between requests. */
-  async function post(frame, signal) {
-    const cur = snapshot();
+  async function post(stream) {
+    const { snapshot: cur, messages } = currentMap();
+    stream.news = serverView(cur);
     const res = await fetch('/api/run', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         session: sseSession,
         you: sseYou,
-        snapshot: {
-          seq: sseSeq,
-          settings: cur.settings || {},
-          nodes: cur.nodes || [],
-          edges: cur.edges || [],
-          branches: cur.branches || [],
-        },
-        round: Math.max(0, ...(cur.messages || []).map((m) => m.round || 0)),
-        request: frame,
+        snapshot: cur,
+        round: Math.max(0, ...messages.map((m) => m.round || 0)),
+        request: stream.frame,
       }),
-      signal,
+      signal: stream.ctl.signal,
     });
     setOnline();
     return res;
   }
 
-  /** The messages of one answer, as they arrive. */
+  /** The messages of one answer, as they arrive; null for a sign of life in between. */
   async function* read(body) {
     const reader = body.getReader();
     const decoder = new TextDecoder();
@@ -247,6 +281,7 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
       while ((idx = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, idx).trim();
         buf = buf.slice(idx + 1);
+        if (line.startsWith(':')) yield null;
         if (!line.startsWith('data:')) continue;
         let msg = null;
         try { msg = JSON.parse(line.slice(5)); } catch { /* cut off in the middle of a line */ }
@@ -264,23 +299,25 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
     if (frame.t === C2S.presence) return;
     // Pause is a mark on the map, which this browser keeps: nothing to ask the server, only what is on its way must stop.
     if (frame.t === C2S.pause || frame.t === C2S.resume) {
-      if (frame.t === C2S.pause) for (const s of streams) if (usesAgents(s.frame)) s.ctl.abort();
-      scheduleSave();
+      const paused = frame.t === C2S.pause;
+      if (paused) { stop('agents'); tabs?.stop('agents'); }
+      pass({ t: S2C.ops, batch: [{ opId: shortId('op'), actor: sseYou, branch: 'main', at: nowIso(), changes: { settings: { fields: { paused: [!paused, paused] }, lists: {} } } }] });
       return;
     }
     const asks = frame.t === C2S.send && !onOneLink(frame);
-    if (asks) for (const s of streams) if (s.asks) s.ctl.abort(); // a new question replaces the one before
+    const since = [Date.now(), tabs?.id];
+    if (asks) { for (const s of streams) if (s.asks) s.ctl.abort(); tabs?.stop('asks', since); } // a new question replaces the one before
 
-    const stream = { frame, asks, ctl: new AbortController(), work: openWork() };
-    const { ctl, work } = stream;
+    const stream = { run: shortId('r'), frame, asks, since, ctl: new AbortController(), work: openWork() };
+    const { run, ctl, work } = stream;
     streams.add(stream);
     let fault = null; // why this ended without doing all it was asked
     let heard = false;
     try {
-      let res = await post(frame, ctl.signal);
+      let res = await post(stream);
       if (res.status === 401) { // the cookie ran out, or the passcode changed: ask, then send it again
         await unlock();
-        res = await post(frame, ctl.signal);
+        res = await post(stream);
       }
       if (!res.ok || !res.body) {
         const why = await res.json().catch(() => null);
@@ -288,16 +325,13 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
         return;
       }
       for await (const msg of read(res.body)) {
+        if (!streams.has(stream)) return; // the page was left
+        if (!msg) { tabs?.alive(run); continue; }
         heard = true;
-        if (msg.t === S2C.error && msg.code === 'time_limit') { fault = msg; continue; } // said once everything is closed
-        if (msg.t === S2C.ops && Array.isArray(msg.batch)) for (const env of msg.batch) {
-          env.seq = ++sseSeq;
-          // The server saw the map as it was at Send: only the change is news, not its copy of the whole item.
-          if (/^update_/.test(env.op?.type)) delete env.effects;
-        }
+        if (msg.t === S2C.error) { if (msg.code === 'time_limit') fault = msg; else onMessage(msg); continue; } // the first is said once everything is closed
+        if (msg.t === S2C.ops) msg.batch = msg.batch.map(stream.news);
         work.note(msg);
-        onMessage(msg);
-        scheduleSave();
+        pass(msg, run);
       }
       if (work.isOpen || (!heard && usesAgents(frame))) fault ||= { code: 'cut', message: CUT_OFF };
     } catch (err) {
@@ -310,14 +344,20 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
         setOffline();
       }
     } finally {
-      streams.delete(stream);
-      if (!closed) {
-        for (const msg of work.close((agent) => [...streams].some((s) => s.work.isBusy(agent)))) onMessage(msg);
-        // The names let the page give back what was typed, if none of it arrived.
-        if (fault) onMessage({ ...fault, t: S2C.error, clientId: frame.clientId, opId: frame.opId });
-        scheduleSave();
-      }
+      finish(stream, fault);
     }
+  }
+
+  /** End what a request leaves open, here and in the other tabs. */
+  function finish(stream, fault) {
+    if (!streams.delete(stream) || closed) return;
+    const { run, frame, work } = stream;
+    for (const msg of work.close(busy)) pass(msg, run);
+    tabs?.end(run);
+    // The names let the page give back what was typed, if none of it arrived.
+    if (fault) onMessage({ ...fault, t: S2C.error, clientId: frame.clientId, opId: frame.opId });
+    scheduleSave();
+    if (behind && !streams.size) { behind = false; tabs.ask(); }
   }
 
   function send(obj) {
@@ -340,6 +380,7 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
     clearTimeout(offlineTimer);
     if (saveTimer) save();
     for (const s of streams) s.ctl.abort();
+    tabs?.close();
     sock?.close();
   }
 
@@ -354,10 +395,17 @@ export function connect({ onMessage, onState, hello, snapshot, link = null, onAr
   start();
 
   window.addEventListener('online', lookAgain);
-  window.addEventListener('storage', (ev) => { if (ev.key === `ft-session:${sseSession}`) follow(); });
-  window.addEventListener('pageshow', (ev) => { if (ev.persisted) follow(); });
-  // Leaving the page must not lose the last lines that arrived.
-  window.addEventListener('pagehide', () => { if (saveTimer) save(); });
+  // A map without a version comes from a tab that cannot talk to this one.
+  window.addEventListener('storage', (ev) => { if (ev.key === `ft-session:${sseSession}` && !loadMap(sseSession)?.version) follow(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !streams.size) tabs?.ask(); }); // a phone puts hidden tabs to sleep
+  // Leaving the page must not lose the last lines that arrived, nor leave the other tabs waiting for more.
+  window.addEventListener('pagehide', () => {
+    for (const s of [...streams]) { s.ctl.abort(); finish(s, {}); }
+    if (saveTimer) save();
+    tabs?.close();
+    tabs = null;
+  });
+  window.addEventListener('pageshow', (ev) => { if (ev.persisted && mode === 'sse') { follow(); meetTabs(); } });
 
   return { send, rehello, close, get transport() { return mode; } };
 }
