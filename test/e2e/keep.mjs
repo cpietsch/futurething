@@ -477,6 +477,82 @@ const steps = {
     return v;
   },
 
+  /** The outline and Compare grow while somebody reads them: what is being read stays where it is. */
+  async steady() {
+    const v = await visitor(url, { viewport: { width: 1400, height: 820 } });
+    const row = (id) => `[data-testid=outline-item][data-id="${id}"]`;
+    const topOf = (sel, t = v) => t.page.evaluate((x) => document.querySelector(x)?.getBoundingClientRect().top, sel);
+    /** Scroll into the middle of the list; the third row in sight is the one being read. */
+    const readOn = (t = v) => t.page.evaluate(async () => {
+      const box = document.querySelector('.outline .panel-body');
+      box.scrollTop = box.scrollHeight * 0.45;
+      await new Promise((r) => setTimeout(r, 250));
+      const from = Math.max(box.getBoundingClientRect().top, document.querySelector('.outline-toolbar').getBoundingClientRect().bottom);
+      return [...document.querySelectorAll('[data-testid=outline-item]')].filter((x) => x.getBoundingClientRect().top > from)[2].dataset.id;
+    });
+    const above = (id, t = v) => t.page.evaluate((x) => [...document.querySelectorAll('[data-testid=outline-item]')].findIndex((r) => r.dataset.id === x), id);
+    await v.open();
+    await v.ask(QUESTION);
+    await v.finished();
+    await v.id('outline-toggle').click();
+    const id = await readOn();
+    const [was, before] = [await topOf(row(id)), await above(id)];
+    await v.page.evaluate((x) => { // how far it is ever away from its place
+      const top = document.querySelector(x).getBoundingClientRect().top;
+      window.__far = 0;
+      const look = () => { window.__far = Math.max(window.__far, Math.abs((document.querySelector(x)?.getBoundingClientRect().top ?? 1e4) - top)); window.__look = requestAnimationFrame(look); };
+      look();
+    }, row(id));
+    await v.ask('What about tools that need a licence?');
+    const marked = await v.page.evaluate((x) => { getSelection().selectAllChildren(document.querySelector(`${x} .ol-text`)); return getSelection().toString(); }, row(id));
+    await v.calm();
+    await v.page.waitForTimeout(900);
+    const far = await v.page.evaluate(() => { cancelAnimationFrame(window.__look); return window.__far; });
+    check('steady: the row being read stays in its place while agents write above it', await above(id) > before && far < 3, `${before} -> ${await above(id)} rows above it, moved ${far} px`);
+    check('steady: and so does marked text', marked.length > 10 && await v.page.evaluate(() => getSelection().toString()) === marked, await v.page.evaluate(() => getSelection().toString()));
+
+    await v.page.locator(`${row(id)} [data-testid=outline-open]`).click();
+    await v.id('inspector').waitFor();
+    await v.page.waitForTimeout(500);
+    check('steady: a row stays under the pointer when its card opens beside the list', Math.abs(await topOf(row(id)) - was) < 3, `${was} -> ${await topOf(row(id))}`);
+    const at = await topOf(row(id));
+    await v.id('outline-toggle').click();
+    await v.id('outline-toggle').click();
+    await v.page.waitForTimeout(500);
+    check('steady: closed and opened again, the list is where it was', Math.abs(await topOf(row(id)) - at) < 3, `${at} -> ${await topOf(row(id))}`);
+    await v.id('outline-toggle').click();
+
+    // Compare: reading further down while claims are written above.
+    await v.id('action-compare').last().click();
+    await v.id('compare-regenerated').waitFor();
+    const card = await v.page.evaluate(() => { const box = document.querySelector('.compare .panel-body'); box.scrollTop = 150; const x = [...box.querySelectorAll('[data-testid=compare-card], h3')].find((e) => e.getBoundingClientRect().top > box.getBoundingClientRect().top + 20); x.id ||= 'read'; window.__card = x.textContent; return x.getBoundingClientRect().top; });
+    await v.calm();
+    await v.page.waitForTimeout(700);
+    const now = await v.page.evaluate(() => [...document.querySelectorAll('.compare [data-testid=compare-card], .compare h3')].map((x) => x.getBoundingClientRect().top));
+    check('steady: Compare does not move what is being read either', now.some((x) => Math.abs(x - card) < 3), `${card} -> ${now.map(Math.round)}`);
+    await v.shot('steady');
+
+    // On a phone the list is behind the chat while the question is asked; and somebody who wants no motion gets none.
+    const m = await visitor(url, { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce' });
+    await m.open();
+    await m.ask(QUESTION);
+    await m.finished();
+    await m.id('to-map').click();
+    await m.id('outline-toggle').click();
+    const mine = await readOn(m), top = await topOf(row(mine), m), rows = await above(mine, m);
+    await m.id('pane-chat').click();
+    await m.ask('What about tools that need a licence?');
+    await m.page.waitForTimeout(300);
+    await m.calm();
+    await m.id('pane-map').click();
+    await m.page.waitForTimeout(400);
+    check('steady: on a phone the list is where it was after a look at the chat', await above(mine, m) > rows && Math.abs(await topOf(row(mine), m) - top) < 3, `${top} -> ${await topOf(row(mine), m)}, ${rows} -> ${await above(mine, m)} rows above`);
+    check('steady: no motion for who wants none', await m.page.evaluate(() => { const list = document.querySelector('.outline-list'); return !list.getAnimations({ subtree: true }).length; }));
+    check('steady: no errors on the phone', !m.errors.length, m.errors.join(' | '));
+    await m.context.close();
+    return v;
+  },
+
   /** A tap opens the card under the finger; the click the browser sends after it must not press what is there now. */
   async tap() {
     const v = await visitor(url, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });

@@ -3,6 +3,7 @@
 // The whole view scrolls as one page; the choice of what to keep stays in view below it.
 import { VERB_LABEL } from '/shared/protocol.js';
 import { h, clear, typeLabel, truncate, keepFocus } from './ui/dom.js';
+import { renew, steady } from './ui/steady.js';
 import { count } from './item.js';
 
 const GROUPS = {
@@ -27,13 +28,13 @@ export function createCompareView(mapEl, o) {
   let body = null;
   let foot = null;
   let state = null;
+  let list = null; // keeps what is being read in its place while claims arrive
   let lastSig = '';
   let holdsOpen = false;
   const openForms = new Map(); // item id -> textarea value, survives re-render
-  const seenCards = new Set(); // cards animate only on their first appearance
 
   function open(id) {
-    if (el && branchId === id) return render();
+    if (el && branchId === id) return render(); // every message about it opens it
     if (!el) {
       body = h('div', { class: 'panel-body' });
       foot = h('div', { class: 'cmp-foot' });
@@ -43,15 +44,16 @@ export function createCompareView(mapEl, o) {
         body, foot);
       mapEl.append(el);
       el.focus({ preventScroll: true });
-    }
+    } else list.end();
     branchId = id;
     lastSig = '';
     holdsOpen = false;
-    render();
+    draw();
     body.scrollTop = 0;
+    list = steady(body);
   }
 
-  function close() { el?.remove(); el = body = foot = state = null; branchId = null; openForms.clear(); seenCards.clear(); }
+  function close() { list?.end(); el?.remove(); el = body = foot = state = list = null; branchId = null; openForms.clear(); }
 
   /** The comparison as it stands: the last message about it, or after a reload what the map still knows. */
   function current() {
@@ -72,8 +74,12 @@ export function createCompareView(mapEl, o) {
     return parts.length ? `If this changes, ${parts.join(' and ')}.` : 'If this changes, everything else still holds.';
   }
 
-  function render() {
-    if (!el) return;
+  /** After any change of the map: agents may be writing. */
+  function render() { if (el) list.soon(draw); }
+  /** Something the reader did here. */
+  function redraw() { lastSig = ''; list.change(draw); }
+
+  function draw() {
     const c = current();
     const { b } = c;
     const items = (ids) => (ids || []).map((id) => store.item(id)).filter(Boolean);
@@ -85,7 +91,6 @@ export function createCompareView(mapEl, o) {
     lastSig = sig;
     // remember in-progress text before rebuilding
     for (const t of el.querySelectorAll('textarea[data-for]')) if (openForms.has(t.dataset.for)) openForms.set(t.dataset.for, t.value);
-    const scrollTop = body.scrollTop;
     const at = document.activeElement?.closest?.('textarea[data-for]');
     const cursor = at && el.contains(at) ? [at.selectionStart, at.selectionEnd] : null;
     const settled = c.state !== 'walking';
@@ -95,44 +100,43 @@ export function createCompareView(mapEl, o) {
     el.dataset.state = c.state || 'walking';
     if (state.textContent !== working) state.textContent = working;
     keepFocus(el, () => {
-      clear(body);
       const affected = n.fails + n.review > 0;
-      body.append(
+      renew(body, [
         h('div', { class: 'panel-title' },
           h('h2', { 'data-testid': 'compare-answer' }, answer(n, n.fails + n.review + groups.holds.length, settled)),
           h('div', { class: 'cmp-change', 'data-testid': 'compare-change' },
             h('div', { class: 'cmp-diff-row is-from' }, h('span', { class: 'cmp-lbl mono' }, 'was'), h('span', {}, original)),
-            h('div', { class: 'cmp-diff-row is-to' }, h('span', { class: 'cmp-lbl mono' }, 'now'), h('span', {}, c.replacement))),
-          state),
-        h('div', { class: `cmp-cols${affected ? '' : ' is-calm'}` },
+            h('div', { class: 'cmp-diff-row is-to' }, h('span', { class: 'cmp-lbl mono' }, 'now'), h('span', {}, c.replacement)))),
+        state,
+        h('div', { class: `cmp-cols${affected ? '' : ' is-calm'}`, 'data-part': 'groups' },
           group('fails', groups.fails, settled),
-          affected || rewritten.length ? h('div', { class: 'cmp-col regen', 'data-testid': 'compare-regenerated' },
-            heading('What follows instead', rewritten.length),
-            h('p', { class: 'rule' }, b.resolved ? 'Written for the change.' : 'Written for the change. Nothing is replaced until you choose.'),
-            h('ol', {}, rewritten.length ? rewritten.map((it) => card(it, c.pairs, true)) : h('li', { class: 'mono dim' }, c.state === 'ready' ? 'No new claims.' : 'Waiting for the first new claim…'))) : null,
+          affected || rewritten.length ? h('div', { class: 'cmp-col regen', 'data-testid': 'compare-regenerated', 'data-part': 'regen' },
+            heading('What follows instead', rewritten.length, 'regen'),
+            h('p', { class: 'rule', 'data-row': 'regen:rule' }, b.resolved ? 'Written for the change.' : 'Written for the change. Nothing is replaced until you choose.'),
+            h('ol', {}, rewritten.length ? rewritten.map((it) => card('regen', it, c.pairs)) : h('li', { class: 'mono dim' }, c.state === 'ready' ? 'No new claims.' : 'Waiting for the first new claim…'))) : null,
           group('review', groups.review, settled),
-          held(groups.holds, settled)));
+          held(groups.holds, settled)),
+      ]);
       renderFoot(b, c.state === 'ready'); // on Vercel a claim written later would not know of the choice
     });
-    body.scrollTop = scrollTop;
     if (cursor && document.activeElement?.dataset.for) document.activeElement.setSelectionRange(...cursor);
   }
 
-  const heading = (title, k) => h('h3', {}, h('span', {}, title), h('span', { class: 'dim' }, String(k)));
+  const heading = (title, k, row) => h('h3', { 'data-row': row }, h('span', {}, title), h('span', { class: 'dim' }, String(k)));
 
   function group(key, list, settled) {
-    return h('div', { class: `cmp-col ${key}${settled && !list.length ? ' is-empty' : ''}`, 'data-testid': `compare-${key}` },
-      heading(GROUPS[key].title, list.length),
-      list.length ? h('p', { class: 'rule' }, GROUPS[key].rule) : null,
-      list.length ? h('ol', {}, list.map((it) => card(it))) : settled ? null : h('p', { class: 'mono dim' }, '…'));
+    return h('div', { class: `cmp-col ${key}${settled && !list.length ? ' is-empty' : ''}`, 'data-testid': `compare-${key}`, 'data-part': key },
+      heading(GROUPS[key].title, list.length, key),
+      list.length ? h('p', { class: 'rule', 'data-row': `${key}:rule` }, GROUPS[key].rule) : null,
+      list.length ? h('ol', {}, list.map((it) => card(key, it))) : settled ? null : h('p', { class: 'mono dim' }, '…'));
   }
 
   /** What did not change is the longest list and the least news. */
   function held(list, settled) {
-    const fold = h('details', { class: 'cmp-col holds', 'data-testid': 'compare-holds', open: holdsOpen },
-      h('summary', { 'data-key': 'holds' }, heading(GROUPS.holds.title, list.length)),
-      h('p', { class: 'rule' }, GROUPS.holds.rule),
-      h('ol', {}, list.map((it) => card(it))));
+    const fold = h('details', { class: 'cmp-col holds', 'data-testid': 'compare-holds', 'data-part': 'holds', open: holdsOpen },
+      h('summary', { 'data-key': 'holds', 'data-row': 'holds' }, heading(GROUPS.holds.title, list.length)),
+      h('p', { class: 'rule', 'data-row': 'holds:rule' }, GROUPS.holds.rule),
+      h('ol', {}, list.map((it) => card('holds', it))));
     fold.hidden = !settled;
     fold.addEventListener('toggle', () => { holdsOpen = fold.open; });
     return fold;
@@ -153,20 +157,18 @@ export function createCompareView(mapEl, o) {
   }
 
   /** pairs: original id -> the claim written in its place. */
-  function card(it, pairs = {}, isNew = false) {
+  function card(group, it, pairs = {}) {
     const isEdge = !!it.from;
     const tag = [isEdge ? (VERB_LABEL[it.verb] || it.verb) : typeLabel(it.type, store.state.settings), it.status === 'contested' ? 'contested' : null].filter(Boolean).join(' · ');
     const text = isEdge ? `${truncate(store.item(it.from)?.text, 50)} → ${truncate(store.item(it.to)?.text, 50)}` : it.text;
     const instead = store.item(Object.keys(pairs).find((k) => pairs[k] === it.id));
     const formOpen = openForms.has(it.id);
-    const enter = !seenCards.has(it.id);
-    seenCards.add(it.id);
     const toggle = () => {
       if (formOpen) openForms.delete(it.id); else openForms.set(it.id, '');
-      lastSig = ''; render();
+      redraw();
       if (!formOpen) el.querySelector(`textarea[data-for="${it.id}"]`)?.focus();
     };
-    const li = h('li', { class: `card${isNew ? ' is-new' : ''}${enter ? ' enter' : ''} ${it.status}`, 'data-testid': 'compare-card', 'data-id': it.id },
+    const li = h('li', { class: `card${group === 'regen' ? ' is-new' : ''} ${it.status}`, 'data-testid': 'compare-card', 'data-id': it.id, 'data-row': `${group}:${it.id}` },
       h('span', { class: `tag ${it.status}` }, tag),
       h('p', {}, text),
       isEdge && it.because ? h('p', { class: 'because' }, it.because) : null,
@@ -192,8 +194,7 @@ export function createCompareView(mapEl, o) {
     const open = [...(el?.querySelectorAll('textarea[data-for]') || [])].find((t) => t.dataset.for === id);
     if (open) open.value = [text, open.value.trim()].filter(Boolean).join(' '); // render() reads it from there
     openForms.set(id, open ? open.value : text);
-    lastSig = '';
-    render();
+    if (el) redraw();
   }
 
   return { open, close, render, restore, get isOpen() { return !!el; }, get branch() { return branchId; } };

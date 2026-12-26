@@ -5,6 +5,7 @@
 import { FAMILIES, VERB_LABEL, AGENTS } from '/shared/protocol.js';
 import { methodOf, axisPos, axisLabel, agentOf } from '/shared/methods/index.js';
 import { h, clear, typeLabel, itemGlyph, keepFocus } from './ui/dom.js';
+import { renew, steady } from './ui/steady.js';
 import { count } from './item.js';
 
 const FAMILY_TITLE = { premises: 'Premises', context: 'Context', futures: 'Futures', judgement: 'Judgement' };
@@ -33,7 +34,8 @@ export function createOutline(mapEl, o) {
   let filterRow = null;
   let countEl = null;
   let titleEl = null;
-  let place = { top: 0, picked: null }; // where the reader left off, and the item they left with
+  let list = null; // keeps what is being read in its place while the list grows
+  let place = null, picked = null; // where the reader left off, and the item they left with
   const opened = new Set();             // items whose links are unfolded
 
   function open({ focus = true } = {}) {
@@ -44,24 +46,26 @@ export function createOutline(mapEl, o) {
       if (ev.key !== 'Escape' || !query || !ev.target.matches('.outline-search')) return;
       ev.stopPropagation();
       ev.target.value = query = '';
-      renderList();
+      narrow();
     });
     buildShell();
     mapEl.append(el);
-    lastSeq = -1;
-    render();
-    bodyEl.scrollTop = place.top;
+    draw();
+    list = steady(bodyEl, { bar: el.querySelector('.outline-toolbar'), place });
+    list.hold();
     // Another item was picked on the map since: open there.
     const sel = store.state.selection.at(-1);
-    if (sel && sel !== place.picked) rowOf(sel)?.scrollIntoView({ block: 'center' });
+    if (sel && sel !== picked) rowOf(sel)?.scrollIntoView({ block: 'center' });
     if (focus) el.focus({ preventScroll: true });
   }
 
   function close() {
     if (!el) return;
-    place = { top: bodyEl.scrollTop, picked: store.state.selection.at(-1) || null };
+    list.end();
+    ({ place } = list);
+    picked = store.state.selection.at(-1) || null;
     el.remove();
-    el = bodyEl = listEl = filterRow = countEl = titleEl = null;
+    el = list = bodyEl = listEl = filterRow = countEl = titleEl = null;
   }
 
   /** The row of an item, or of the item a link starts at. */
@@ -79,10 +83,10 @@ export function createOutline(mapEl, o) {
       'data-testid': 'outline-search',
       value: query,
     });
-    search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); renderList(); });
+    search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); narrow(); });
 
     filterRow = h('div', { class: 'outline-filters', role: 'group', 'aria-label': 'Show' }, FILTERS.map((f) => h('button', {
-      type: 'button', class: 'ol-filter', 'data-filter': f.id, onclick: () => { filter = f.id; renderList(); bodyEl.scrollTop = 0; },
+      type: 'button', class: 'ol-filter', 'data-filter': f.id, onclick: () => { filter = f.id; narrow(); bodyEl.scrollTop = 0; },
     }, f.label)));
 
     titleEl = h('h2', {});
@@ -96,16 +100,22 @@ export function createOutline(mapEl, o) {
       : h('button', { type: 'button', class: 'btn-text panel-back', onclick: () => o.onClose() }, '← Back to the map')), bodyEl);
   }
 
+  /** After any change of the map. What a person picks shows at once, what agents write a moment later. */
   function render() {
     if (!el) return;
     const s = store.state;
-    const sel = s.selection.join();
-    const m = methodOf(s.settings);
-    if (s.seq === lastSeq && sel === lastSel && m.id === lastMethod) return;
-    lastSeq = s.seq; lastSel = sel; lastMethod = m.id;
+    if (s.selection.join() !== lastSel || methodOf(s.settings).id !== lastMethod) list.change(draw);
+    else if (s.seq !== lastSeq) list.soon(draw);
+  }
+  function draw() {
+    const s = store.state, m = methodOf(s.settings);
+    lastSeq = s.seq; lastSel = s.selection.join(); lastMethod = m.id;
     titleEl.textContent = `Outline · ${m.name}`;
     renderList();
   }
+
+  /** The reader asked for other rows. */
+  function narrow() { renderList(); list.look(); }
 
   const authorOf = (n, m) => (n.author?.kind === 'agent' ? (agentOf(n.author.id, m)?.name || AGENTS[n.author.id]?.name || n.author.name) : n.author?.id === store.state.you?.id ? 'you' : n.author?.name);
 
@@ -124,7 +134,6 @@ export function createOutline(mapEl, o) {
     if (!el) return;
     const s = store.state;
     const m = methodOf(s.settings);
-    const scrollTop = bodyEl.scrollTop;
     for (const b of filterRow.children) b.setAttribute('aria-pressed', String(b.dataset.filter === filter));
 
     const linksOf = new Map();
@@ -151,20 +160,13 @@ export function createOutline(mapEl, o) {
       `${g.title} ${g.items.length}`)));
     }
 
-    keepFocus(el, () => {
-      clear(listEl);
-      for (const g of groups) {
-        listEl.append(h('section', { class: `ol-group is-${g.id}` },
-          g.title ? h('h3', { id: `ol-${g.id}`, tabindex: '-1' }, `${g.title} · ${g.items.length}`) : null,
-          g.note ? h('p', { class: 'ol-note' }, g.note) : null,
-          h('ul', {}, g.items.map((n) => (n.from ? lostLink(n) : row(n, of(n), m))))));
-      }
-      if (!groups.length) {
-        listEl.append(h('p', { class: 'outline-empty mono dim' }, !s.nodes.size ? 'Nothing here yet. Ask a question in the chat to start.'
-          : query ? 'Nothing matches your search.' : { contested: 'Nobody has objected to anything yet.', preferred: 'Nothing has a star yet.', removed: 'Nothing has been removed.' }[filter]));
-      }
-    });
-    bodyEl.scrollTop = scrollTop;
+    const sections = groups.map((g) => h('section', { class: `ol-group is-${g.id}`, 'data-part': g.id },
+      g.title ? h('h3', { id: `ol-${g.id}`, tabindex: '-1', 'data-row': g.id }, `${g.title} · ${g.items.length}`) : null,
+      g.note ? h('p', { class: 'ol-note', 'data-row': `${g.id}:note` }, g.note) : null,
+      h('ul', {}, g.items.map((n) => { const li = n.from ? lostLink(n) : row(n, of(n), m); li.dataset.row = `${g.id}:${n.id}`; return li; }))));
+    keepFocus(el, () => renew(listEl, groups.length ? sections
+      : [h('p', { class: 'outline-empty mono dim' }, !s.nodes.size ? 'Nothing here yet. Ask a question in the chat to start.'
+        : query ? 'Nothing matches your search.' : { contested: 'Nobody has objected to anything yet.', preferred: 'Nothing has a star yet.', removed: 'Nothing has been removed.' }[filter])]));
   }
 
   function row(n, links, m) {

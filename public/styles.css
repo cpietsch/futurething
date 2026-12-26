@@ -734,7 +734,7 @@ select option { background: var(--surface); color: var(--ink); }
 .panel:focus-visible { outline: none; } /* it takes the focus when it opens; the first button in it shows where one is */
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 .panel-bar { flex: none; display: flex; padding: 16px var(--side) 12px; }
-.panel-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px var(--side) 28px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.panel-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px var(--side) 28px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; overflow-anchor: none; /* ui/steady.js keeps the place, in every browser */ }
 .panel-title h2 { margin: 0; font: 400 28px/1.18 var(--serif); letter-spacing: -0.015em; text-wrap: balance; }
 
 .app.panel-open .inspector { visibility: hidden; }
@@ -783,7 +783,6 @@ select option { background: var(--surface); color: var(--ink); }
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
   padding: 12px 14px 9px; display: flex; flex-direction: column; gap: 5px;
 }
-.card.enter { animation: arrive .3s var(--ease) both; }
 .card.is-new { border-color: #4a4135; background: #1c1814; }
 .card p { margin: 0; font-size: 16.5px; line-height: 1.35; }
 .card .because { color: var(--soft); font-size: 15px; }

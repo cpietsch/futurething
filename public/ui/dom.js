@@ -46,8 +46,8 @@ export function keepFocus(root, rebuild) {
   const had = root.contains(document.activeElement) ? document.activeElement : null;
   const key = had?.dataset.key;
   rebuild();
-  if (!had || had.isConnected) return;
-  ((key && [...root.querySelectorAll('[data-key]')].find((el) => el.dataset.key === key)) || root).focus({ preventScroll: true });
+  if (!had || document.activeElement === had || (had.isConnected && document.activeElement !== document.body)) return;
+  (had.isConnected ? had : (key && [...root.querySelectorAll('[data-key]')].find((el) => el.dataset.key === key)) || root).focus({ preventScroll: true });
 }
 
 /** Cut to n characters, at the end of a word where there is one. */
