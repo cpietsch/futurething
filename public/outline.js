@@ -4,7 +4,7 @@
 // from the map are listed at the end, because nothing is deleted.
 import { FAMILIES, VERB_LABEL, AGENTS } from '/shared/protocol.js';
 import { methodOf, axisPos, axisLabel, agentOf } from '/shared/methods/index.js';
-import { h, clear, typeLabel, itemGlyph, keepFocus } from './ui/dom.js';
+import { h, typeLabel, itemGlyph, keepFocus } from './ui/dom.js';
 import { renew, steady } from './ui/steady.js';
 import { count } from './item.js';
 
@@ -51,7 +51,7 @@ export function createOutline(mapEl, o) {
     buildShell();
     mapEl.append(el);
     draw();
-    list = steady(bodyEl, { bar: el.querySelector('.outline-toolbar'), place });
+    list = steady(bodyEl, { above: () => [...bodyEl.children].filter((x) => x !== listEl), place });
     list.hold();
     // Another item was picked on the map since: open there.
     const sel = store.state.selection.at(-1);
@@ -149,24 +149,25 @@ export function createOutline(mapEl, o) {
       { id: 'removed', title: 'Removed from the map', items: [...found.filter((n) => n.status === 'superseded'), ...lostLinks()] },
     ].filter((g) => g.items.length);
 
-    clear(countEl);
     const contested = [...s.edges.values()].filter((e) => e.status === 'contested').length;
-    if (query || filter !== 'all') {
-      countEl.append(h('span', {}, count(groups.reduce((k, g) => k + g.items.length, 0), 'item')),
-        filter === 'contested' && contested ? h('span', {}, count(contested, 'contested link')) : '');
-    } else {
-      countEl.append(...groups.filter((g) => g.title).map((g) => h('button', { type: 'button', 'data-section': g.id,
-        onclick: () => { const head = listEl.querySelector(`#ol-${g.id}`); bodyEl.scrollTop += head.getBoundingClientRect().top - el.querySelector('.outline-toolbar').getBoundingClientRect().bottom - 14; head.focus({ preventScroll: true }); } },
-      `${g.title} ${g.items.length}`)));
-    }
+    const counts = query || filter !== 'all'
+      ? [h('span', {}, count(groups.reduce((k, g) => k + g.items.length, 0), 'item')),
+        ...(filter === 'contested' && contested ? [h('span', {}, count(contested, 'contested link'))] : [])]
+      : groups.filter((g) => g.title).map((g) => h('button', { type: 'button', 'data-section': g.id, 'data-part': g.id, 'data-key': `section:${g.id}`,
+        onclick: () => { // offsetTop: where the heading comes to rest, also while it glides
+          const head = listEl.querySelector(`#ol-${g.id}`), bar = el.querySelector('.outline-toolbar');
+          bodyEl.scrollTop += head.offsetTop - bar.offsetTop - bar.offsetHeight - 14;
+          head.focus({ preventScroll: true });
+        } },
+      `${g.title} ${g.items.length}`));
 
     const sections = groups.map((g) => h('section', { class: `ol-group is-${g.id}`, 'data-part': g.id },
       g.title ? h('h3', { id: `ol-${g.id}`, tabindex: '-1', 'data-row': g.id }, `${g.title} · ${g.items.length}`) : null,
       g.note ? h('p', { class: 'ol-note', 'data-row': `${g.id}:note` }, g.note) : null,
       h('ul', {}, g.items.map((n) => { const li = n.from ? lostLink(n) : row(n, of(n), m); li.dataset.row = `${g.id}:${n.id}`; return li; }))));
-    keepFocus(el, () => renew(listEl, groups.length ? sections
+    keepFocus(el, () => { renew(countEl, counts); renew(listEl, groups.length ? sections
       : [h('p', { class: 'outline-empty mono dim' }, !s.nodes.size ? 'Nothing here yet. Ask a question in the chat to start.'
-        : query ? 'Nothing matches your search.' : { contested: 'Nobody has objected to anything yet.', preferred: 'Nothing has a star yet.', removed: 'Nothing has been removed.' }[filter])]));
+        : query ? 'Nothing matches your search.' : { contested: 'Nobody has objected to anything yet.', preferred: 'Nothing has a star yet.', removed: 'Nothing has been removed.' }[filter])]); });
   }
 
   function row(n, links, m) {

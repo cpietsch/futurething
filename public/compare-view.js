@@ -50,7 +50,7 @@ export function createCompareView(mapEl, o) {
     holdsOpen = false;
     draw();
     body.scrollTop = 0;
-    list = steady(body);
+    list = steady(body, { above: () => [...body.children].filter((x) => !x.dataset.part) });
   }
 
   function close() { list?.end(); el?.remove(); el = body = foot = state = list = null; branchId = null; openForms.clear(); }

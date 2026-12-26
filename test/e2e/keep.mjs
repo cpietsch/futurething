@@ -553,6 +553,129 @@ const steps = {
     return v;
   },
 
+  /** Somebody has a hand on the outline while something new arrives above. */
+  async hands() {
+    const v = await visitor(url, { viewport: { width: 1280, height: 700 } });
+    await v.open();
+    await v.ask(QUESTION);
+    await v.finished();
+    await v.id('outline-toggle').click();
+    let year = 2029;
+    /** One more claim, as an agent sends it: before all others, and maybe with a link to an item. */
+    const arrives = (key, to = '') => v.page.evaluate(([key, to, year]) => {
+      const s = window.__fs.store, claim = [...s.state.nodes.values()].find((n) => n.type === 'consequence');
+      const id = `n_${key}`, link = [...s.state.edges.values()].find((e) => e.because);
+      s.applyOps([{ seq: s.state.seq + 1, opId: `op_${key}`, actor: { kind: 'agent', id: 'systems', name: 'Systems' }, branch: 'main', effects: {
+        nodes: [{ ...claim, id, text: `A new claim (${key}) that arrives above all the others while somebody has a hand on the list`, year, status: 'proposed' }],
+        edges: to ? [{ ...link, id: `e_${key}`, from: id, to, because: `a reason (${key}) long enough for a line of its own under the row, as agents write them` }] : [],
+      } }]);
+    }, [key, to, year -= 0.2]);
+    const listed = (key) => v.page.locator(`[data-testid=outline-item][data-id="n_${key}"]`).count();
+    const top = (sel) => v.page.evaluate((x) => document.querySelector(x).getBoundingClientRect().top, sel);
+    const settle = () => v.page.waitForTimeout(1100);
+
+    // The row whose links were just opened gets one more of them, and a claim lands above it.
+    const id = await v.page.evaluate(async () => {
+      const box = document.querySelector('.outline .panel-body');
+      box.scrollTop = 420;
+      await new Promise((r) => setTimeout(r, 250));
+      const from = document.querySelector('.outline-toolbar').getBoundingClientRect().bottom;
+      return [...document.querySelectorAll('.is-futures [data-testid=outline-item]')].find((x) => x.getBoundingClientRect().top > from + 10 && x.querySelector('summary')).dataset.id;
+    });
+    const row = `[data-testid=outline-item][data-id="${id}"]`;
+    await v.page.locator(`${row} summary`).click();
+    const at = await top(row);
+    await arrives('fold', id);
+    await settle();
+    check('hands: a row whose links were just opened stays in its place', await listed('fold') === 1 && Math.abs(await top(row) - at) < 3, `${at} -> ${await top(row)}`);
+    check('hands: its links stay open, and the keyboard stays on them', await v.page.evaluate((x) => { const d = document.querySelector(`${x} details`); return d.open && d.contains(document.activeElement); }, row));
+
+    // The browser's own menu keeps the release of the button to itself.
+    await v.page.evaluate((x) => {
+      const el = document.querySelector(x);
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 2 }));
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 }));
+    }, row);
+    await arrives('menu');
+    await settle();
+    check('hands: a right click does not stop the list', await listed('menu') === 1);
+
+    // While a button is held, nothing moves under it.
+    await v.page.mouse.move(700, await top(row) + 8);
+    await v.page.mouse.down();
+    await arrives('held');
+    await settle();
+    const during = await listed('held');
+    await v.page.mouse.up();
+    await settle();
+    check('hands: nothing moves under a pressed button, and it shows once released', !during && await listed('held') === 1, `${during}, ${await listed('held')}`);
+
+    // The links to the sections: the keyboard stays there, and they lead to the same place while rows glide.
+    await v.page.locator('[data-section=judgement], [data-section=premises]').last().focus();
+    await arrives('key');
+    await settle();
+    check('hands: the keyboard stays on a section link', await v.page.evaluate(() => !!document.activeElement.dataset.section), await v.page.evaluate(() => document.activeElement.outerHTML.slice(0, 80)));
+    const lead = async (key) => {
+      await v.page.evaluate(() => { const box = document.querySelector('.outline .panel-body'); box.scrollTop += document.querySelector('#ol-premises').getBoundingClientRect().top - 520; });
+      await settle();
+      if (key) {
+        await arrives(key);
+        await v.page.waitForFunction((x) => document.querySelector(`[data-testid=outline-item][data-id="n_${x}"]`), key);
+      }
+      await v.page.evaluate(() => document.querySelector('[data-section=premises]').click());
+      await settle();
+      return top('#ol-premises');
+    };
+    const [calm, glide] = [await lead(), await lead('lead')];
+    check('hands: a section link leads to the same place while rows glide', Math.abs(calm - glide) < 3, `${calm} and ${glide}`);
+
+    // At the very top with a row picked, that row stays: the title leaves as softly as everything else.
+    await v.page.evaluate(() => { document.querySelector('.outline .panel-body').scrollTop = 0; });
+    await v.page.waitForTimeout(300);
+    await v.page.locator('.is-futures [data-testid=outline-open]').nth(3).click();
+    await v.page.waitForTimeout(500);
+    await v.page.evaluate(() => {
+      const el = document.querySelector('.outline .panel-title');
+      let was = el.getBoundingClientRect().top, t0 = performance.now();
+      window.__step = 0;
+      const look = (t) => {
+        const now = el.getBoundingClientRect().top;
+        window.__step = Math.max(window.__step, Math.abs(now - was) / Math.max(1, (t - t0) / 16.7));
+        [was, t0] = [now, t];
+        window.__look = requestAnimationFrame(look);
+      };
+      window.__look = requestAnimationFrame(look);
+    });
+    await arrives('title');
+    await settle();
+    const step = await v.page.evaluate(() => { cancelAnimationFrame(window.__look); return window.__step; });
+    check('hands: the title glides, too', step > 0 && step < 20, `${step.toFixed(1)} px in one frame`);
+
+    // Compare, seen from its top while it is written.
+    await v.id('outline-toggle').click();
+    await v.page.evaluate(() => { // nothing may come flying: a line that was hidden has no place to come from
+      window.__flown = 0;
+      let was = new Set();
+      const look = () => {
+        const now = [...document.querySelectorAll('.compare .panel-body > *, .compare [data-row]')].filter((x) => x.offsetHeight);
+        for (const x of now) if (!was.has(x)) window.__flown = Math.max(window.__flown, Math.abs(new DOMMatrixReadOnly(getComputedStyle(x).transform).m42));
+        was = new Set(now);
+        window.__look = requestAnimationFrame(look);
+      };
+      look();
+    });
+    await slowly(1.5, async () => { // slow enough for the line that says what is being written
+      await v.id('action-compare').last().click();
+      await v.page.locator('.compare .cmp-state:not(:empty)').waitFor();
+      await v.until(() => [...window.__fs.store.state.compares.values()].some((c) => c.state === 'ready'));
+    });
+    await settle();
+    const flown = await v.page.evaluate(() => { cancelAnimationFrame(window.__look); return window.__flown; });
+    check('hands: what is new in Compare shows in its place', flown < 3, `came from ${flown} px away`);
+    await v.shot('hands');
+    return v;
+  },
+
   /** A tap opens the card under the finger; the click the browser sends after it must not press what is there now. */
   async tap() {
     const v = await visitor(url, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });

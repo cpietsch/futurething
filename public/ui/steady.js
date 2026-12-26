@@ -6,6 +6,7 @@
 const TOGETHER_MS = 400; // an item and its links arrive one after the other: one movement for all of them
 const REST_MS = 160;     // after the last scroll event: until then the list may still be moving under a finger
 const GLIDE = { duration: 420, easing: 'cubic-bezier(.4, 0, .2, 1)' }; // a soft start: a fast one looks like a jump
+const RELEASED = ['pointerup', 'pointercancel', 'contextmenu', 'blur']; // the browser's own menu keeps the release to itself
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 /**
@@ -34,10 +35,11 @@ export function renew(parent, fresh) {
 
 /**
  * @param {HTMLElement} scroller
- * @param {{ bar?: HTMLElement, place?: object[] }} [o]  bar: stands above the rows, and may stick to the top;
+ * @param {{ above?: () => HTMLElement[], place?: object[] }} [o]  above: what stands above the rows, a title or a
+ *   search bar: it makes room like a row, but is never what is being read. The last one may stick to the top.
  *   place: where the reader was in this list before (see `place`)
  */
-export function steady(scroller, { bar = null, place = null } = {}) {
+export function steady(scroller, { above = () => [], place = null } = {}) {
   const gliding = new Map(); // element -> its animation
   let last = -Infinity, scrolled = -Infinity, timer = null, redrawLater = null;
   let pressed = false, touched = ''; // a button or a finger is down; the row it was last
@@ -52,12 +54,14 @@ export function steady(scroller, { bar = null, place = null } = {}) {
   function look() {
     const box = scroller.getBoundingClientRect();
     if (!box.height) return; // on a phone the other half of the page is showing: the place is still the last one seen
-    const from = bar && getComputedStyle(bar).position === 'sticky' ? Math.max(0, bar.getBoundingClientRect().bottom - box.top) : 0;
+    const bar = above().at(-1), from = bar && getComputedStyle(bar).position === 'sticky' ? Math.max(0, bar.getBoundingClientRect().bottom - box.top) : 0;
     const seen = rows().map((el) => ({ el, row: el.dataset.row, top: topOf(el, box) - onItsWay(el), height: el.offsetHeight }))
       .filter((r) => r.height && r.top + r.height > from && r.top < box.height);
     const mine = [...seen.filter((r) => r.row === touched), ...seen.filter(({ el }) => el.matches('.is-sel') || el.contains(document.activeElement))];
     // At the very top nothing has been read past: the list grows downwards.
-    place = [...mine, ...(scroller.scrollTop > 0 ? seen : [])].map(({ row, top }) => ({ row, top }));
+    // Scrolling goes by whole pixels: what is left over is no new place, or it would add up.
+    const noted = new Map((place || []).map((p) => [p.row, p.top]));
+    place = [...mine, ...(scroller.scrollTop > 0 ? seen : [])].map(({ row, top }) => ({ row, top: Math.abs(noted.get(row) - top) < 1 ? noted.get(row) : top }));
     width = scroller.clientWidth;
   }
   /** Scroll so that the first of these rows that is still there is where it was. */
@@ -80,21 +84,28 @@ export function steady(scroller, { bar = null, place = null } = {}) {
     if (!box.height) return redraw();
     if (scroller.clientWidth !== width) hold(); // a card has just opened beside it
     look();
-    const all = () => [bar, ...rows()].filter(Boolean), was = new Map(all().map((el) => [el === bar ? '' : el.dataset.row, topOf(el, box)]));
+    /** Everything that can move, by name: where it is on the screen, and how tall. What is hidden has no place. */
+    const all = () => new Map([...above().map((el, i) => [`above ${i}`, el]), ...rows().map((el) => [el.dataset.row, el])]
+      .map(([name, el]) => [name, { el, top: topOf(el, box), height: el.offsetHeight }]).filter(([, now]) => now.height));
+    const was = all();
     for (const a of gliding.values()) a.cancel(); // each goes on from where it is on the screen now
     gliding.clear();
+    const read = place;
     redraw();
+    place = read; // a new row that got the focus back has just been noted, where it is before the list is scrolled
     hold();
     if (calm.matches || was.size < 2) return;
-    const inSight = (top) => top > -200 && top < box.height;
-    for (const [el, top] of all().map((el) => [el, topOf(el, box)])) {
-      const before = was.get(el === bar ? '' : el.dataset.row);
-      if (before === undefined) {
-        if (inSight(top)) el.animate([{ opacity: 0 }, { opacity: 0, offset: 0.6 }, { opacity: 1 }], { duration: GLIDE.duration * 1.5 }); // once there is room
+    const inSight = ({ top, height }) => top + height > 0 && top < box.height;
+    for (const [name, now] of all()) {
+      const { el } = now, before = was.get(name);
+      if (!before) {
+        if (inSight(now)) el.animate([{ opacity: 0 }, { opacity: 0, offset: 0.6 }, { opacity: 1 }], { duration: GLIDE.duration * 1.5 }); // once there is room
         continue;
       }
-      const from = before - top;
-      if (Math.abs(from) < 1 || Math.abs(from) > box.height || !(inSight(top) || inSight(before))) continue;
+      const grown = now.height - before.height; // its new lines show as the rows below make room
+      if (grown > 1 && inSight(now)) el.animate([{ clipPath: `inset(-6px -20px ${grown}px)` }, { clipPath: 'inset(-6px -20px)' }], GLIDE);
+      const from = before.top - now.top;
+      if (Math.abs(from) < 1 || Math.abs(from) > box.height || !(inSight(now) || inSight(before))) continue;
       const a = el.animate([{ transform: `translateY(${from}px)` }, { transform: 'none' }], GLIDE);
       gliding.set(el, a);
       a.onfinish = () => { if (gliding.get(el) === a) gliding.delete(el); };
@@ -115,7 +126,7 @@ export function steady(scroller, { bar = null, place = null } = {}) {
   scroller.addEventListener('pointerdown', (ev) => { pressed = true; touched = ev.target.closest('[data-row]')?.dataset.row || ''; look(); });
   scroller.addEventListener('focusin', look);
   const released = () => { pressed = false; };
-  for (const type of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(type, released);
+  for (const type of RELEASED) window.addEventListener(type, released);
   // Shown again, or as wide as before no longer (a card opened beside it): the lines break elsewhere.
   const size = new ResizeObserver(hold);
   size.observe(scroller);
@@ -128,7 +139,7 @@ export function steady(scroller, { bar = null, place = null } = {}) {
       clearTimeout(timer);
       cancelAnimationFrame(looking);
       size.disconnect();
-      for (const type of ['pointerup', 'pointercancel', 'blur']) window.removeEventListener(type, released);
+      for (const type of RELEASED) window.removeEventListener(type, released);
     },
   };
 }
