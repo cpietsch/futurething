@@ -172,6 +172,29 @@ const STEPS = {
     check('choose: and so do four tabs', await m.id('method-studio').evaluate((el) => el.getBoundingClientRect().right <= innerWidth));
     await m.context.close();
   },
+  async together() { // one map with an own method, open in two tabs
+    const v = await visitor();
+    for (const name of ['First one', 'Second one']) await build(v, site.url, name);
+    await v.page.goto(site.url);
+    const named = (t, name) => t.page.waitForFunction((n) => (window.__fs?.store.state.settings.studio?.name ?? null) === n, name, { timeout: 4000 }).then(() => true, () => false);
+    await v.id('method-studio').click();
+    await v.page.waitForURL(/\?s=/);
+    const other = await v.tab(v.page.url());
+    check('together: a second tab opens with the method', await named(other, 'Second one'));
+    await v.id('own-select').selectOption({ label: 'First one' });
+    check('together: another one picked is picked in both', await named(other, 'First one') && await other.page.getByRole('heading', { level: 1, name: 'First one' }).count() === 1);
+    await other.id('method-research').click();
+    check('together: and a method of the house leaves nothing of it', await named(v, null) && (await v.state()).method === 'research');
+    await v.id('method-studio').click();
+    await named(other, 'First one');
+    await other.id('composer-input').fill('Should we move the team to a new office?');
+    await other.page.keyboard.press('Enter');
+    await Promise.all([v.finished(), other.finished()]);
+    const [one, two] = [await v.state(), await other.state()];
+    check('together: the team works in both', two.authors.includes('Judge') && one.types.includes('risk') && JSON.stringify([one.items, one.studio, one.method]) === JSON.stringify([two.items, two.studio, two.method]), JSON.stringify([one, two]));
+    check('together: no errors on the page', !v.errors.length, v.errors.join(' | '));
+    await v.context.close();
+  },
   async twice() { // the same method in two tabs, on an older map, behind Back
     const v = await visitor();
     await build(v, site.url);
