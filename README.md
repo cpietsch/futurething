@@ -28,8 +28,9 @@ Open http://localhost:8787 and click one of the starter questions. A first draft
 1. Click a gold diamond on the map: an assumption. (Or open **Outline** and click any assumption.) Its card opens on the right.
 2. Click **Compare**, write a different version of the assumption and submit. Compare sorts the claims that depend on it into *still holds*, *needs review* and *no longer follows*. The agents’ hand-back in the chat often offers a ready-made Compare button too.
 3. Press **V** to switch between the 3D Helix and the flat Graph, and **1**–**4** to change how much detail the map shows.
+4. Remove an item you do not want (**More → Remove from map** on its card). **Undo** brings it back, and so does **Outline → Removed** later.
 
-The **?** button at the top of the chat runs a five-step tour of the interface.
+The **?** button at the top of the chat runs a short tour of the interface.
 
 ## Words you will see
 
@@ -46,6 +47,7 @@ The **?** button at the top of the chat runs a five-step tour of the interface.
 | **Contested** | Someone objected to the item or link (red). Objections are kept, never deleted. |
 | **Preferred** | Starred by a person (gold). Agents cannot prefer or decide. |
 | **Compare** | Change one assumption and sort what depends on it into *still holds*, *needs review* and *no longer follows*. Afterwards, keep both, the original or the change. |
+| **Remove from map** | Takes an item off the map with the links that need it. It stays in the Outline under *Removed* and can be put back. |
 | **Semantic zoom** | Four levels, *Overview*, *Structure*, *Claims* and *Detail*, that fold or unfold the map by meaning, not only by scale. `+3` beside a name counts the items folded into it: click it to see them in place, and `−3` to fold them again. *Structure* and **Fit** are the view the map opens on. |
 | **Helix / Graph** | The same map drawn as an airy 3D double helix or as a flat layered graph. |
 | **Pause** | Stops every agent at once. Agents never overwrite an edit a person made. |
@@ -189,10 +191,10 @@ Nothing on the server can tidy up after a stream that ends early (Pause, a newer
 - `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect, or one stream per request on Vercel, where `settle.js` ends what a stream leaves open. The page can be read and asked before any of it has loaded (`index.html`), and the drawing with Three.js comes last.
 - `public/share.js`, `public/ui/share-panel.js`, `public/saved.js` — the link that carries a map, the map as text, and the maps this browser keeps (`copyMap()` adds one from elsewhere).
 - `public/chat.js`, `threads.js` — conversation column, method picker and the thin threads from chat lines to the map.
-- `public/inspector.js`, `compare-view.js`, `outline.js` — item card with core and method controls, the flat Compare view, the text outline.
+- `public/inspector.js`, `compare-view.js`, `outline.js`, `item.js` — the item card (why it is there, what speaks against it, what it leads to, comments, actions), the flat Compare view with its answer on top, the text outline, and what they work out from the graph. The card can lie beside the Outline from 1240 px. On a phone the card is a sheet, and Back closes Outline and Compare.
 - `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls. In the Helix, names stand in columns beside the strands (`graph/columns.js`). Below 860 px the chat and the map take turns, with a `Chat | Map` switch along the bottom.
 - `server/guard.js`, `server/validate.js`, `shared/clean.js` — who may use the server and how often; what a browser may send; the rules for a map from outside, used on both sides. `api/login.js` and `public/ui/gate.js` are the passcode’s two ends.
-- `public/ui/wizard.js` — the five-step interface tour behind the **?** button and the welcome panel’s *Take a quick tour*.
+- `public/ui/wizard.js` — the interface tour behind the **?** button and the welcome panel’s *Take a quick tour*: five steps on a new page, and with a map it starts at an assumption to change.
 
 ## The first minute
 
@@ -218,6 +220,6 @@ Live runs had no agent lines rejected by the store.
 - Real source retrieval: the Scout cannot browse, so live signals are unverified search leads and a live first draft never has a supporting passage.
 - Method-specific views beyond the layered graph, Compare and outline: Futures Wheel, cone, backcast timeline, Decision weighing table, Research evidence matrix.
 - Show all now, Follow presenter, the Polak opening.
-- Undo, threaded comments in the graph, retrieval/duplicate detection, exports beyond plain text (cards, handout, replay).
+- Undo for anything but removing, threaded comments in the graph, retrieval/duplicate detection, exports beyond plain text (cards, handout, replay).
 - Connect adds the proposed link straight away (as a proposal) instead of after a review step.
 - Accounts. There is one passcode for everybody, and on the Node server anyone who has it can open a session whose link they know.

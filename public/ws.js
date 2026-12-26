@@ -349,5 +349,5 @@ function writeSessionToUrl(id) {
   const u = new URL(location.href);
   if ((u.searchParams.get('s') || null) === id) return;
   if (id) u.searchParams.set('s', id); else u.searchParams.delete('s');
-  history.replaceState(null, '', u);
+  history.replaceState(history.state, '', u); // an open Outline or Compare has its entry there
 }

@@ -1,19 +1,25 @@
-// Outline: every claim as text, with search, status filters, relationships and sources, so the
-// argument can be followed without the 3D view. Includes superseded and held items (marked)
-// because nothing is deleted.
+// Outline: the whole map as text, so the argument can be read and followed without the 3D view.
+// The question first, then what the map answers, then what that rests on. Each item's links are
+// folded; the outline keeps the reader's place when it is closed and opened again. Items removed
+// from the map are listed at the end, because nothing is deleted.
 import { FAMILIES, VERB_LABEL, AGENTS } from '/shared/protocol.js';
 import { methodOf, axisPos, axisLabel, agentOf } from '/shared/methods/index.js';
-import { h, clear, typeLabel } from './ui/dom.js';
+import { h, clear, typeLabel, itemGlyph, keepFocus } from './ui/dom.js';
+import { count } from './item.js';
 
 const FAMILY_TITLE = { premises: 'Premises', context: 'Context', futures: 'Futures', judgement: 'Judgement' };
+const ORDER = ['futures', 'judgement', 'premises', 'context']; // the answers before what they rest on
 const FILTERS = [
   { id: 'all', label: 'All' },
   { id: 'contested', label: 'Contested' },
   { id: 'preferred', label: 'Preferred' },
-  { id: 'superseded', label: 'Superseded' },
+  { id: 'removed', label: 'Removed' },
 ];
 
-/** @param {HTMLElement} mapEl  @param {{ store, onSelect(id), onClose(), note(): string }} o  note: why this stands in for the map, or '' */
+/**
+ * @param {HTMLElement} mapEl
+ * @param {{ store, onSelect(id), onClose(), canRestore(id), onRestore(id), note(): string }} o  note: why this stands in for the map, or ''
+ */
 export function createOutline(mapEl, o) {
   const { store } = o;
   let el = null;
@@ -22,73 +28,72 @@ export function createOutline(mapEl, o) {
   let lastMethod = '';
   let query = '';
   let filter = 'all';
-  let searchEl = null;
   let bodyEl = null;
+  let listEl = null;
   let filterRow = null;
   let countEl = null;
+  let titleEl = null;
+  let place = { top: 0, picked: null }; // where the reader left off, and the item they left with
+  const opened = new Set();             // items whose links are unfolded
 
   function open({ focus = true } = {}) {
     if (el) return;
     el = h('section', { class: 'panel outline', 'aria-label': 'Outline', 'data-testid': 'outline', tabindex: '-1' });
+    // Escape in the search field first clears it.
     el.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.key !== 'Escape' || !query || !ev.target.matches('.outline-search')) return;
       ev.stopPropagation();
-      if (query && searchEl && document.activeElement === searchEl) {
-        query = ''; searchEl.value = ''; renderList(); return;
-      }
-      o.onClose();
+      ev.target.value = query = '';
+      renderList();
     });
+    buildShell();
     mapEl.append(el);
     lastSeq = -1;
     render();
+    bodyEl.scrollTop = place.top;
+    // Another item was picked on the map since: open there.
+    const sel = store.state.selection.at(-1);
+    if (sel && sel !== place.picked) rowOf(sel)?.scrollIntoView({ block: 'center' });
     if (focus) el.focus({ preventScroll: true });
   }
 
-  function close() { el?.remove(); el = null; searchEl = null; bodyEl = null; filterRow = null; countEl = null; }
+  function close() {
+    if (!el) return;
+    place = { top: bodyEl.scrollTop, picked: store.state.selection.at(-1) || null };
+    el.remove();
+    el = bodyEl = listEl = filterRow = countEl = titleEl = null;
+  }
 
-  function buildShell(m) {
-    clear(el);
-    searchEl = h('input', {
+  /** The row of an item, or of the item a link starts at. */
+  const rowOf = (id) => { const of = store.item(id)?.from || id; return [...listEl.querySelectorAll('[data-testid=outline-item]')].find((li) => li.dataset.id === of); };
+
+  /** Put the keyboard back on the item it left with. */
+  function focusItem(id) { (rowOf(id)?.querySelector('button') || el)?.focus({ preventScroll: true }); }
+
+  function buildShell() {
+    const search = h('input', {
       type: 'search',
       class: 'outline-search mono',
-      placeholder: 'Filter claims, links or authors…',
-      'aria-label': 'Filter outline',
+      placeholder: 'Search the text…',
+      'aria-label': 'Search items, reasons and authors',
       'data-testid': 'outline-search',
       value: query,
     });
-    searchEl.addEventListener('input', () => { query = searchEl.value.trim().toLowerCase(); renderList(); });
+    search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); renderList(); });
 
-    filterRow = h('div', { class: 'outline-filters', role: 'group', 'aria-label': 'Filter by status' });
-    for (const f of FILTERS) {
-      filterRow.append(h('button', {
-        type: 'button',
-        class: `ol-filter${filter === f.id ? ' is-active' : ''}`,
-        'data-filter': f.id,
-        'aria-pressed': String(filter === f.id),
-        onclick: () => {
-          filter = f.id;
-          for (const b of filterRow.querySelectorAll('[data-filter]')) {
-            const on = b.dataset.filter === filter;
-            b.classList.toggle('is-active', on);
-            b.setAttribute('aria-pressed', String(on));
-          }
-          renderList();
-        },
-      }, f.label));
-    }
+    filterRow = h('div', { class: 'outline-filters', role: 'group', 'aria-label': 'Show' }, FILTERS.map((f) => h('button', {
+      type: 'button', class: 'ol-filter', 'data-filter': f.id, onclick: () => { filter = f.id; renderList(); bodyEl.scrollTop = 0; },
+    }, f.label)));
 
-    countEl = h('p', { class: 'outline-count' });
-    el.append(
-      h('div', { class: 'panel-head outline-head' },
-        o.note() ? h('p', { class: 'outline-note', 'data-testid': 'outline-note' }, o.note())
-          : h('button', { type: 'button', class: 'btn-text panel-back', onclick: () => o.onClose() }, '← Back to the map'),
-        h('div', { class: 'panel-title' },
-          h('h2', {}, `Outline · ${m.name}`),
-          countEl)),
-      h('div', { class: 'outline-toolbar' }, searchEl, filterRow));
-
-    bodyEl = h('div', { class: 'panel-body' });
-    el.append(bodyEl);
+    titleEl = h('h2', {});
+    countEl = h('div', { class: 'outline-count mono dim', role: 'group', 'aria-label': 'Sections' });
+    listEl = h('div', { class: 'outline-list' });
+    bodyEl = h('div', { class: 'panel-body' },
+      h('div', { class: 'panel-title' }, titleEl, countEl),
+      h('div', { class: 'outline-toolbar' }, search, filterRow),
+      listEl);
+    el.append(h('div', { class: 'panel-bar' }, o.note() ? h('p', { class: 'outline-note', 'data-testid': 'outline-note' }, o.note())
+      : h('button', { type: 'button', class: 'btn-text panel-back', onclick: () => o.onClose() }, '← Back to the map')), bodyEl);
   }
 
   function render() {
@@ -96,86 +101,117 @@ export function createOutline(mapEl, o) {
     const s = store.state;
     const sel = s.selection.join();
     const m = methodOf(s.settings);
-    if (s.seq === lastSeq && sel === lastSel && m.id === lastMethod && bodyEl) return;
+    if (s.seq === lastSeq && sel === lastSel && m.id === lastMethod) return;
     lastSeq = s.seq; lastSel = sel; lastMethod = m.id;
-    if (!bodyEl || !searchEl) buildShell(m);
-    else {
-      const title = el.querySelector('.panel-title h2');
-      if (title) title.textContent = `Outline · ${m.name}`;
-    }
+    titleEl.textContent = `Outline · ${m.name}`;
     renderList();
   }
 
-  function matches(n, m) {
-    if (filter === 'contested' && n.status !== 'contested') return false;
+  const authorOf = (n, m) => (n.author?.kind === 'agent' ? (agentOf(n.author.id, m)?.name || AGENTS[n.author.id]?.name || n.author.name) : n.author?.id === store.state.you?.id ? 'you' : n.author?.name);
+
+  /** The item itself, or one of its links: a contested link is found with the claim it starts at. */
+  function matches(n, links, m) {
+    if (filter === 'removed' ? n.status !== 'superseded' : filter !== 'all' && n.status === 'superseded') return false;
+    if (filter === 'contested' && n.status !== 'contested' && !links.some((e) => e.status === 'contested')) return false;
     if (filter === 'preferred' && !(n.prefs || []).length) return false;
-    if (filter === 'superseded' && n.status !== 'superseded') return false;
     if (!query) return true;
-    const author = n.author?.kind === 'agent' ? (agentOf(n.author.id, m)?.name || AGENTS[n.author.id]?.name || n.author.name) : n.author?.name;
-    const hay = [n.text, typeLabel(n.type, m), n.status, author, n.band, n.source?.publisher, n.source?.passage].filter(Boolean).join(' ').toLowerCase();
-    return hay.includes(query);
+    const own = [n.text, typeLabel(n.type, m), n.status, authorOf(n, m), n.band, n.source?.publisher, n.source?.passage].filter(Boolean).join(' ').toLowerCase();
+    return own.includes(query) || links.some((e) => linkMatches(e));
   }
+  const linkMatches = (e) => (query ? (e.because || '').toLowerCase().includes(query) : filter === 'contested' && e.status === 'contested');
 
   function renderList() {
-    if (!bodyEl) return;
+    if (!el) return;
     const s = store.state;
     const m = methodOf(s.settings);
     const scrollTop = bodyEl.scrollTop;
-    const nodes = [...s.nodes.values()];
-    const visibleCount = nodes.filter((n) => matches(n, m)).length;
-    if (countEl) {
-      countEl.textContent = query || filter !== 'all'
-        ? `${visibleCount} of ${nodes.length} claims · ${s.edges.size} links`
-        : `${nodes.length} claims · ${s.edges.size} links`;
+    for (const b of filterRow.children) b.setAttribute('aria-pressed', String(b.dataset.filter === filter));
+
+    const linksOf = new Map();
+    for (const e of s.edges.values()) if (e.status !== 'superseded') linksOf.set(e.from, [...(linksOf.get(e.from) || []), e]);
+    const of = (n) => linksOf.get(n.id) || [];
+    const found = [...s.nodes.values()].filter((n) => matches(n, of(n), m))
+      .sort((a, b) => (axisPos(a, s.settings, m) ?? 2) - (axisPos(b, s.settings, m) ?? 2) || (a._seq ?? 0) - (b._seq ?? 0));
+    const there = (n) => n.status !== 'superseded' && n.status !== 'held';
+    const groups = [
+      { id: 'question', items: found.filter((n) => n.type === 'idea' && there(n)) },
+      ...ORDER.map((f) => ({ id: f, title: m.families?.[f] || FAMILY_TITLE[f], items: found.filter((n) => FAMILIES[f].includes(n.type) && n.type !== 'idea' && there(n)) })),
+      { id: 'held', title: 'Held for review', note: 'These arrived after an assumption they rest on had changed.', items: found.filter((n) => n.status === 'held') },
+      { id: 'removed', title: 'Removed from the map', items: [...found.filter((n) => n.status === 'superseded'), ...lostLinks()] },
+    ].filter((g) => g.items.length);
+
+    clear(countEl);
+    const contested = [...s.edges.values()].filter((e) => e.status === 'contested').length;
+    if (query || filter !== 'all') {
+      countEl.append(h('span', {}, count(groups.reduce((k, g) => k + g.items.length, 0), 'item')),
+        filter === 'contested' && contested ? h('span', {}, count(contested, 'contested link')) : '');
+    } else {
+      countEl.append(...groups.filter((g) => g.title).map((g) => h('button', { type: 'button', 'data-section': g.id,
+        onclick: () => { const head = listEl.querySelector(`#ol-${g.id}`); bodyEl.scrollTop += head.getBoundingClientRect().top - el.querySelector('.outline-toolbar').getBoundingClientRect().bottom - 14; head.focus({ preventScroll: true }); } },
+      `${g.title} ${g.items.length}`)));
     }
 
-    clear(bodyEl);
-    const listEl = h('div', { class: 'outline-list' });
-    let drawn = 0;
-    for (const [family, types] of Object.entries(FAMILIES)) {
-      const items = nodes.filter((n) => types.includes(n.type) && n.status !== 'held' && matches(n, m))
-        .sort((a, b) => (axisPos(a, s.settings, m) ?? 2) - (axisPos(b, s.settings, m) ?? 2) || (a._seq ?? 0) - (b._seq ?? 0));
-      if (!items.length) continue;
-      drawn += items.length;
-      const heading = m.families?.[family] || FAMILY_TITLE[family];
-      listEl.append(h('div', {}, h('h3', {}, `${heading} · ${items.length}`), h('ul', {}, items.map((n) => row(n, m)))));
-    }
-    const held = nodes.filter((n) => n.status === 'held' && matches(n, m));
-    if (held.length) {
-      drawn += held.length;
-      listEl.append(h('div', {}, h('h3', {}, `Held for review · ${held.length}`), h('ul', {}, held.map((n) => row(n, m)))));
-    }
-    if (!drawn) {
-      listEl.append(h('div', { class: 'outline-empty mono dim' },
-        nodes.length ? 'No claims match this filter.' : 'No claims yet. Ask a question in the chat to start.'));
-    }
-    bodyEl.append(listEl);
+    keepFocus(el, () => {
+      clear(listEl);
+      for (const g of groups) {
+        listEl.append(h('section', { class: `ol-group is-${g.id}` },
+          g.title ? h('h3', { id: `ol-${g.id}`, tabindex: '-1' }, `${g.title} · ${g.items.length}`) : null,
+          g.note ? h('p', { class: 'ol-note' }, g.note) : null,
+          h('ul', {}, g.items.map((n) => (n.from ? lostLink(n) : row(n, of(n), m))))));
+      }
+      if (!groups.length) {
+        listEl.append(h('p', { class: 'outline-empty mono dim' }, !s.nodes.size ? 'Nothing here yet. Ask a question in the chat to start.'
+          : query ? 'Nothing matches your search.' : { contested: 'Nobody has objected to anything yet.', preferred: 'Nothing has a star yet.', removed: 'Nothing has been removed.' }[filter]));
+      }
+    });
     bodyEl.scrollTop = scrollTop;
   }
 
-  function row(n, m) {
+  function row(n, links, m) {
     const s = store.state;
-    const author = n.author?.kind === 'agent' ? (agentOf(n.author.id, m)?.name || AGENTS[n.author.id]?.name || n.author.name) : n.author?.name;
-    const where = axisLabel(n, s.settings, m);
-    const meta = [typeLabel(n.type, m), n.status, where, author, n.branch !== 'main' ? 'variant' : null, n.band, n.source ? (n.source.state === 'attached' ? 'source attached' : n.source.state) : null]
-      .filter(Boolean).join(' · ');
-    const out = [...s.edges.values()].filter((e) => e.from === n.id);
+    const gone = n.status === 'superseded';
     const isPref = (n.prefs || []).length > 0;
-    return h('li', { class: `ol-item ${n.status}${isPref ? ' is-pref' : ''}${s.selection.includes(n.id) ? ' is-sel' : ''}`, 'data-testid': 'outline-item', 'data-id': n.id, 'data-type': n.type },
-      h('button', { type: 'button', onclick: () => o.onSelect(n.id), 'aria-pressed': String(s.selection.includes(n.id)) },
-        h('span', { class: 'ol-text' }, n.text, isPref ? h('span', { class: 'gold' }, ' ★') : null),
-        h('span', { class: `ol-meta mono ${n.status === 'contested' ? 'hot' : 'dim'}` }, meta)),
-      out.length || n.source ? h('ul', { class: 'ol-rels' },
-        n.source ? h('li', {}, h('span', { class: 'verb' }, 'source '), n.source.publisher || '',
-          n.source.passage ? ` — “${n.source.passage}”` : '',
-          /^https?:/i.test(n.source.url) ? [' ', h('a', { href: n.source.url, target: '_blank', rel: 'noopener noreferrer', class: 'dim' }, 'link')] : '') : null,
-        out.map((e) => h('li', { 'data-testid': 'outline-edge', 'data-id': e.id, class: e.status === 'superseded' ? 'superseded' : '' },
-          h('button', { type: 'button', class: 'verb', onclick: () => o.onSelect(e.id), style: 'text-decoration:none' }, VERB_LABEL[e.verb] || e.verb), ' ',
-          h('button', { type: 'button', onclick: () => o.onSelect(e.to) }, store.item(e.to)?.text || e.to),
-          e.status === 'contested' ? h('span', { class: 'hot mono' }, ' contested') : null,
-          e.because ? ` — because ${e.because}` : '',
-          (e.assumptions || []).length ? [' · assumes ', ...(e.assumptions).map((a, i) => [i ? '; ' : '', h('button', { type: 'button', onclick: () => o.onSelect(a) }, store.item(a)?.text || a)])] : ''))) : null);
+    const isSel = s.selection.includes(n.id);
+    const meta = [typeLabel(n.type, m), n.status === 'contested' ? 'contested' : null, axisLabel(n, s.settings, m), `by ${authorOf(n, m)}`, n.branch !== 'main' ? 'under the change' : null, n.band,
+      n.source ? { attached: 'source attached', checked: 'source checked' }[n.source.state] || 'unverified' : null].filter(Boolean).join(' · ');
+    return h('li', { class: `ol-item ${n.status}${isPref ? ' is-pref' : ''}${isSel ? ' is-sel' : ''}`, 'data-testid': 'outline-item', 'data-id': n.id, 'data-type': n.type },
+      h('h4', {}, h('button', { type: 'button', 'data-testid': 'outline-open', 'data-key': n.id, onclick: () => o.onSelect(n.id), 'aria-current': isSel ? 'true' : null },
+        h('span', { class: 'ol-text' }, n.text, isPref ? h('span', { class: 'gold' }, ' ★') : null))),
+      h('p', { class: `ol-meta mono ${n.status === 'contested' ? 'hot' : 'dim'}` }, itemGlyph(n), h('span', {}, meta)),
+      gone && o.canRestore(n.id) ? backButton(n.id) : null,
+      n.source?.passage || /^https?:/i.test(n.source?.url) ? h('p', { class: 'ol-source' }, n.source.passage ? `“${n.source.passage}” ` : '', n.source.publisher || '',
+        /^https?:/i.test(n.source.url) ? [' ', h('a', { href: n.source.url, target: '_blank', rel: 'noopener noreferrer' }, 'open source')] : '') : null,
+      links.length && !gone ? linkFold(n, links) : null);
   }
 
-  return { open, close, render, toggle() { el ? close() : open(); }, get isOpen() { return !!el; } };
+  const backButton = (id) => h('button', { type: 'button', class: 'btn-small ol-back', 'data-testid': 'outline-restore', 'data-key': `restore:${id}`, onclick: () => o.onRestore(id) }, 'Put back on the map');
+
+  /** Links removed on their own; those that left with an item come back with it. */
+  const lostLinks = () => (['all', 'removed'].includes(filter) ? [...store.state.edges.values()].filter((e) => o.canRestore(e.id) && store.label(e.id).toLowerCase().includes(query)) : []);
+  const lostLink = (e) => h('li', { class: 'ol-item superseded', 'data-testid': 'outline-item', 'data-id': e.id },
+    h('h4', {}, h('button', { type: 'button', 'data-testid': 'outline-open', 'data-key': e.id, onclick: () => o.onSelect(e.id) }, h('span', { class: 'ol-text' }, store.label(e.id)))),
+    h('p', { class: 'ol-meta mono dim' }, `link · ${VERB_LABEL[e.verb] || e.verb}`), backButton(e.id));
+
+  /** "4 links": what an item leads to, why, and what each step takes for granted. */
+  function linkFold(n, links) {
+    const contested = links.filter((e) => e.status === 'contested').length;
+    const hit = links.some(linkMatches);
+    const text = (id) => store.item(id)?.text || id;
+    const pick = (id, label, key, props = {}) => h('button', { type: 'button', 'data-key': key, onclick: () => o.onSelect(id), ...props }, label);
+    const fold = h('details', { class: 'ol-links', open: opened.has(n.id) || hit },
+      h('summary', { class: 'mono', 'data-testid': 'outline-links', 'data-key': `links:${n.id}` }, count(links.length, 'link'), contested ? h('span', { class: 'hot' }, ` · ${contested} contested`) : null),
+      h('ul', { class: 'ol-rels' }, links.map((e) => {
+        const verb = VERB_LABEL[e.verb] || e.verb;
+        return h('li', { 'data-testid': 'outline-edge', 'data-id': e.id, class: store.state.selection.includes(e.id) ? 'is-sel' : '' },
+          h('p', {}, pick(e.id, verb, e.id, { class: `verb mono${e.status === 'contested' ? ' hot' : ''}`, 'aria-label': `Open link: ${verb} ${text(e.to)}`, title: 'Open this link', 'aria-current': store.state.selection.includes(e.id) ? 'true' : null }),
+            ' ', pick(e.to, text(e.to), `${e.id}:to`), e.status === 'contested' ? h('span', { class: 'mono hot' }, ' contested') : null),
+          e.because ? h('p', { class: 'ol-why' }, h('span', { class: 'mono' }, 'because '), e.because) : null,
+          (e.assumptions || []).map((a) => h('p', { class: 'ol-why' }, h('span', { class: 'mono' }, 'assumes '), pick(a, text(a), `${e.id}:${a}`))));
+      })));
+    // Only what the reader opens is remembered, not what a search opened: "toggle" fires for both.
+    fold.firstChild.addEventListener('click', () => { if (fold.open) opened.delete(n.id); else opened.add(n.id); });
+    return fold;
+  }
+
+  return { open, close, render, focusItem, get isOpen() { return !!el; } };
 }
