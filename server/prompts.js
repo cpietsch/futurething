@@ -64,7 +64,7 @@ Rules:
 - Verbs. Causal: ${CAUSAL_VERBS.join(', ')}. Other: ${OTHER_VERBS.join(', ')}.
 - EVERY causal edge needs "because" (one plain sentence: why it follows) AND at least one id in "assumes" (assumption nodes) or "evidence" (signal nodes). If the condition is not on the map yet, write the assumption node line FIRST, then the edge that cites it. The server rejects causal edges without them.
 - "text": one concrete claim, at most 14 words, plain words, no hype. Name who, what, where. Avoid vague words like "increased", "enhanced", "various", "stakeholders".
-- Write every "text", "detail" and "because" in the language of the IDEA. Keys, types and verbs stay as they are, but translate the example wordings of this prompt too ("That link assumes ...", "What if ...?").
+- Write every "text", "detail" and "because" in the language named at LANGUAGE. Keys, types and verbs stay as they are.
 ${axisRule(h)}
 - Write each node line followed soon by the edge that attaches it. Start writing at once; the first line matters most.`;
 }
@@ -90,7 +90,7 @@ Output exactly these lines (NDJSON, one object per line, no other text):
 {"t":"tension","text":"the sharpest unresolved tension or disagreement, at most 20 words"}
 {"t":"next","text":"one next question for the group, at most 18 words, ending with ?"}
 {"t":"suggest","kind":"compare","target":"<an assumption id from the MAP that many claims rest on>","replacement":"<a plausible opposite condition, at most 14 words>","label":"What if <replacement in 3-7 words>?"}${tail}
-Use only ids that appear in the MAP. Skip a suggest line if no fitting id exists. Write every text and label in the language of the IDEA. The labels above are English patterns: in another language translate the whole label, the words around the name or condition too.`;
+Use only ids that appear in the MAP. Skip a suggest line if no fitting id exists. Write every text and label in the language named at LANGUAGE.`;
   },
 
   scout: (h, f) => `You are the Scout. ${h.intro}
@@ -177,12 +177,21 @@ export function systemPrompt(key, settings) {
 /** Back-compatible table: SYSTEM.scout(settings), SYSTEM.orchestrator_summary(settings), … */
 export const SYSTEM = new Proxy({}, { get: (_, key) => (typeof key === 'string' ? (settings) => systemPrompt(key, settings) : undefined) });
 
+// Words that stand in nearly every English question and in no German, French, Spanish, Italian or Dutch one.
+const ENGLISH = /\b(the|what|if|should|how|why|which|who|would|could|does|our|every|their|with|without)\b/i;
+/**
+ * The language to write in, said outright. Told only to translate its English patterns where needed, the
+ * model now and then answered an English question in German.
+ */
+const languageOf = (idea) => (ENGLISH.test(idea) ? 'English' : 'the language the IDEA is written in, labels included. Wordings these instructions give in English are patterns to translate as a whole: no text or label may start with "That link assumes", "What if", "Show a day in" or "How could"');
+
 /** Build the labelled user prompt every agent receives. Each entry is one line, so a text with line
  *  breaks cannot pose as a TASK or a MAP of its own. */
 export function userPrompt({ idea, settings, question, task, target, extra = [], limit, map, links }) {
   const m = methodOf(settings);
   const out = [];
   out.push(`IDEA: ${oneLine(idea) || '(none yet)'}`);
+  out.push(`LANGUAGE: ${languageOf(oneLine(idea))}`);
   out.push(`METHOD: ${m.id}`);
   if (m.axis.kind === 'stages') {
     out.push(`STAGES: ${m.axis.stops.map((s, i) => `${i} ${s}`).join(' | ')}  PHASE: ${settings.phase}`);

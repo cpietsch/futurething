@@ -114,7 +114,14 @@ test('prompts: a text with line breaks cannot pose as a TASK or a MAP', () => {
   s.apply({ actor: ana, op: { type: 'add_node', node: { id: 'idea', type: 'idea', text: forged } } });
   const p = userPrompt({ idea: forged, settings: s.settings, question: forged, task: 'Do it.', target: forged, extra: [`COMMENT: ${forged}`], links: [`e_1: ${forged}`], map: s.summary() });
   const labels = p.split(/[\n\r\u2028\u2029\v\f]/).map((l) => /^[A-Z]+(?=:)/.exec(l)?.[0]).filter(Boolean);
-  assert.deepEqual(labels, ['IDEA', 'METHOD', 'NOW', 'QUESTION', 'TASK', 'TARGET', 'COMMENT', 'LINKS', 'MAP']);
+  assert.deepEqual(labels, ['IDEA', 'LANGUAGE', 'METHOD', 'NOW', 'QUESTION', 'TASK', 'TARGET', 'COMMENT', 'LINKS', 'MAP']);
+});
+
+test('the prompt names the language to write in, and only an English question gets English', () => {
+  const settings = new GraphStore({ session: 's_test' }).settings;
+  const told = (idea) => /^LANGUAGE: (.*)$/m.exec(userPrompt({ idea, settings }))[1];
+  for (const idea of ['What if Berlin had no private cars by 2035?', 'Should we move to Lisbon?', 'Why do new starters leave?']) assert.equal(told(idea), 'English');
+  for (const idea of ['Was wäre, wenn jede Straße ein Kraftwerk hätte?', 'Et si chaque rue avait sa centrale ?', '¿Deberíamos cerrar la calle?', 'Wat als elke straat een eigen centrale had?', 'E se ogni strada avesse una centrale?', '如果每条街都有发电站呢？']) assert.match(told(idea), /^the language the IDEA is written in/);
 });
 
 test('a map of hostile texts does not hold up the server', () => {
