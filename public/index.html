@@ -18,6 +18,34 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="referrer" content="no-referrer"><!-- the address holds the session id -->
 <meta name="color-scheme" content="dark">
+<script>
+// The page can be read and asked before the app is there. This keeps the question until app.js fetches it.
+(function () {
+  var asked = '', $ = function (id) { return document.querySelector('[data-testid=' + id + ']'); };
+  if (/[?&]s=/.test(location.search) || /^#m\d+=/.test(location.hash)) document.documentElement.classList.add('opening');
+  function say(text, busy) {
+    $('agents-line').textContent = $('live').textContent = text;
+    $('agents-line').classList.toggle('is-busy', busy);
+  }
+  function take(ev) {
+    var example = ev.type === 'click' && ev.target.closest('.starter-btn');
+    if (ev.type === 'click' && !example) return;
+    if (ev.type === 'keydown' && (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || ev.target !== $('composer-input'))) return;
+    ev.preventDefault();
+    if (example) $('composer-input').value = example.firstElementChild.textContent;
+    asked = $('composer-input').value.trim();
+    if (asked) say('Starting…', true);
+  }
+  function failed(ev) { if (/\/app\.js$/.test(ev.target.src)) say('This page did not load completely. Reload it to try again.', false); }
+  ['submit', 'click', 'keydown'].forEach(function (type) { document.addEventListener(type, take); });
+  document.addEventListener('error', failed, true);
+  window.ftEarly = function () {
+    ['submit', 'click', 'keydown'].forEach(function (type) { document.removeEventListener(type, take); });
+    document.removeEventListener('error', failed, true);
+    return asked;
+  };
+})();
+</script>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="preload" href="/fonts/newsreader-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -42,6 +70,10 @@
       <span class="head-right">
         <span class="conn mono" data-testid="connection" role="status"></span>
         <span class="presence mono dim" data-testid="presence"></span>
+        <button type="button" class="btn-ghost share-btn" title="Share this map" aria-label="Share" aria-haspopup="dialog" aria-expanded="false" data-testid="share" hidden>
+          <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9.5v-7M5.2 5.1 8 2.3l2.8 2.8M4.6 7.4H3.4v6.2h9.2V7.4h-1.2"/></svg>
+          <span>Share</span>
+        </button>
         <button type="button" class="btn-ghost guide-btn" title="Tour the interface" aria-label="Tour the interface" data-testid="guide-btn">
           <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.7.6c0 1.2-1.9 1.5-1.9 2.7M8 11.7h.01"/></svg>
         </button>
@@ -50,7 +82,18 @@
     </header>
 
     <div class="chat-scroll" data-testid="chat-scroll" tabindex="-1">
-      <div class="welcome" data-testid="welcome"></div>
+      <p class="opening-note mono dim">Opening the map…</p>
+      <p class="start-note" data-testid="start-note" role="status" hidden></p>
+      <!-- the texts of WELCOME_COPY.futures in chat.js, which takes over from here -->
+      <div class="welcome" data-testid="welcome">
+        <h1 class="welcome-title">Turn one question into a map of possible futures.</h1>
+        <p class="welcome-sub">Agents draft consequences, assumptions, and scenarios while you challenge links and compare alternatives.</p>
+        <div class="welcome-starters" role="group" aria-label="Example prompts">
+          <button type="button" class="starter-btn" data-testid="starter-prompt"><span class="starter-text">What if every neighbourhood had a library of things by 2040?</span><span class="starter-arrow" aria-hidden="true">→</span></button>
+          <button type="button" class="starter-btn" data-testid="starter-prompt"><span class="starter-text">What if remote work cut city office space in half by 2035?</span><span class="starter-arrow" aria-hidden="true">→</span></button>
+          <button type="button" class="starter-btn" data-testid="starter-prompt"><span class="starter-text">What if repair cafés became mandatory in every retail district?</span><span class="starter-arrow" aria-hidden="true">→</span></button>
+        </div>
+      </div>
       <div class="idea" data-testid="idea" hidden>
         <p class="idea-text"></p>
         <span class="port" data-port="idea"></span>
@@ -65,7 +108,7 @@
       <form class="composer" data-testid="composer" autocomplete="off">
         <label class="composer-field">
           <span class="sr-only">Message</span>
-          <input type="text" name="text" placeholder="What if…" data-testid="composer-input" maxlength="600">
+          <input type="text" placeholder="What if…?" data-testid="composer-input" maxlength="600">
         </label>
         <button type="submit" class="send" aria-label="Send" data-testid="send">
           <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h12M10 4l5 5-5 5"/></svg>

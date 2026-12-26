@@ -376,7 +376,7 @@ export function createInspector(mapEl, o) {
       f = formEl('Wildcard', [textarea('text', 'A disruptive event (optional): a recall takes every drill out of circulation…')],
         'Introduce', (v) => o.action('wildcard', it.id, v.text ? { text: v.text } : {}), () => true);
     } else if (kind === 'band') {
-      const band = pendingBand;
+      const band = values.band || pendingBand;
       f = formEl(`Move to ${band}`, [textarea('reason', 'Why? (one line, recorded with your name)')], 'Move',
         (v) => o.op({ type: 'move_band', id: it.id, band, reason: v.reason }), () => true);
     } else if (kind === 'edit') {

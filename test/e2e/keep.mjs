@@ -1,0 +1,327 @@
+#!/usr/bin/env node
+// Nothing is lost, nothing hangs, a map can be shared, in a real browser with the mock LLM.
+//   npm run e2e:keep      add --shots to keep screenshots in test-results/, --only=<word> for some steps
+// Mostly on dist/ plus the api/ functions, the way Vercel serves it: there the browser keeps the map
+// and has to close what a stream leaves open. One step runs server/index.js for its own share link.
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { serveVercel } from './vercel-server.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const OUT = path.join(ROOT, 'test-results');
+const SHOTS = process.argv.includes('--shots');
+const ONLY = process.argv.find((a) => a.startsWith('--only='))?.slice(7);
+const QUESTION = 'What if every neighbourhood had a library of things by 2040?';
+
+let failures = 0;
+const check = (name, ok, extra = '') => { if (!ok) failures++; console.log(`${ok ? '✓' : '✗'} ${name}${ok ? '' : ` ${extra}`}`); };
+const browser = await chromium.launch();
+const { url, drop, close } = await serveVercel();
+
+/** One visitor: a fresh browser profile with the few things every step needs. */
+async function visitor(address = url, { init, ...options } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'], ...options });
+  if (init) await context.addInitScript(init);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const id = (x) => page.getByTestId(x);
+  const v = {
+    page, context, errors, id,
+    go: (to) => page.goto(to, { waitUntil: 'commit' }),
+    open: () => page.waitForFunction(() => window.__fs?.store.state.connection === 'open', null, { timeout: 10000 }),
+    ask: async (text) => { await id('composer-input').fill(text); await page.keyboard.press('Enter'); },
+    until: (fn, arg, timeout = 15000) => page.waitForFunction(fn, arg, { timeout }),
+    nodes: (n) => page.waitForFunction((x) => window.__fs?.store.state.nodes.size >= x, n, { timeout: 15000 }),
+    /** What still claims to be at work. */
+    busy: () => page.evaluate(() => {
+      const s = window.__fs.store.state;
+      return [...s.messages.filter((m) => m.state === 'streaming' || m._local).map((m) => `line ${m.id}`),
+        ...Object.values(s.agents).filter((a) => a.state === 'thinking' || a.state === 'writing').map((a) => `agent ${a.agent}`),
+        ...[...s.rounds.values()].filter((r) => r.state === 'started' || r.state === 'closing').map((r) => `round ${r.round}`),
+        ...[...s.compares.values()].filter((c) => c.state !== 'ready').map((c) => `compare ${c.branch}`)];
+    }),
+    finished: () => page.waitForFunction(() => { // the first draft was handed back
+      const s = window.__fs.store.state;
+      return s.messages.some((m) => m.role === 'orchestrator' && !m.task && !m._synthetic) && ![...s.rounds.values()].some((r) => r.state === 'started' || r.state === 'closing');
+    }, null, { timeout: 40000 }),
+    lines: () => page.evaluate(() => window.__fs.store.state.messages.filter((m) => m._synthetic).map((m) => m.text)),
+    line: (text) => page.waitForFunction((t) => window.__fs?.store.state.messages.some((m) => m._synthetic && m.text.includes(t)), text, { timeout: 8000 }),
+    shot: async (name) => { if (SHOTS) { fs.mkdirSync(OUT, { recursive: true }); await page.waitForTimeout(500); await page.screenshot({ path: path.join(OUT, `keep-${name}.png`) }); } },
+  };
+  if (address) await v.go(address);
+  return v;
+}
+
+const steps = {
+  async early() {
+    const v = await visitor(null);
+    await v.page.route('**/app.js', async (r) => { await new Promise((ok) => setTimeout(ok, 1200)); await r.continue(); });
+    await v.go(url);
+    await v.page.getByRole('heading', { level: 1 }).waitFor({ timeout: 1000 });
+    check('early: the start page is there before the app', await v.id('starter-prompt').count() === 3 && !await v.page.evaluate(() => !!window.__fs));
+    await v.page.evaluate(() => { window.__same = true; });
+    await v.ask(QUESTION);
+    check('early: a question is taken before the app is there', /Starting/.test(await v.id('agents-line').textContent()));
+    await v.shot('early');
+    await v.nodes(3);
+    check('early: and answered without a reload or a trace in the address', await v.page.evaluate(() => window.__same) && !/library/.test(v.page.url())
+      && (await v.id('idea').textContent()).includes(QUESTION) && await v.id('composer-input').inputValue() === '');
+    return v;
+  },
+
+  async reload() {
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.nodes(4);
+    await v.page.waitForTimeout(300);
+    await v.page.reload();
+    await v.line('The first draft was stopped');
+    check('reload: a half-finished draft is not shown as running', !(await v.busy()).length, (await v.busy()).join());
+    await v.shot('reload');
+    await v.id('action-ask').click();
+    await v.finished();
+    await v.page.waitForTimeout(900);
+    check('reload: asking again finishes it', !(await v.lines()).some((t) => t.includes('stopped')) && !(await v.busy()).length, (await v.lines()).join(' | '));
+    return v;
+  },
+
+  async pause() {
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.nodes(4);
+    await v.id('pause').click();
+    await v.line('The first draft was stopped');
+    check('pause: every line, agent and round stops', !(await v.busy()).length, (await v.busy()).join());
+    const before = await v.page.evaluate(() => window.__fs.store.state.messages.filter((m) => m.role === 'person').length);
+    await v.ask('Who repairs the things?');
+    await v.line('Paused. Press Resume to send this.');
+    check('pause: a message waits in the field', await v.id('composer-input').inputValue() === 'Who repairs the things?'
+      && await v.page.evaluate(() => window.__fs.store.state.messages.filter((m) => m.role === 'person').length) === before);
+    await v.shot('paused');
+    await v.id('pause').click();
+    await v.until(() => window.__fs.store.state.messages.some((m) => m.text === 'Who repairs the things?' && !m._local));
+    check('pause: Resume sends it', await v.id('composer-input').inputValue() === '' && !(await v.lines()).some((t) => t.startsWith('Paused')));
+    return v;
+  },
+
+  async second() {
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.nodes(4);
+    await v.ask('What about tools that need a licence?');
+    await v.until(() => window.__fs.store.state.rounds.get(1)?.state === 'cancelled');
+    await v.until(() => { const s = window.__fs.store.state; return s.rounds.size > 1 && [...s.rounds.values()].every((r) => r.state === 'done' || r.state === 'cancelled') && !s.messages.some((m) => m.state === 'streaming'); }, null, 40000);
+    await v.page.waitForTimeout(900);
+    check('second: a newer question ends the first without leftovers', !(await v.busy()).length, (await v.busy()).join());
+    return v;
+  },
+
+  async link() {
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.until(() => window.__fs.store.state.edges.size > 1);
+    await v.page.evaluate(() => window.__fs.store.setSelection([[...window.__fs.store.state.edges.keys()][0]]));
+    await v.ask('I doubt this link');
+    await v.until(() => window.__fs.store.state.messages.some((m) => m.text === 'I doubt this link' && !m._local));
+    await v.finished();
+    check('link: a remark on one link leaves the first draft running', await v.page.evaluate(() => window.__fs.store.state.rounds.get(1)?.state) === 'done');
+    return v;
+  },
+
+  async offline() {
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.finished();
+    await v.context.setOffline(true);
+    const node = await v.page.evaluate(() => { const n = [...window.__fs.store.state.nodes.values()].find((x) => x.type === 'consequence'); window.__fs.store.setSelection([n.id]); return n; });
+    await v.id('ctl-edit').click();
+    await v.id('form-text').fill('A claim typed on a train');
+    await v.id('form-submit').click();
+    await v.until(() => document.querySelector('[data-testid=form-text]')?.value === 'A claim typed on a train');
+    await v.ask('And who pays for it?');
+    await v.until(() => document.querySelector('[data-testid=composer-input]').value === 'And who pays for it?');
+    const said = await v.lines();
+    check('offline: one plain line, and the header says it', said.filter((t) => t === 'No connection. Your map is safe in this browser.').length === 1
+      && !said.some((t) => /fetch/i.test(t)) && await v.id('connection').textContent() === 'No connection', said.join(' | '));
+    await v.shot('offline');
+    await v.context.setOffline(false);
+    await v.until(() => window.__fs.store.state.connection === 'open');
+    check('offline: back to normal by itself', !(await v.lines()).some((t) => t.startsWith('No connection')) && await v.id('connection').textContent() === '');
+    await v.id('form-submit').click();
+    await v.until((x) => window.__fs.store.state.nodes.get(x)?.text === 'A claim typed on a train', node.id);
+    check('offline: the edit goes through on the second try', true);
+    return v;
+  },
+
+  async cut() {
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.nodes(4);
+    drop();
+    await v.line('The connection was lost before the first draft was finished.');
+    check('cut: a lost connection ends the draft and says so once', !(await v.busy()).length && (await v.lines()).length === 1, `${await v.busy()} ${await v.lines()}`);
+    await v.shot('cut');
+    return v;
+  },
+
+  async limit() {
+    process.env.FS_VERCEL_TIMEOUT_MS = '1200';
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.line('The first draft took too long and was stopped');
+    check('limit: the time limit ends the draft and says so once', !(await v.busy()).length && (await v.lines()).filter((t) => /long/.test(t)).length === 1, `${await v.busy()} ${await v.lines()}`);
+    delete process.env.FS_VERCEL_TIMEOUT_MS;
+    return v;
+  },
+
+  async compare() {
+    const v = await visitor();
+    await v.open();
+    await v.ask(QUESTION);
+    await v.finished();
+    const offer = v.id('action-compare').first();
+    await offer.click();
+    await v.until(() => [...window.__fs.store.state.compares.values()].some((c) => c.state === 'regenerating'));
+    await v.id('pause').click();
+    await v.until(() => [...window.__fs.store.state.compares.values()].some((c) => c.state === 'ready' && c.stopped));
+    check('compare: its button works again', await offer.isEnabled());
+    check('compare: a stopped Compare still offers its choice', !(await v.busy()).length
+      && await v.page.evaluate(() => window.__fs.store.state.messages.some((m) => (m.actions || []).some((a) => a.kind === 'keep'))), (await v.busy()).join());
+    await v.shot('compare');
+    return v;
+  },
+
+  async share() {
+    const v = await visitor();
+    await v.open();
+    check('share: no button before there is a map', !await v.id('share').isVisible());
+    await v.ask(QUESTION);
+    await v.finished();
+    await v.id('share').click();
+    await v.until(() => !document.querySelector('[data-testid=share-link]').disabled);
+    await v.shot('share');
+    await v.id('share-link').click();
+    await v.until(() => document.querySelector('[data-testid=share-link]').textContent === 'Copied');
+    const link = await v.page.evaluate(() => navigator.clipboard.readText());
+    await v.id('share-text').click();
+    await v.until(() => document.querySelector('[data-testid=share-text]').textContent === 'Copied');
+    const text = await v.page.evaluate(() => navigator.clipboard.readText());
+    check('share: the text is readable Markdown', text.startsWith(`# ${QUESTION}`) && /^## /m.test(text) && !/undefined|\[object/.test(text), text.slice(0, 200));
+    await v.page.keyboard.press('Escape');
+    check('share: Escape closes the panel and goes back to the button', !await v.id('share-panel').count() && await v.page.evaluate(() => document.activeElement.dataset.testid) === 'share');
+
+    const count = () => { const s = window.__fs.store.state; return [s.nodes.size, s.edges.size, s.messages.filter((m) => !m._synthetic).length].join(); };
+    const other = await visitor(link);
+    await other.nodes(10);
+    await other.line('This is your own copy');
+    check('share: the link opens the whole map as a copy', await other.page.evaluate(count) === await v.page.evaluate(count)
+      && await other.page.evaluate(() => window.__fs.store.state.session) !== await v.page.evaluate(() => window.__fs.store.state.session));
+    check('share: the address is clean, for analytics too', /\/\?s=s_[a-z0-9]+$/.test(other.page.url()) && await other.page.evaluate((u) => window.__reported.every((r) => r === u), url), other.page.url());
+    await other.shot('copy');
+    await other.page.reload();
+    await other.nodes(10);
+    check('share: the copy is still there after a reload', await other.page.evaluate(count) === await v.page.evaluate(count));
+    v.errors.push(...other.errors);
+    await other.context.close();
+
+    const broken = await visitor(link.slice(0, -200));
+    await broken.id('start-note').waitFor();
+    check('share: a cut-off link says so on a normal start page', /incomplete/.test(await broken.id('start-note').textContent())
+      && await broken.id('starter-prompt').count() === 3 && broken.page.url() === url, broken.page.url());
+    await broken.shot('broken');
+    await broken.go(link); // the same page, so the browser only changes the part after the #
+    await broken.line('This is your own copy');
+    check('share: a link pasted into an open tab opens too', await broken.page.evaluate(count) === await v.page.evaluate(count) && !broken.page.url().includes('#'));
+    v.errors.push(...broken.errors);
+    await broken.context.close();
+    return v;
+  },
+
+  async elsewhere() {
+    const v = await visitor(`${url}?s=s_notmine1`);
+    await v.open();
+    check('elsewhere: an address without a map says where it is', /kept only in the browser that made it/.test(await v.id('start-note').textContent())
+      && await v.id('welcome').isVisible() && await v.page.evaluate(() => window.__fs.store.state.session) !== 's_notmine1');
+    await v.shot('elsewhere');
+    await v.page.reload();
+    await v.open();
+    check('elsewhere: once, not again after a reload', !await v.id('start-note').isVisible());
+    return v;
+  },
+
+  async full() {
+    const v = await visitor(url, { init: () => { Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; } });
+    await v.open();
+    await v.ask(QUESTION);
+    await v.finished();
+    check('full: says once that this browser keeps nothing', (await v.lines()).filter((t) => t.startsWith('This browser does not keep the map')).length === 1, (await v.lines()).join(' | '));
+    await v.shot('full');
+    return v;
+  },
+
+  async nowebgl() {
+    const v = await visitor(url, { init: () => { const was = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...a) { return /webgl/.test(kind) ? null : was.call(this, kind, ...a); }; } });
+    await v.open();
+    await v.id('outline-note').waitFor();
+    await v.ask(QUESTION);
+    await v.finished();
+    check('nowebgl: the outline stands in for the map', await v.id('outline-item').count() > 5 && !await v.id('view-helix').isVisible() && !await v.id('zoom-ctl').isVisible()
+      && /cannot draw the map/.test(await v.id('outline-note').textContent()));
+    await v.shot('nowebgl');
+    return v;
+  },
+
+  async node() {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-keep-'));
+    const { FS_PASSCODE, VERCEL, ...env } = process.env;
+    const child = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], { env: { ...env, PORT: '0', FS_DATA_DIR: dataDir }, stdio: ['ignore', 'pipe', 'inherit'] });
+    try {
+      const at = /http:\S+:\d+/.exec(await new Promise((r) => child.stdout.once('data', (d) => r(String(d)))))[0];
+      const v = await visitor(`${at}/`);
+      await v.open();
+      await v.ask(QUESTION);
+      await v.nodes(3);
+      await v.id('share').click();
+      await v.id('share-link').click();
+      await v.until(() => document.querySelector('[data-testid=share-link]').textContent === 'Copied');
+      const link = await v.page.evaluate(() => navigator.clipboard.readText());
+      const other = await visitor(link);
+      await other.nodes(3);
+      check('node: the link opens the same map', link === `${at}/?s=${await other.page.evaluate(() => window.__fs.store.state.session)}`, link);
+      await v.shot('node');
+      await v.page.keyboard.press('Escape');
+      await v.id('pause').click();
+      await v.line('The first draft was stopped');
+      await v.page.reload();
+      await v.line('The first draft was stopped');
+      check('node: a draft that was paused says so, after a reload too', !(await v.busy()).length && await v.id('action-ask').textContent() === 'Resume and ask again', (await v.busy()).join());
+      await other.context.close();
+      return v;
+    } finally { child.kill('SIGINT'); await new Promise((r) => child.once('exit', r)); fs.rmSync(dataDir, { recursive: true, force: true }); }
+  },
+};
+
+for (const [name, run] of Object.entries(steps)) {
+  if (ONLY && !ONLY.split(',').includes(name)) continue;
+  try {
+    const v = await run();
+    if (v.errors.length) check(`${name}: no page errors`, false, v.errors.join(' | '));
+    await v.context.close();
+  } catch (e) { check(`${name}: finished`, false, e.message); }
+}
+await browser.close();
+close();
+process.exit(failures ? 1 : 0);

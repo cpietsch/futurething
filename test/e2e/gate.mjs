@@ -6,13 +6,13 @@
 // reload, asks when the passcode changes (and then does what was asked), says so when the owner has
 // set none, hands back a question the server refused, and that the analytics tag of the Vercel build
 // never sees the session id or a name.
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { serveVercel } from './vercel-server.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -139,36 +139,19 @@ async function onNode() {
 }
 
 async function onVercel() {
-  execFileSync(process.execPath, [path.join(ROOT, 'scripts/build.mjs')], { stdio: 'ignore' });
-  for (const k of ['FS_OPEN', 'FS_PASSCODE']) delete process.env[k];
-  Object.assign(process.env, { VERCEL: '1', FS_MOCK: '1', FS_MOCK_SPEED: '0.3', FS_PASSCODE: FIRST });
-  const api = {};
-  for (const f of ['health', 'login', 'run']) api[`/api/${f}`] = (await import(`../../api/${f}.js`)).default;
-  const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
-  // Stands in for Vercel's script: takes the queued calls and notes the address it would report.
-  const INSIGHTS = 'let f = (e) => e; for (const [name, arg] of window.vaq || []) if (name === "beforeSend") f = arg; window.__reported = f({ type: "pageview", url: location.href }).url;';
-  const referers = [];
-  const server = http.createServer((req, res) => {
-    if (req.headers.referer) referers.push(req.headers.referer);
-    const { pathname } = new URL(req.url, 'http://x');
-    if (api[pathname]) { req.headers['x-vercel-forwarded-for'] = '203.0.113.5'; api[pathname](req, res); return; }
-    if (pathname === '/_vercel/insights/script.js') { res.writeHead(200, { 'content-type': TYPES['.js'] }); res.end(INSIGHTS); return; }
-    const file = path.join(ROOT, 'dist', pathname === '/' ? 'index.html' : pathname);
-    fs.readFile(file, (err, data) => { res.writeHead(err ? 404 : 200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' }); res.end(data); });
-  });
-  await new Promise((r) => server.listen(0, r));
-  const url = `http://localhost:${server.address().port}/`;
+  const { url, referers, close } = await serveVercel({ FS_PASSCODE: FIRST });
   const restart = async (passcode) => { if (passcode) process.env.FS_PASSCODE = passcode; else { delete process.env.FS_PASSCODE; delete process.env.FS_MOCK; } };
   try {
     const browser = await chromium.launch();
     const page = await browser.newPage();
     await page.goto(`${url}?s=s_secret1&name=Ana#x`);
-    await page.waitForFunction(() => window.__reported);
+    await page.waitForFunction(() => window.__reported?.length);
     const reported = await page.evaluate(() => window.__reported);
-    check('vercel: analytics sees the page, not the session or the name', reported === url && !referers.length, `${reported} ${referers[0]}`);
+    const told = referers.filter((r) => /secret1|Ana/.test(r)); // the style sheet names itself when it asks for the fonts
+    check('vercel: analytics sees the page, not the session or the name', reported.length && reported.every((r) => r === url) && !told.length, `${reported} ${told[0]}`);
     await browser.close();
     await flow({ name: 'vercel', url, restart });
-  } finally { server.close(); server.closeAllConnections(); }
+  } finally { close(); }
 }
 
 // One after the other: they share this process's environment.

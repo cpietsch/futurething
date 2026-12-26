@@ -84,17 +84,21 @@ async function stream(res, body, request) {
   const timeoutMs = Number(process.env.FS_VERCEL_TIMEOUT_MS || 54000);
   const safetyTimer = setTimeout(() => {
     if (finished) return;
-    sendError('time limit reached; stopping current run');
+    sendError('This took too long and was stopped. What is on the map stays.', { code: 'time_limit' });
     orchestrator.close();
     if (!res.writableEnded && !res.destroyed) res.end();
   }, timeoutMs);
   safetyTimer.unref?.();
+  // A sign of life while the agents think: the browser takes a long silence for a lost connection.
+  const beat = setInterval(() => { if (!res.writableEnded && !res.destroyed) res.write(': still here\n\n'); }, 10000);
+  beat.unref?.();
 
   // Nobody waits for the answer any more: stop the model calls.
   res.on('close', () => {
+    clearInterval(beat);
     if (!finished) orchestrator.close();
   });
-  if (res.destroyed) { finished = true; clearTimeout(safetyTimer); orchestrator.close(); return; }
+  if (res.destroyed) { finished = true; clearTimeout(safetyTimer); clearInterval(beat); orchestrator.close(); return; }
 
   try {
     switch (request.t) {
@@ -157,6 +161,7 @@ async function stream(res, body, request) {
   } finally {
     finished = true;
     clearTimeout(safetyTimer);
+    clearInterval(beat);
     orchestrator.close();
     if (!res.writableEnded && !res.destroyed) res.end();
   }

@@ -68,10 +68,13 @@ export function createStore() {
     const known = state.messages.slice(); // what the server has, not the other waiting ones
     for (const m of local) if (!known.some((x) => matchesLocal(x, m))) state.messages.push(m);
     if (state.nodes.has('idea')) state.pendingIdea = null;
+    // Whoever is still at work says so again; what ended meanwhile would look busy for ever.
+    state.agents = {};
+    for (const [n, r] of state.rounds) if (r.state === 'started' || r.state === 'closing') state.rounds.delete(n);
     state.presence = (w.presence && w.presence.people) || w.presence || [];
     // Drop selections that point at nothing.
     state.selection = state.selection.filter((id) => state.nodes.has(id) || state.edges.has(id));
-    for (const k of ['graph', 'messages', 'settings', 'selection', 'session']) notify(k);
+    for (const k of ['graph', 'messages', 'settings', 'selection', 'session', 'agents']) notify(k);
   }
 
   function withDefaults(item) {
@@ -250,6 +253,14 @@ export function createStore() {
     notify('messages');
   }
 
+  /** Take a line of the app's own out again: what it said is over. */
+  function removeMessage(id) {
+    const i = state.messages.findIndex((m) => m.id === id);
+    if (i < 0) return;
+    state.messages.splice(i, 1);
+    notify('messages');
+  }
+
   /** Take back a message the server refused. Returns it, or null when the server already has it. */
   function dropLocalMessage(id) {
     const i = state.messages.findIndex((m) => m._local && m.id === id);
@@ -345,7 +356,7 @@ export function createStore() {
 
   return {
     state, subscribe, notify,
-    applyWelcome, applyOps, upsertMessage, addLocalMessage, dropLocalMessage,
+    applyWelcome, applyOps, upsertMessage, addLocalMessage, removeMessage, dropLocalMessage,
     setAgent, setRound, setCompare, setMetrics, setPresence, setConnection, setSettingsLocal, setPendingIdea,
     setSelection, toggleSelection, setFocusMessage,
     liveGraph, item, kindOf, messageFor, label, familyOf, exportSnapshot,

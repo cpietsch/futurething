@@ -89,6 +89,7 @@ FS_MOCK=1 npm start       # or: npm run mock — offline, deterministic mock LLM
 npm test                  # unit + integration tests (mock)
 npm run e2e               # Chromium end to end on the mock, screenshots in test-results/ (needs Playwright, see below)
 npm run e2e:gate          # Chromium on the passcode screen, for the Node server and the Vercel functions
+npm run e2e:keep          # Chromium on lost connections, reloads, pauses and shared maps, mostly on the Vercel functions
 npm run e2e:live          # the same as e2e, against Fireworks
 ```
 
@@ -123,7 +124,9 @@ Everything else is **optional** and has a working default:
 
 The e2e runner loads `playwright`, which is not a dependency of this repo. Install it once (`npm i --no-save playwright && npx playwright install chromium`) or point `NODE_PATH` at an existing install.
 
-A session lives at `/?s=<id>` (with optional `&view=graph|helix` and `&method=decision|research`) and is saved to `data/<id>.jsonl`; reloading or sharing the link reopens it.
+A session lives at `/?s=<id>` (with optional `&view=graph|helix` and `&method=decision|research`) and is saved to `data/<id>.jsonl`; reloading reopens it, and so does everyone who opens the link and can reach the server. On Vercel the map is only in the browser that made it, so there a link has to carry it (see [Deploy to Vercel](#deploy-to-vercel)).
+
+**Share** at the top of the chat copies the link that fits, or the whole map as Markdown text.
 
 ## Who can use it
 
@@ -134,7 +137,7 @@ Every message starts several model calls on your Fireworks account. `server/guar
 - **`FS_PASSCODE` set:** the page asks for it once and keeps a signed cookie for 30 days. Changing the passcode signs everyone out. Twenty wrong tries from one address, then two per minute.
 - **Mock mode** needs none of this: it costs nothing.
 
-Whoever is in still meets limits: requests from other websites are refused, runs are counted per address, a message or a claim has at most 2,000 characters, a map at most 2,000 items, and what a browser sends is rebuilt field by field before it reaches the map or a prompt (`server/validate.js`). The agents are told to turn down work that is not about the map. That last one is a rule for a language model, not a lock: a visitor may still talk it round. **Set a monthly spending limit at Fireworks as the last line:** when it is reached, the models stop until you raise it.
+Whoever is in still meets limits: requests from other websites are refused, runs are counted per address, a message or a claim has at most 2,000 characters, a map at most 2,000 items, and what a browser sends is rebuilt field by field before it reaches the map or a prompt (`server/validate.js`, with the rules for maps in `shared/clean.js`). The agents are told to turn down work that is not about the map. That last one is a rule for a language model, not a lock: a visitor may still talk it round. **Set a monthly spending limit at Fireworks as the last line:** when it is reached, the models stop until you raise it.
 
 **Behind your own reverse proxy**, set a passcode and `FS_TRUST_PROXY=1`, and pass on the address of the page and of the visitor. For nginx:
 
@@ -163,9 +166,13 @@ Then deploy again: Vercel applies new variables only to new deployments.
 
 The limits per address are counted in the memory of one function instance, and Vercel may run several, so there they (and `FS_RUNS_PER_HOUR`) are a brake and not a guarantee. For a firm limit, add a rule under **Firewall → Configure → New Rule**: *Request Path starts with `/api/run`*, then *Rate Limit* by IP, for example 60 per 60 seconds (more if a whole class shares one address). A second rule for `/api/login` stops guessing (Hobby projects have one rate limit rule; `/api/run` matters more once the passcode is long).
 
-**Analytics.** The Vercel build (`scripts/build.mjs`) loads Vercel Web Analytics. Switch it on once under **Analytics → Enable** and deploy again; until then the browser logs a harmless 404 for its script. The query string is cut off before anything is sent, and the page sends no Referer, because the address holds the session id. The app has no React, so this is Vercel's plain-HTML script and not the `<Analytics/>` component.
+**Analytics.** The Vercel build (`scripts/build.mjs`) loads Vercel Web Analytics. Switch it on once under **Analytics → Enable** and deploy again; until then the browser logs a harmless 404 for its script. The query string and everything after a `#` are cut off before anything is sent, and the page sends no Referer, because the address holds the session id or a whole shared map. The app has no React, so this is Vercel's plain-HTML script and not the `<Analytics/>` component.
 
-On Vercel the browser automatically detects `api/health` (`transport: "sse"`), switches from WebSockets to streaming SSE over `/api/run`, and persists session state in `localStorage` so reloading `/?s=<id>` restores the map and chat.
+On Vercel the browser automatically detects `api/health` (`transport: "sse"`), switches from WebSockets to streaming SSE over `/api/run`, and persists session state in `localStorage` so reloading `/?s=<id>` restores the map and chat. The map stays in that browser: `/?s=<id>` opens nothing elsewhere, and the page says so.
+
+**Share** therefore makes a link that carries the whole map and chat, compressed, behind a `#` (12 to 14 KB for a map of 70 items). Browsers never send that part to a server. Whoever opens it gets their own copy under a new id; the map is unpacked up to a limit and cleaned by the server's own rules first. Some messengers cut long links, so the panel also offers the map as text.
+
+Nothing on the server can tidy up after a stream that ends early (Pause, a newer question, a lost connection, the time limit, a reload), so the browser does it: `settle.js` closes what was left open, and the chat offers to ask again.
 
 ## Code map
 
@@ -179,11 +186,12 @@ On Vercel the browser automatically detects `api/health` (`transport: "sse"`), s
 - `server/orchestrator.js`, `server/actions.js` — method-driven rounds (perspectives in parallel, Critic, hand-back), core and method branch actions, pause, first-minute metrics. A chat message about one link is treated as a challenge to it.
 - `server/agents.js`, `server/prompts.js`, `server/methods/*` — per-agent tasks, method prompt fragments and topic-aware mocks; turns each streamed NDJSON line into store ops.
 - `server/llm.js`, `server/mock-llm.js` — streaming Fireworks client (retry, stall fallback, abort) and the deterministic mock.
-- `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect.
+- `public/app.js` — browser wiring; `store.js` client state from envelopes; `ws.js` socket with reconnect, or one stream per request on Vercel, where `settle.js` ends what a stream leaves open. The page can be read and asked before any of it has loaded (`index.html`), and the drawing with Three.js comes last.
+- `public/share.js`, `public/ui/share-panel.js`, `public/saved.js` — the link that carries a map, the map as text, and the maps this browser keeps (`copyMap()` adds one from elsewhere).
 - `public/chat.js`, `threads.js` — conversation column, method picker and the thin threads from chat lines to the map.
 - `public/inspector.js`, `compare-view.js`, `outline.js` — item card with core and method controls, the flat Compare view, the text outline.
 - `public/graph.js`, `public/graph/*`, `public/view/zoom.js`, `public/ui/*` — the unified Three.js map view (`PerspectiveCamera` smoothly morphing between the airy 3D Helix and the 2D layered DAG Graph, instanced SDF node glyphs, screen-space Bézier edges with 3D-projected arrowheads, depth cueing), four-level semantic zoom with cluster folding and detail cards (`view/zoom.js`, `graph/cards.js`), `Graph | Helix` switch (`ui/view-switch.js`) and zoom controls. In the Helix, names stand in columns beside the strands (`graph/columns.js`). Below 860 px the chat and the map take turns, with a `Chat | Map` switch along the bottom.
-- `server/guard.js`, `server/validate.js` — who may use the server and how often; what a browser may send. `api/login.js` and `public/ui/gate.js` are the passcode’s two ends.
+- `server/guard.js`, `server/validate.js`, `shared/clean.js` — who may use the server and how often; what a browser may send; the rules for a map from outside, used on both sides. `api/login.js` and `public/ui/gate.js` are the passcode’s two ends.
 - `public/ui/wizard.js` — the five-step interface tour behind the **?** button and the welcome panel’s *Take a quick tour*.
 
 ## The first minute
@@ -210,6 +218,6 @@ Live runs had no agent lines rejected by the store.
 - Real source retrieval: the Scout cannot browse, so live signals are unverified search leads and a live first draft never has a supporting passage.
 - Method-specific views beyond the layered graph, Compare and outline: Futures Wheel, cone, backcast timeline, Decision weighing table, Research evidence matrix.
 - Show all now, Follow presenter, the Polak opening.
-- Undo, threaded comments in the graph, retrieval/duplicate detection, exports (cards, handout, replay).
+- Undo, threaded comments in the graph, retrieval/duplicate detection, exports beyond plain text (cards, handout, replay).
 - Connect adds the proposed link straight away (as a proposal) instead of after a review step.
 - Accounts. There is one passcode for everybody, and on the Node server anyone who has it can open a session whose link they know.

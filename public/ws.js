@@ -1,7 +1,9 @@
 // Client transport: uses WebSocket (/ws) when running the Node server, or streaming SSE
 // (/api/run) automatically when deployed on Vercel (detected via /api/health).
 import { C2S, S2C, shortId } from '/shared/protocol.js';
-import { loadMap, saveMap } from './saved.js';
+import { copyMap, loadMap, saveMap } from './saved.js';
+import { unpackMap } from './share.js';
+import { openWork, settledMessages, unfinishedDraft } from './settle.js';
 
 // Close codes from server/index.js: the page's address is not the server's, the passcode is missing
 // or old, this copy is not open, or it has no room right now (the reason says why).
@@ -10,16 +12,21 @@ const CLOSE_PASSCODE = 4401;
 const CLOSE_REFUSED = 4403;
 const CLOSE_BUSY = 1013;
 const WRONG_ORIGIN = 'The address of this page is not the one the server knows. If you run it behind a proxy, pass on the Host header.';
+const SILENCE_MS = 30000; // api/run.js says something every 10 seconds, however long the agents think
+const CUT_OFF = 'The connection was lost before this was finished. What is on the map stays.';
 const isValidSession = (id) => typeof id === 'string' && /^s_[a-z0-9]{4,24}$/.test(id);
 const isValidPerson = (id) => typeof id === 'string' && /^p_[a-z0-9]{4,24}$/.test(id);
 
 /**
- * @param {{ onMessage: (msg: object) => void, onState: (s: 'connecting'|'open'|'closed') => void,
- *           hello: () => object, snapshot?: () => object,
+ * @param {{ onMessage: (msg: object) => void, onState: (s: 'connecting'|'open'|'closed'|'offline') => void,
+ *           hello: () => object, snapshot: () => object, link?: string | null,
+ *           onArrival?: (how: 'copy'|'broken'|'elsewhere') => void, onUnkept?: () => void,
  *           onLocked?: (info: { access: 'passcode'|'closed', reason?: string }) => Promise<void> }} opts
- *   onLocked: the server wants a passcode; resolves when this browser has signed in
+ *   link: the map a shared link carries (share.js); onArrival: it was opened as a copy, could not be
+ *   read, or the address names a map this browser does not have; onUnkept: this browser refuses to
+ *   keep maps; onLocked: the server wants a passcode, resolves when this browser has signed in
  */
-export function connect({ onMessage, onState, hello, snapshot, onLocked = () => new Promise(() => {}) }) {
+export function connect({ onMessage, onState, hello, snapshot, link = null, onArrival = () => {}, onUnkept = () => {}, onLocked = () => new Promise(() => {}) }) {
   const queue = [];
   let mode = 'probing'; // 'probing' | 'ws' | 'sse'
   let closed = false;
@@ -27,6 +34,7 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
   // WebSocket state
   let sock = null;
   let welcomed = false; // until then the server may still refuse this connection, and drop what it was sent
+  let everWelcomed = false;
   let delay = 250;
   let timer = null;
 
@@ -34,9 +42,11 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
   let sseSession = null;
   let sseYou = null;
   let sseSeq = 0;
-  let activeRoundCtl = null;
-  const activeCtls = new Set();
+  const streams = new Set(); // requests being answered: { frame, ctl, work }
+  let offline = false;
+  let offlineTimer = null;
   let saveTimer = null;
+  let refused = false; // this browser does not keep maps, and was reported
 
   /** What the server says about this visitor: its transport, and whether a passcode is needed. */
   const health = () => fetch('/api/health', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -47,6 +57,12 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
     if (!now || now.access === 'ok') return false;
     await onLocked(now);
     return true;
+  }
+
+  /** A first draft that nobody will finish: its round is over. */
+  function tellCut(messages) {
+    const cut = unfinishedDraft(messages);
+    if (cut) onMessage({ t: S2C.round, round: cut.round, state: 'cancelled', question: cut.text });
   }
 
   function rawWs(obj) { sock.send(JSON.stringify(obj)); }
@@ -63,9 +79,14 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
       try { msg = JSON.parse(ev.data); } catch { console.warn('[ws] bad frame'); return; }
       onMessage(msg);
       if (msg.t !== S2C.welcome || welcomed) return;
-      welcomed = true;
+      welcomed = everWelcomed = true;
       delay = 250;
+      writeSessionToUrl(msg.session);
       onState('open');
+      if (link) { link = null; onArrival('broken'); } // links that carry a map belong to the other kind of server
+      // This server goes on without the page, so an unfinished draft was only stopped if it says so.
+      const all = msg.messages || [];
+      if (!all.some((m) => m.state === 'streaming') && (msg.settings?.paused || all.some((m) => m.state === 'cancelled'))) tellCut(all);
       while (queue.length && sock.readyState === WebSocket.OPEN) rawWs(queue.shift());
     });
     sock.addEventListener('close', async (ev) => {
@@ -78,38 +99,56 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
         if (await unlock()) delay = 250; // signed in just now: go on at once
         if (closed) return;
       }
-      timer = setTimeout(openWs, delay * (0.5 + Math.random())); // a whole class must not come back in step
+      // Never let in so far: perhaps this is no WebSocket server and only the first question about it got lost.
+      timer = setTimeout(everWelcomed ? openWs : start, delay * (0.5 + Math.random())); // a whole class must not come back in step
       delay = Math.min(delay * 2, 5000);
     });
     sock.addEventListener('error', () => { /* close follows */ });
   }
 
   function scheduleSave() {
-    if (mode !== 'sse' || !sseSession || !snapshot) return;
-    if (saveTimer) return;
-    saveTimer = setTimeout(() => {
-      saveTimer = null;
-      const cur = snapshot();
-      saveMap(sseSession, {
-        snapshot: { seq: sseSeq, settings: cur.settings, nodes: cur.nodes, edges: cur.edges, branches: cur.branches },
-        messages: cur.messages || [],
-      });
-    }, 150);
+    if (mode !== 'sse' || saveTimer) return;
+    saveTimer = setTimeout(save, 150);
   }
 
-  function startSse() {
-    mode = 'sse';
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    const cur = snapshot();
+    const ok = saveMap(sseSession, {
+      snapshot: { seq: sseSeq, settings: cur.settings, nodes: cur.nodes, edges: cur.edges, branches: cur.branches },
+      messages: cur.messages || [],
+    });
+    // The address names a map only once this browser has it: else a reload would ask for one that never was.
+    if (ok) writeSessionToUrl(sseSession); else unkept();
+  }
+  function unkept() { if (!refused) { refused = true; onUnkept(); } }
+
+  /** The map to begin with: the one a shared link carries, the one the address names, or an empty one. */
+  async function arrive(session) {
+    if (link) {
+      const map = await unpackMap(link);
+      return { map, how: map ? 'copy' : 'broken', id: map && copyMap(map) };
+    }
+    const map = isValidSession(session) ? loadMap(session) : null;
+    return { map, how: session && !map ? 'elsewhere' : null, id: map && session };
+  }
+
+  async function startSse() {
     const h = hello() || {};
-    sseSession = isValidSession(h.session) ? h.session : shortId('s');
+    const { map: saved, how, id } = await arrive(h.session);
+    if (closed) return;
+    mode = 'sse';
+    sseSession = id || shortId('s');
+    writeSessionToUrl(id);
     const pid = isValidPerson(h.personId) ? h.personId : shortId('p');
     const name = typeof h.name === 'string' && h.name.trim() ? h.name.trim().slice(0, 60) : 'Guest';
     sseYou = { kind: 'person', id: pid, name };
 
-    const saved = loadMap(sseSession);
     const savedSnap = saved?.snapshot || {};
     sseSeq = Number.isInteger(savedSnap.seq) && savedSnap.seq >= 0 ? savedSnap.seq : 0;
+    const messages = saved ? settledMessages(saved) : [];
 
-    onState('open');
     onMessage({
       t: S2C.welcome,
       session: sseSession,
@@ -121,18 +160,42 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
         edges: Array.isArray(savedSnap.edges) ? savedSnap.edges : [],
         branches: Array.isArray(savedSnap.branches) ? savedSnap.branches : [],
       },
-      messages: Array.isArray(saved?.messages) ? saved.messages : [],
+      messages,
       presence: { people: [{ id: sseYou.id, name: sseYou.name, role: h.role || 'facilitator', selection: [] }] },
       metrics: null,
     });
+    tellCut(messages); // the page was left or reloaded in the middle of it
+    onState('open');
+    if (how) onArrival(how);
+    if (saved && !id) unkept();
 
     while (queue.length) sendSse(queue.shift());
   }
 
+  // Nothing holds a connection open here, so the first request that fails tells. Then look again now and then.
+  function setOffline() {
+    if (offline || closed) return;
+    offline = true;
+    onState('offline');
+    offlineTimer = setTimeout(lookAgain, 1000);
+  }
+  function setOnline() {
+    if (!offline) return;
+    offline = false;
+    clearTimeout(offlineTimer);
+    onState('open');
+  }
+  async function lookAgain() {
+    clearTimeout(offlineTimer);
+    if (!offline || closed) return;
+    if (await health()) setOnline();
+    else if (offline) offlineTimer = setTimeout(lookAgain, 5000);
+  }
+
   /** One request with the map as it is now: the server keeps nothing between requests. */
-  function post(frame, signal) {
-    const cur = snapshot ? snapshot() : {};
-    return fetch('/api/run', {
+  async function post(frame, signal) {
+    const cur = snapshot();
+    const res = await fetch('/api/run', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -150,77 +213,92 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
       }),
       signal,
     });
+    setOnline();
+    return res;
   }
 
-  async function sendSse(frame) {
-    if (!frame || frame.t === C2S.presence) return;
-    if (frame.t === C2S.send || frame.t === C2S.pause || (frame.t === C2S.op && frame.op?.type === 'set_settings' && frame.op.patch?.paused === true)) {
-      activeRoundCtl?.abort();
-      activeRoundCtl = null;
+  /** The messages of one answer, as they arrive. */
+  async function* read(body) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      // A phone that loses its network in the middle hears neither data nor an end.
+      let silence;
+      const { done, value } = await Promise.race([reader.read(),
+        new Promise((_, fail) => { silence = setTimeout(fail, SILENCE_MS, new Error('no sign of life')); })])
+        .finally(() => clearTimeout(silence));
+      buf += done ? '\n' : decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        let msg = null;
+        try { msg = JSON.parse(line.slice(5)); } catch { /* cut off in the middle of a line */ }
+        if (msg) yield msg;
+      }
+      if (done) return;
     }
+  }
 
-    const ctl = new AbortController();
-    activeCtls.add(ctl);
-    if (frame.t === C2S.send) activeRoundCtl = ctl;
+  const usesAgents = (frame) => frame.t === C2S.send || frame.t === C2S.action;
+  /** A remark about exactly one link is a challenge to that link: the round in progress goes on beside it. */
+  const onOneLink = (frame) => frame.selection?.length === 1 && (snapshot().edges || []).some((e) => e.id === frame.selection[0]);
 
+  async function sendSse(frame) {
+    if (frame.t === C2S.presence) return;
+    // Pause is a mark on the map, which this browser keeps: nothing to ask the server, only what is on its way must stop.
+    if (frame.t === C2S.pause || frame.t === C2S.resume) {
+      if (frame.t === C2S.pause) for (const s of streams) if (usesAgents(s.frame)) s.ctl.abort();
+      scheduleSave();
+      return;
+    }
+    const asks = frame.t === C2S.send && !onOneLink(frame);
+    if (asks) for (const s of streams) if (s.asks) s.ctl.abort(); // a new question replaces the one before
+
+    const stream = { frame, asks, ctl: new AbortController(), work: openWork() };
+    const { ctl, work } = stream;
+    streams.add(stream);
+    let fault = null; // why this ended without doing all it was asked
+    let heard = false;
     try {
       let res = await post(frame, ctl.signal);
       if (res.status === 401) { // the cookie ran out, or the passcode changed: ask, then send it again
         await unlock();
         res = await post(frame, ctl.signal);
       }
-
       if (!res.ok || !res.body) {
         const why = await res.json().catch(() => null);
-        onMessage({ t: S2C.error, message: why?.error || `request failed (${res.status})`, clientId: frame.clientId, opId: frame.opId });
+        fault = { message: why?.error || 'The server could not do this. Try again in a moment.' };
         return;
       }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let idx;
-        while ((idx = buf.indexOf('\n')) >= 0) {
-          const line = buf.slice(0, idx).replace(/\r$/, '');
-          buf = buf.slice(idx + 1);
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload) continue;
-          let msg;
-          try { msg = JSON.parse(payload); } catch { continue; }
-          if (msg.t === S2C.ops && Array.isArray(msg.batch)) {
-            for (const env of msg.batch) env.seq = ++sseSeq;
-          }
-          onMessage(msg);
-          scheduleSave();
-        }
+      for await (const msg of read(res.body)) {
+        heard = true;
+        if (msg.t === S2C.error && msg.code === 'time_limit') { fault = msg; continue; } // said once everything is closed
+        if (msg.t === S2C.ops && Array.isArray(msg.batch)) for (const env of msg.batch) env.seq = ++sseSeq;
+        work.note(msg);
+        onMessage(msg);
+        scheduleSave();
       }
-      if (buf.startsWith('data:')) {
-        const payload = buf.slice(5).trim();
-        if (payload) {
-          try {
-            const msg = JSON.parse(payload);
-            if (msg.t === S2C.ops && Array.isArray(msg.batch)) {
-              for (const env of msg.batch) env.seq = ++sseSeq;
-            }
-            onMessage(msg);
-            scheduleSave();
-          } catch { /* ignore trailing partial frame */ }
-        }
-      }
+      if (work.isOpen || (!heard && usesAgents(frame))) fault ||= { code: 'cut', message: CUT_OFF };
     } catch (err) {
-      if (err?.name !== 'AbortError' && !closed) {
+      if (closed) return;
+      if (err?.name === 'AbortError') fault = {}; // stopped from here: nothing to explain
+      else {
         console.warn('[sse] stream error', err);
-        onMessage({ t: S2C.error, message: err?.message || 'connection error', clientId: frame.clientId, opId: frame.opId });
+        fault = heard ? { code: 'cut', message: CUT_OFF } : { code: 'offline', message: 'No connection.' };
+        ctl.abort();
+        setOffline();
       }
     } finally {
-      activeCtls.delete(ctl);
-      if (activeRoundCtl === ctl) activeRoundCtl = null;
-      scheduleSave();
+      streams.delete(stream);
+      if (!closed) {
+        for (const msg of work.close((agent) => [...streams].some((s) => s.work.isBusy(agent)))) onMessage(msg);
+        // The names let the page give back what was typed, if none of it arrived.
+        if (fault) onMessage({ ...fault, t: S2C.error, clientId: frame.clientId, opId: frame.opId });
+        scheduleSave();
+      }
     }
   }
 
@@ -241,31 +319,35 @@ export function connect({ onMessage, onState, hello, snapshot, onLocked = () => 
   function close() {
     closed = true;
     clearTimeout(timer);
-    clearTimeout(saveTimer);
-    activeRoundCtl?.abort();
-    for (const ctl of activeCtls) ctl.abort();
-    activeCtls.clear();
+    clearTimeout(offlineTimer);
+    if (saveTimer) save();
+    for (const s of streams) s.ctl.abort();
     sock?.close();
   }
 
-  onState('connecting');
-  health().then(async (info) => {
+  async function start() {
+    onState('connecting');
+    const info = await health();
     if (info?.access && info.access !== 'ok') await unlock(info);
     if (closed) return;
-    if (info && info.transport === 'sse') startSse();
+    if (info?.transport === 'sse') startSse();
     else openWs();
-  });
+  }
+  start();
 
-  return { send, rehello, close };
+  window.addEventListener('online', lookAgain);
+  // Leaving the page must not lose the last lines that arrived.
+  window.addEventListener('pagehide', () => { if (saveTimer) save(); });
+
+  return { send, rehello, close, get transport() { return mode; } };
 }
 
 /** The session id lives in ?s= so a reload or a shared link reopens the same map. */
 export function sessionFromUrl() { return new URLSearchParams(location.search).get('s') || undefined; }
 
-export function writeSessionToUrl(id) {
-  if (!id) return;
+function writeSessionToUrl(id) {
   const u = new URL(location.href);
-  if (u.searchParams.get('s') === id) return;
-  u.searchParams.set('s', id);
+  if ((u.searchParams.get('s') || null) === id) return;
+  if (id) u.searchParams.set('s', id); else u.searchParams.delete('s');
   history.replaceState(null, '', u);
 }

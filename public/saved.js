@@ -1,6 +1,8 @@
 // The maps this browser keeps. On Vercel the server stores nothing, so this is the only copy of a
 // map; the Node server keeps its own and never writes here. A small list beside the maps names them,
 // so that the start page can show them without reading every map.
+import { shortId } from '/shared/protocol.js';
+import { cleanMap } from '/shared/clean.js';
 import { local } from './ui/storage.js';
 
 const PREFIX = 'ft-session:';
@@ -35,6 +37,17 @@ export function saveMap(id, map, at = Date.now()) {
   if (!local.set(PREFIX + id, JSON.stringify(map))) return false;
   local.set(LIST, JSON.stringify([entry(id, map, at), ...known.filter((m) => m.id !== id)]));
   return true;
+}
+
+/**
+ * Puts a map from elsewhere (a shared link, an example) into this browser as one of the visitor's own.
+ * @param {{ snapshot: object, messages: object[] }} map
+ * @returns {string | null} its new id, for /?s=<id>; null when this is no map, or the browser refuses to keep it
+ */
+export function copyMap(map) {
+  const copy = cleanMap(map);
+  const id = shortId('s');
+  return copy && saveMap(id, copy) ? id : null;
 }
 
 export function removeMap(id) {

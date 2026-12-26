@@ -13,7 +13,7 @@ const FILTERS = [
   { id: 'superseded', label: 'Superseded' },
 ];
 
-/** @param {HTMLElement} mapEl  @param {{ store, onSelect(id), onClose() }} o */
+/** @param {HTMLElement} mapEl  @param {{ store, onSelect(id), onClose(), note(): string }} o  note: why this stands in for the map, or '' */
 export function createOutline(mapEl, o) {
   const { store } = o;
   let el = null;
@@ -27,7 +27,7 @@ export function createOutline(mapEl, o) {
   let filterRow = null;
   let countEl = null;
 
-  function open() {
+  function open({ focus = true } = {}) {
     if (el) return;
     el = h('section', { class: 'panel outline', 'aria-label': 'Outline', 'data-testid': 'outline', tabindex: '-1' });
     el.addEventListener('keydown', (ev) => {
@@ -41,7 +41,7 @@ export function createOutline(mapEl, o) {
     mapEl.append(el);
     lastSeq = -1;
     render();
-    el.focus({ preventScroll: true });
+    if (focus) el.focus({ preventScroll: true });
   }
 
   function close() { el?.remove(); el = null; searchEl = null; bodyEl = null; filterRow = null; countEl = null; }
@@ -80,7 +80,8 @@ export function createOutline(mapEl, o) {
     countEl = h('p', { class: 'outline-count' });
     el.append(
       h('div', { class: 'panel-head outline-head' },
-        h('button', { type: 'button', class: 'btn-text panel-back', onclick: () => o.onClose() }, '← Back to the map'),
+        o.note() ? h('p', { class: 'outline-note', 'data-testid': 'outline-note' }, o.note())
+          : h('button', { type: 'button', class: 'btn-text panel-back', onclick: () => o.onClose() }, '← Back to the map'),
         h('div', { class: 'panel-title' },
           h('h2', {}, `Outline · ${m.name}`),
           countEl)),

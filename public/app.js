@@ -3,13 +3,14 @@
 import { C2S, S2C, PHASES, AGENTS } from '/shared/protocol.js';
 import { METHODS, methodOf, axisTicks, phaseIds } from '/shared/methods/index.js';
 import { createStore } from './store.js';
-import { connect, sessionFromUrl, writeSessionToUrl } from './ws.js';
+import { connect, sessionFromUrl } from './ws.js';
+import { stoppedQuestion } from './settle.js';
+import { takeLink } from './share.js';
 import { createChat } from './chat.js';
 import { createThreads } from './threads.js';
 import { createInspector } from './inspector.js';
 import { createCompareView } from './compare-view.js';
 import { createOutline } from './outline.js';
-import { createGraph } from './graph.js';
 import { h, clear, clientId } from './ui/dom.js';
 import { createViewSwitch, initialView, rememberView, renderHint, dismissHint } from './ui/view-switch.js';
 import { createZoomControl, ZOOM_STEP } from './ui/zoom-control.js';
@@ -17,6 +18,7 @@ import { attachMapKeys } from './ui/map-keys.js';
 import { createWizard } from './ui/wizard.js';
 import { createGate } from './ui/gate.js';
 import { createNotice } from './ui/notice.js';
+import { createSharePanel } from './ui/share-panel.js';
 import { local as kept, session as tab } from './ui/storage.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -35,7 +37,8 @@ const touchQuery = matchMedia('(pointer: coarse)');
 
 const store = createStore();
 const marks = {};                 // first-minute marks in performance.now() ms, read by the e2e
-let graph = null;
+let graph = null;                 // the drawing arrives after the chat (loadGraph); null for good without WebGL
+let noGraph = '';                 // why there is no drawing: the Outline stands in for it
 let connectFrom = null;           // id waiting for a second item ("Connect")
 let shiftDown = false;
 let inspectorDismissed = null;    // selection signature the reader closed with Escape
@@ -46,6 +49,11 @@ let renderedMethod = '';
 let appliedUrlMethod = false;
 let askedCompare = false;         // this browser asked for a Compare: on a phone, show it when it opens
 
+const OFFLINE_LINE = 'offline';   // the one line that says there is no connection
+// The page takes a question before this script is there (index.html). While the address names a map that
+// is not open yet, the question waits in the field: whether agents may answer is known only then.
+const isOpening = () => document.documentElement.classList.contains('opening');
+
 // ---- socket ----------------------------------------------------------------------------------------
 const myName = params.get('name') || kept.get('fs-name') || (params.get('role') === 'participant' ? 'Participant' : 'Guest');
 const ws = connect({
@@ -53,8 +61,11 @@ const ws = connect({
   hello: () => ({ session: store.state.session || sessionFromUrl(), name: myName, role: params.get('role') || 'facilitator',
     personId: store.state.you?.id || tab.get('fs-person') || undefined }),
   snapshot: () => store.exportSnapshot(),
-  onState: (st) => store.setConnection(st),
+  link: takeLink(),
+  onState: (st) => { store.setConnection(st); if (st === 'open') store.removeMessage(OFFLINE_LINE); },
   onMessage: handle,
+  onArrival: arrived,
+  onUnkept: () => sayLine('unkept', 'This browser does not keep the map: its storage is blocked or full. Copy a link before you close this page.', { actions: [{ kind: 'share', label: 'Share this map' }] }),
   onLocked: createGate(),
 });
 
@@ -62,7 +73,7 @@ function handle(msg) {
   switch (msg.t) {
     case S2C.welcome:
       store.applyWelcome(msg);
-      writeSessionToUrl(msg.session);
+      document.documentElement.classList.remove('opening');
       if (msg.you?.id) tab.set('fs-person', msg.you.id);
       if (!appliedUrlMethod) {
         appliedUrlMethod = true;
@@ -71,8 +82,10 @@ function handle(msg) {
           settings({ method: urlMethod });
         }
       }
+      if (waiting) queueMicrotask(sendWaiting);
       break;
     case S2C.ops:
+      for (const env of msg.batch) asked.delete(env.opId);
       if (store.applyOps(msg.batch).gap) ws.rehello();
       break;
     case S2C.message:
@@ -90,6 +103,7 @@ function handle(msg) {
       break;
     case S2C.compare:
       store.setCompare(msg);
+      if (msg.stopped && compareFrom) { chat.reoffer(compareFrom); compareFrom = null; }
       if (!closedCompares.has(msg.branch)) openCompare(msg.branch);
       break;
     case S2C.metrics:
@@ -100,13 +114,32 @@ function handle(msg) {
       store.setPresence(msg.people);
       break;
     case S2C.error:
+      giveBack(msg.clientId || msg.opId);
+      if (!msg.message) break; // stopped by the visitor: there is nothing to explain
       console.warn('[server]', msg.message);
-      giveBack(msg.clientId);
-      store.upsertMessage({ id: `err-${msg.opId || msg.clientId || Date.now()}`, role: 'system', state: 'error', text: msg.message, contributions: [], _synthetic: true });
+      stopReason = { code: msg.code, clientId: msg.clientId };
+      if (STOPPED[msg.code] && stoppedQuestion(store.state)?.clientId === msg.clientId) break; // said beside the button that asks again
+      if (msg.code === 'offline') sayLine(OFFLINE_LINE, store.state.nodes.size ? 'No connection. Your map is safe in this browser.' : 'No connection. Your question is still in the field.', { state: 'error' });
+      else sayLine(`err-${msg.opId || msg.clientId || Date.now()}`, msg.message, { state: 'error' });
       break;
     default:
       break;
   }
+}
+
+/** One line from the app itself, at the end of the chat. Saying it again moves it there instead of repeating it. */
+function sayLine(id, text, { state, actions } = {}) {
+  store.removeMessage(id);
+  store.upsertMessage({ id, role: actions ? 'orchestrator' : 'system', state, text, actions, contributions: [], _synthetic: true });
+}
+
+/** How this page came to its map: a shared link, or an address that leads nowhere in this browser. */
+function arrived(how) {
+  if (how === 'copy') return sayLine('copy', 'This is your own copy of a shared map. What you change stays in this browser.');
+  startNote.textContent = how === 'broken'
+    ? 'This link is incomplete, so its map cannot be opened. Ask for the link again, or start with your own question.'
+    : 'This map is kept only in the browser that made it. Ask for a share link, or start with your own question.';
+  startNote.hidden = false;
 }
 
 function metricsLine(m) {
@@ -118,10 +151,22 @@ function metricsLine(m) {
 }
 
 // ---- outgoing ---------------------------------------------------------------------------------------
-function sendText(text) {
+let waiting = '';       // why the text in the field was not sent yet: 'opening' or 'paused'
+let compareFrom = null; // the chat line whose button started the latest Compare
+
+/** @param {string} [from]  the chat line whose button asks this */
+function sendText(text, { from } = {}) {
   const s = store.state;
+  waiting = isOpening() ? 'opening' : s.settings.paused ? 'paused' : ''; // while paused nobody would answer
+  if (waiting) {
+    chat.restore(text);
+    if (waiting === 'paused') sayLine('waiting', 'Paused. Press Resume to send this.', { actions: [{ kind: 'resume', label: 'Resume' }] });
+    return;
+  }
   const selection = s.selection.slice();
   const id = clientId('m');
+  startNote.hidden = true;
+  if (from) asked.set(id, { kind: 'ask', params: { message: from } });
   const first = !s.messages.some((m) => m.role === 'person') && !s.nodes.has('idea');
   if (first) { marks.sent = performance.now(); store.setPendingIdea(text); }
   store.addLocalMessage({ id, role: 'person', author: s.you || { kind: 'person', id: 'me', name: myName }, text, selection, contributions: [], at: new Date().toISOString() });
@@ -129,35 +174,46 @@ function sendText(text) {
   if (!inspector.typing) store.setSelection([]); // the card would close over a half-written objection
 }
 
-const asked = new Map(); // clientId -> an action on its way: its text and its button come back if the server refuses it
+/** Send what is in the field, now that somebody will answer. */
+function sendWaiting() {
+  waiting = '';
+  store.removeMessage('waiting');
+  $('.composer').requestSubmit();
+}
+
+const asked = new Map(); // clientId or opId -> what is on its way: its text and its button come back if the server does not take it
 
 function action(kind, target, params = {}) {
-  if (kind === 'compare') askedCompare = true;
+  if (kind === 'compare') { askedCompare = true; compareFrom = params.message || null; }
   const id = clientId('a');
   asked.set(id, { kind, target, params });
   if (asked.size > 20) asked.delete(asked.keys().next().value);
   ws.send({ t: C2S.action, kind, ...(target !== undefined ? { target } : {}), params, clientId: id });
 }
 
-/** The server refused this request (too many at once, a full map): put what was typed back. */
+/** The server did not take this (too many at once, a full map, no connection): put what was typed back. */
 function giveBack(id) {
   if (!id) return;
   const m = store.dropLocalMessage(id);
-  if (m) { chat.restore(m.text); if (m.selection?.length && !store.state.selection.length) store.setSelection(m.selection); }
   const a = asked.get(id);
   asked.delete(id);
+  if (m && a?.kind !== 'ask') { chat.restore(m.text); if (m.selection?.length && !store.state.selection.length) store.setSelection(m.selection); }
   if (a?.kind === 'compare') askedCompare = false;
   if (a?.params.message) { chat.reoffer(a.params.message); return; } // it came from a button in the chat
-  if (!a || typeof a.target !== 'string' || !(a.params.text || a.params.replacement)) return;
-  if (compare.isOpen && a.kind === 'object') { compare.restore(a.target, a.params.text); return; }
+  const text = a && (a.params.text || a.params.replacement || a.params.because || a.params.reason);
+  if (typeof a?.target !== 'string' || !text) return;
+  if (compare.isOpen && a.kind === 'object') { compare.restore(a.target, text); return; }
   // Never over something being typed there now: then it waits in the composer.
-  if (compare.isOpen || inspector.typing) { chat.restore(a.params.text || a.params.replacement); return; }
+  if (compare.isOpen || inspector.typing) { chat.restore(text); return; }
   select([a.target]);
   queueMicrotask(() => inspector.openForm(a.kind, a.params)); // after the card shows the item
 }
 
 function op(o) {
-  ws.send({ t: C2S.op, op: o, opId: clientId('op'), baseSeq: store.state.seq });
+  const opId = clientId('op');
+  const form = o.type === 'move_band' ? 'band' : o.patch ? 'edit' : null; // the card's form it was typed in
+  if (form) asked.set(opId, { kind: form, target: o.id, params: o.patch || { band: o.band, reason: o.reason } });
+  ws.send({ t: C2S.op, op: o, opId, baseSeq: store.state.seq });
 }
 
 function settings(patch) {
@@ -175,6 +231,9 @@ const chat = createChat($('.chat'), {
   store,
   onSend: sendText,
   onAction: (m, a) => {
+    if (a.kind === 'share') { chat.reoffer(m.id); shareBtn.click(); return; }
+    if (a.kind === 'resume') { chat.reoffer(m.id); setPaused(false); return; }
+    if (a.kind === 'ask') { askAgain(m, a.params); return; }
     const p = { ...(a.params || {}) };
     const target = p.target;
     delete p.target;
@@ -187,7 +246,7 @@ const chat = createChat($('.chat'), {
     action(a.kind, target ?? (m.selection?.length ? (m.selection.length === 1 ? m.selection[0] : m.selection) : undefined), { ...p, message: m.id });
   },
   onFocusMessage: (id) => store.setFocusMessage(id),
-  onShowOnMap: (id) => { showPane('map'); graph?.frame(id); },
+  onShowOnMap: (id) => { showPane('map'); if (graph) graph.frame(id); else select([id]); },
   onSelectItem: (id) => { showPane('map'); select([id]); },
   onSettings: settings,
   onStartTour: () => wizard.open(0),
@@ -202,6 +261,10 @@ function showPane(pane) {
   for (const b of paneSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.pane === pane));
 }
 paneSwitch.addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) showPane(b.dataset.pane); });
+
+const shareBtn = $('.share-btn');
+const startNote = $('.start-note');
+createSharePanel(shareBtn, { store, onServer: () => ws.transport === 'ws', announce: (text) => chat.announce(text) });
 
 const wizard = createWizard({ onStep: (step) => { if (step.pane) showPane(step.pane); }, onClose: () => { if (!store.state.messages.length) showPane('chat'); } });
 $('.guide-btn')?.addEventListener('click', () => wizard.open(0));
@@ -247,14 +310,17 @@ function openCompare(branch) {
 
 const outline = createOutline(mapEl, {
   store,
+  note: () => noGraph,
   onSelect: (id) => {
     if (connectFrom) { if (id !== connectFrom) finishConnect(id); return; }
+    if (noGraph) return select([id]);
     outline.close(); syncPanels(); select([id]); graph?.frame(id);
   },
   onClose: () => { outline.close(); syncPanels(); },
 });
 
 function syncPanels() {
+  if (noGraph && !compare.isOpen) outline.open({ focus: false }); // there is nothing behind it to go back to
   appEl.classList.toggle('panel-open', compare.isOpen || outline.isOpen);
   outlineBtn.setAttribute('aria-pressed', String(outline.isOpen));
   syncInsets();
@@ -292,11 +358,44 @@ outlineBtn.addEventListener('click', () => {
   else outline.toggle();
   syncPanels();
 });
-pauseBtn.addEventListener('click', () => {
-  const paused = !store.state.settings.paused;
+pauseBtn.addEventListener('click', () => setPaused(!store.state.settings.paused));
+function setPaused(paused) {
   store.setSettingsLocal({ paused });
   ws.send({ t: paused ? C2S.pause : C2S.resume });
-});
+  if (!paused && waiting === 'paused') sendWaiting();
+}
+
+// ---- a question that was stopped --------------------------------------------------------------------
+// Pause, a lost connection, the time limit or a reload can end a round before anything was handed back.
+// Then one line says so and offers to ask again. It is worked out from the state and never stored.
+const STOPPED = {
+  cut: 'The connection was lost before {what} was finished.',
+  time_limit: '{What} took too long and was stopped before it was finished.',
+};
+let stopReason = null; // { code, clientId } of the latest request that failed
+let stoppedTimer = 0;
+let stoppedLine = null;
+function watchForStopped() {
+  clearTimeout(stoppedTimer);
+  stoppedTimer = setTimeout(() => { // a moment later: between two rounds nothing runs either
+    const s = store.state, q = stoppedQuestion(s);
+    const id = q && `stopped-${q.id}`;
+    if (stoppedLine && stoppedLine !== id) store.removeMessage(stoppedLine);
+    stoppedLine = id;
+    if (!q) return;
+    const what = q === s.messages.find((m) => m.role === 'person') ? 'the first draft' : 'the answer';
+    const text = (stopReason?.clientId === q.clientId && STOPPED[stopReason.code] || '{What} was stopped before it was finished.')
+      .replace('{what}', what).replace('{What}', what[0].toUpperCase() + what.slice(1));
+    const actions = [{ kind: 'ask', label: s.settings.paused ? 'Resume and ask again' : 'Ask again', params: { text: q.text, selection: q.selection } }];
+    const shown = s.messages.find((m) => m.id === id);
+    if (shown?.text !== text || shown.actions[0].label !== actions[0].label) store.upsertMessage({ id, role: 'orchestrator', text, actions, contributions: [], _synthetic: true });
+  }, 600);
+}
+function askAgain(line, { text, selection = [] }) {
+  if (store.state.settings.paused) setPaused(false);
+  store.setSelection(selection.filter((id) => store.item(id)));
+  sendText(text, { from: line.id });
+}
 
 // ---- view switch (Graph | Helix) & semantic zoom ---------------------------------------------------
 const viewSwitch = createViewSwitch({ onChange: (m) => setViewMode(m) });
@@ -460,7 +559,7 @@ window.addEventListener('keydown', (ev) => {
   if (wizard.isOpen) return wizard.close();
   if (connectFrom) return endConnect();
   if (compare.isOpen) { closedCompares.add(compare.branch); compare.close(); return syncPanels(); }
-  if (outline.isOpen) { outline.close(); return syncPanels(); }
+  if (outline.isOpen && !noGraph) { outline.close(); return syncPanels(); }
   if (inspector.id) closeCard();
 });
 window.addEventListener('keyup', (ev) => { if (ev.key === 'Shift') shiftDown = false; });
@@ -470,14 +569,21 @@ window.addEventListener('blur', () => { shiftDown = false; });
 store.subscribe((changes) => {
   const s = store.state;
   chat.render(changes);
-  if (changes.has('connection')) connEl.textContent = s.connection === 'open' ? '' : s.connection === 'closed' ? 'Reconnecting…' : 'Connecting…';
+  if (changes.has('connection')) connEl.textContent = { open: '', closed: 'Reconnecting…', offline: 'No connection' }[s.connection] ?? 'Connecting…';
   if (changes.has('settings')) renderSettings();
   if (changes.has('presence') || changes.has('session')) {
     const others = (s.presence || []).filter((p) => p.id !== s.you?.id);
     $('.presence').textContent = others.length ? `+${others.length}` : '';
     $('.presence').title = others.length ? `${others.length === 1 ? 'One other person is' : `${others.length} others are`} here: ${others.map((p) => p.name).join(', ')}` : '';
   }
-  appEl.dataset.started = String(s.messages.length > 0 || s.nodes.size > 0 || !!s.pendingIdea);
+  appEl.dataset.started = String(s.messages.some((m) => !m._synthetic) || s.nodes.size > 0 || !!s.pendingIdea);
+  if (changes.has('graph')) {
+    const { nodes } = store.liveGraph();
+    paneCount.textContent = nodes.length ? String(nodes.length) : '';
+    shareBtn.hidden = !nodes.length;
+  }
+  if (changes.has('settings') && waiting === 'paused' && !s.settings.paused) { waiting = ''; store.removeMessage('waiting'); } // somebody else resumed
+  if (['messages', 'rounds', 'settings', 'session'].some((k) => changes.has(k))) watchForStopped();
   if (graph && (changes.has('graph') || changes.has('settings') || changes.has('selection') || changes.has('focus') || changes.has('branches') || changes.has('rounds'))) pushToGraph(changes);
   if (changes.has('selection') && s.session) ws.send({ t: C2S.presence, selection: s.selection }); // never in the history
   if (changes.has('selection') || changes.has('graph') || changes.has('settings')) {
@@ -535,8 +641,6 @@ function pushToGraph(changes) {
   if (changes.has('graph') || changes.has('settings') || changes.has('branches') || changes.has('rounds')) {
     const { nodes, edges } = store.liveGraph();
     graph.update({ nodes, edges, settings: s.settings, selection: sel, rounds: roundsForGraph() });
-    mapEl.classList.toggle('has-graph', nodes.length > 0);
-    paneCount.textContent = nodes.length ? String(nodes.length) : '';
   } else graph.select(sel);
 }
 
@@ -583,11 +687,31 @@ function projectAny(id) {
     ...(a.cluster && a.cluster === b.cluster ? { cluster: a.cluster } : {}) };
 }
 
-try {
-  graph = createGraph(mapEl, {
-    onSelect: onGraphSelect, onHover: () => {}, reducedMotion: reducedMotionQuery.matches,
-    mode: viewMode, onZoom: onGraphZoom, onMode: onGraphMode, onAction: onMapAction,
-  });
+threads.start();
+pollFirstOnMap();
+
+renderSettings();
+chat.render();
+const early = window.ftEarly(); // what was typed or pressed before this script was there
+if (early) { $('[data-testid=composer-input]').value = ''; sendText(early); }
+
+// The drawing (and three.js with it) is most of what this page loads, so the chat does not wait for it.
+import('./graph.js').then(({ createGraph }) => showGraph(createGraph), (err) => {
+  console.error('[app] the map did not load', err);
+  withoutGraph('The map did not load. Here it is as text. Reload the page to try again.');
+});
+
+function showGraph(createGraph) {
+  try {
+    graph = createGraph(mapEl, {
+      onSelect: onGraphSelect, onHover: () => {}, reducedMotion: reducedMotionQuery.matches,
+      mode: viewMode, onZoom: onGraphZoom, onMode: onGraphMode, onAction: onMapAction,
+    });
+  } catch (err) {
+    console.error('[app] the map cannot be drawn', err);
+    mapEl.querySelector('.gx-root')?.remove();
+    return withoutGraph('This browser cannot draw the map. Here it is as text.');
+  }
   mapEl.classList.add('graph-ready');
   new ResizeObserver(() => { graph.resize(); syncInsets(); }).observe(mapEl);
   const moved = (ev) => { if (ev.type === 'wheel' || ev.buttons || ev.type === 'click') dismissHint(hintEl); };
@@ -600,14 +724,15 @@ try {
   syncInsets();
   updateHint();
   pushToGraph(new Set(['graph']));
-} catch (err) {
-  console.error('[app] failed to initialise graph view', err);
 }
-threads.start();
-pollFirstOnMap();
 
-renderSettings();
-chat.render();
+/** No drawing: the Outline is the map, and what belongs to the drawing goes. */
+function withoutGraph(why) {
+  noGraph = why;
+  appEl.classList.add('no-graph');
+  viewSwitch.el.hidden = outlineBtn.hidden = true;
+  syncPanels();
+}
 
 // Debug/test handle. Not an API: the e2e reads marks and store state through it.
 window.__fs = { store, marks, get graph() { return graph; }, chat, threads, ws, agents: AGENTS, phases: PHASES,

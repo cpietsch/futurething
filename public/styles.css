@@ -132,7 +132,7 @@ select option { background: var(--surface); color: var(--ink); }
 }
 
 /* ---- chat ------------------------------------------------------------------------------------ */
-.chat-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 36px; }
+.chat-head { position: relative; display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 36px; container-type: inline-size; }
 .head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand { color: var(--ink); font-weight: 500; letter-spacing: 0.01em; }
 .method-select { height: 28px; padding: 0 26px 0 9px; }
@@ -142,8 +142,35 @@ select option { background: var(--surface); color: var(--ink); }
 .head-right > * { flex: none; }
 .presence { cursor: help; }
 .guide-btn { width: 28px; padding: 0; }
+.share-btn { gap: 6px; }
 .conn { color: var(--soft); }
 .presence:empty, .conn:empty { display: none; }
+/* a word about the connection takes the room of the less urgent things, a narrow column that of the words */
+.chat-head:has(.conn:not(:empty)) .method-select,
+.conn:not(:empty) + .presence { display: none; }
+@container (max-width: 375px) { .presence:not(:empty) ~ .guide-btn { display: none; } }
+@container (max-width: 365px) {
+  .share-btn { width: 28px; padding: 0; }
+  .share-btn span { display: none; }
+}
+
+/* what Share opens, under the header */
+.share-panel {
+  position: absolute; top: calc(100% + 4px); left: -8px; right: -8px; z-index: 20; padding: 16px 18px;
+  background: rgba(20, 17, 14, 0.96); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-panel);
+  max-height: calc(100dvh - 128px); overflow-y: auto; animation: arrive .2s var(--ease) both;
+}
+.share-panel:focus { outline: none; }
+.share-panel h2 { margin: 0; font: 400 21px/1.25 var(--serif); letter-spacing: -0.01em; }
+.share-panel p { margin: 6px 0 0; color: var(--soft); font-size: 16px; line-height: 1.42; text-wrap: pretty; }
+.share-panel .share-hint { margin-top: 12px; color: var(--dim); font-size: 15px; }
+.share-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.share-hand {
+  display: block; width: 100%; margin-top: 12px; padding: 9px 11px; resize: none;
+  background: var(--surface); color: var(--soft); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  font: 500 12px/1.45 var(--mono);
+}
 
 .chat-scroll {
   flex: 1; min-height: 0; overflow-y: auto; margin: 10px -10px 0 0; padding: 10px 10px 16px 0;
@@ -160,6 +187,13 @@ select option { background: var(--surface); color: var(--ink); }
   animation: arrive .35s var(--ease) both;
 }
 .app[data-started="true"] .welcome { display: none; }
+/* while the address names a map that is not open yet, the start page would only flash past */
+.opening .welcome, .opening .setup, :root:not(.opening) .opening-note { display: none; }
+.opening-note { margin: 10px 0 0; }
+.start-note {
+  margin: 18px 2px 0; padding: 12px 14px; border-radius: var(--radius-md);
+  background: var(--surface); border: 1px solid var(--border-strong); color: var(--ink); font-size: 16px; line-height: 1.42;
+}
 .welcome-title {
   margin: 0; font-size: 32px; line-height: 1.14; letter-spacing: -0.02em; font-weight: 400;
   color: var(--ink); text-wrap: balance;
@@ -338,6 +372,8 @@ select option { background: var(--surface); color: var(--ink); }
 .setup { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 12px; }
 .app[data-started="true"] .setup { display: none; }
 .setup label { display: flex; align-items: center; gap: 8px; }
+.setup:has(.method-picker:empty) { visibility: hidden; min-height: 72px; } /* the app fills it: two rows, one where the column is wide */
+@media (min-width: 1590px), (min-width: 461px) and (max-width: 860px) { .setup:has(.method-picker:empty) { min-height: 36px; } }
 
 /* segmented controls (method picker, view switch) */
 .method-picker, .view-switch {
@@ -377,6 +413,7 @@ select option { background: var(--surface); color: var(--ink); }
   background: rgba(23, 20, 17, 0.94); border: 1px solid var(--border); border-radius: 18px;
   color: var(--soft); pointer-events: none;
 }
+.hint:empty { display: none; }
 .app[data-started="false"] .hint { bottom: 24px; }
 @media (min-width: 861px) { .app[data-started="true"] .hint { display: none; } } /* seen while the map was empty */
 .hint-item { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
@@ -539,6 +576,11 @@ select option { background: var(--surface); color: var(--ink); }
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 .panel-head { display: flex; flex-direction: column; align-items: flex-start; gap: 18px; }
 .panel-back { flex: none; }
+.outline-note { display: flex; align-items: center; min-height: 36px; margin: 0; color: var(--soft); font-size: 16px; line-height: 1.42; }
+/* no drawing: the list stays open behind the card, and there is nowhere to show an item on */
+.app.no-graph .inspector { z-index: 31; }
+.app.no-graph [data-testid="ctl-show-on-map"] { display: none; }
+@media (max-width: 860px) { .outline-note { padding-right: 48px; } } /* Pause sits there */
 .panel-title { width: 100%; min-width: 0; }
 .panel-title h2 { margin: 0; font: 400 26px/1.2 var(--serif); letter-spacing: -0.015em; text-wrap: balance; }
 @media (max-width: 860px) { .panel { padding: 10px 16px 14px; } .panel-title h2 { font-size: 23px; } }

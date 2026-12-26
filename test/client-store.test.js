@@ -1,20 +1,9 @@
-// Client store (public/store.js) under Node: the browser import path for the protocol is rewritten
-// to a file URL so the module loads without a server.
+// Client store (public/store.js) under Node.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { browserModule } from './browser-module.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const src = fs.readFileSync(path.join(ROOT, 'public/store.js'), 'utf8')
-  .replace(/(['"])\/shared\/([^'"]+)\1/g, (_, q, p) => `${q}${pathToFileURL(path.join(ROOT, 'shared', p)).href}${q}`);
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-store-'));
-const tmp = path.join(dir, 'store.mjs');
-fs.writeFileSync(tmp, src);
-process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
-const { createStore } = await import(pathToFileURL(tmp).href);
+const { createStore } = await browserModule('store.js');
 
 const agent = { kind: 'agent', id: 'systems', name: 'Systems' };
 const me = { kind: 'person', id: 'p_me', name: 'Ada' };
